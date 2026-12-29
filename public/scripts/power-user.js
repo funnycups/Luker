@@ -155,7 +155,7 @@ import { downloadTextFilesAsZip } from './zip-export.js';
 import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
-import { isSummaryResourceEntry, listThemeDirectory, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { isSummaryResourceEntry, listThemeDirectory, loadNamedDocumentCollection, readNamedDocument, readPresetDocument } from './named-resource-read.js';
 import { invalidateThemeResourceReads } from './lib/preset-resource-invalidation.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
@@ -1010,6 +1010,29 @@ export async function rehydrateThemeFromServer({ action = 'write', name = '', ne
         activeAfter?.name || power_user.theme,
         activeAfter?.source ?? power_user.theme_source,
     );
+}
+
+export async function rehydrateMovingUiFromServer() {
+    invalidateResourceReadsByPrefix('/api/moving-ui');
+    const freshPresets = await loadNamedDocumentCollection('movingUI');
+    if (Array.isArray(freshPresets)) {
+        movingUIPresets = freshPresets;
+    }
+    const select = document.getElementById('movingUIPresets');
+    if (select) {
+        const $select = $(select);
+        $select.find('option:not([value="Default"])').remove();
+        for (const movingUIPreset of movingUIPresets) {
+            if (!movingUIPreset?.name || movingUIPreset.name === 'Default') continue;
+            const option = document.createElement('option');
+            option.value = movingUIPreset.name;
+            option.innerText = movingUIPreset.name;
+            option.selected = movingUIPreset.name == power_user.movingUIPreset;
+            $select.append(option);
+        }
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (select));
+    }
+    loadMovingUIState();
 }
 
 /**

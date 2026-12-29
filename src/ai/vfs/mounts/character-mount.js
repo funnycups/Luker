@@ -444,7 +444,7 @@ export async function deleteCharacterTrashBacked(ctx, avatar) {
  * Atomically rename a character via `renameCharacterAtomic` (updating PNG card,
  * chats dir, CardApp dir, sprites, skills, groups, and settings).
  */
-export async function renameCharacterDirect(ctx, oldAvatar, newAvatarOrStem) {
+export async function renameCharacterDirect(ctx, oldAvatar, newAvatarOrStem, { skipLedger = false, skipGate = false } = {}) {
     if (!characterExists(ctx.owner, oldAvatar)) {
         throw vfsError('ENOENT', `Character not found: /character/by-avatar/${oldAvatar}`);
     }
@@ -469,19 +469,26 @@ export async function renameCharacterDirect(ctx, oldAvatar, newAvatarOrStem) {
             renameSprites: true,
             syncGate: false,
         });
-    });
+    }, { skipGate });
 
     const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
-    if (typeof ctx.onMutated === 'function') {
-        await ctx.onMutated({
+    await recordVfsMutation(ctx, {
+        resourceId: `char_rename:${encodeResourceSeg(result.newAvatar)}`,
+        path: `/character/by-avatar/${result.newAvatar}`,
+        label: `Rename Character ${result.oldAvatar} -> ${result.newAvatar}`,
+        kind: 'json',
+        beforeSnapshot: { existed: true, kind: 'json', value: { avatar: result.oldAvatar } },
+        afterSnapshot: { existed: true, kind: 'json', value: { avatar: result.newAvatar } },
+        event: {
             domain: 'character',
             target: { avatar: result.oldAvatar, newAvatar: result.newAvatar },
             action: 'rename',
             ...(settingsChanged ? { settingsChanged: true } : {}),
-        });
-        if (Array.isArray(result?.updatedGroups) && result.updatedGroups.length > 0) {
-            await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
-        }
+        },
+        skipLedger,
+    });
+    if (Array.isArray(result?.updatedGroups) && result.updatedGroups.length > 0 && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
     }
     return result;
 }
@@ -592,28 +599,30 @@ function isBinaryCardAppPayload(relPath, buf) {
     return !Buffer.from(decoded, 'utf8').equals(Buffer.from(buf));
 }
 
-export async function readCardAppFileSnapshot(owner, avatar, relPath, { binary = false } = {}) {
+export async function readCardAppFileSnapshot(owner, avatar, relPath, { binary = 'auto' } = {}) {
+    const emptyKind = binary === true ? 'json' : 'text';
     if (!characterExists(owner, avatar)) {
-        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+        return { existed: false, kind: emptyKind, value: null };
     }
     const rootInfo = resolveCardAppCharRoot(owner, avatar);
     if (!rootInfo) {
-        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+        return { existed: false, kind: emptyKind, value: null };
     }
     const fullPath = resolveSafeCardAppPath(rootInfo.charAppDir, relPath);
     if (!fullPath) {
-        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+        return { existed: false, kind: emptyKind, value: null };
     }
     let buf;
     try {
         buf = await fsPromises.readFile(fullPath);
     } catch (err) {
         if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EISDIR') {
-            return { existed: false, kind: binary ? 'json' : 'text', value: null };
+            return { existed: false, kind: emptyKind, value: null };
         }
         throw err;
     }
-    if (binary) {
+    const isBin = binary === 'auto' ? isBinaryCardAppPayload(relPath, buf) : Boolean(binary);
+    if (isBin) {
         return {
             existed: true,
             kind: 'json',
@@ -634,7 +643,7 @@ export async function writeCardAppFileDirect(ctx, avatar, relPath, content, {
     const { charId, fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
     let bytes;
     let isBin;
-    if (binary === true && isPlainObject(content) && typeof content.base64 === 'string') {
+    if (isPlainObject(content) && typeof content.base64 === 'string') {
         bytes = Buffer.from(content.base64, 'base64');
         isBin = true;
     } else if (typeof content === 'string') {
@@ -645,20 +654,21 @@ export async function writeCardAppFileDirect(ctx, avatar, relPath, content, {
         isBin = binary === true ? true : isBinaryCardAppPayload(relPath, bytes);
     }
 
-    const beforeSnapshot = await readCardAppFileSnapshot(ctx.owner, avatar, relPath, { binary: isBin });
+    const beforeSnapshot = await readCardAppFileSnapshot(ctx.owner, avatar, relPath, { binary: 'auto' });
     await withVfsPersistentWrite(ctx.owner, async () => {
         await fsPromises.mkdir(path.dirname(fullPath), { recursive: true });
         await writeFileAtomic(fullPath, bytes);
     }, { skipGate });
 
     const afterSnapshot = await readCardAppFileSnapshot(ctx.owner, avatar, relPath, { binary: isBin });
-    const prefix = isBin ? 'card_app_bin' : 'card_app_file';
     await recordVfsMutation(ctx, {
-        resourceId: `${prefix}:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
+        resourceId: `card_app_file:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
         path: `/character/by-avatar/${avatar}/card-app/${relPath}`,
         label: `CardApp ${avatar}/${relPath}`,
         kind: isBin ? 'json' : 'text',
-        beforeSnapshot,
+        beforeSnapshot: beforeSnapshot.existed
+            ? beforeSnapshot
+            : { existed: false, kind: isBin ? 'json' : 'text', value: null },
         afterSnapshot,
         event: {
             domain: 'card_app',
@@ -700,9 +710,8 @@ export async function deleteCardAppFileDirect(ctx, avatar, relPath, {
         }
     }, { skipGate });
 
-    const prefix = isBin ? 'card_app_bin' : 'card_app_file';
     await recordVfsMutation(ctx, {
-        resourceId: `${prefix}:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
+        resourceId: `card_app_file:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
         path: `/character/by-avatar/${avatar}/card-app/${relPath}`,
         label: `CardApp ${avatar}/${relPath}`,
         kind: isBin ? 'json' : 'text',
@@ -1831,8 +1840,8 @@ export function createCharacterMount(ctx) {
                 const srcRel = srcSegs.slice(3).join('/');
                 const dstRel = dstSegs.slice(3).join('/');
                 if (srcRel === dstRel) return true;
-                const { fullPath: srcDisk } = resolveCardAppTargetPath(ctx.owner, avatar, srcRel);
-                resolveCardAppTargetPath(ctx.owner, avatar, dstRel);
+                const { charId, fullPath: srcDisk } = resolveCardAppTargetPath(ctx.owner, avatar, srcRel);
+                const { fullPath: dstDisk } = resolveCardAppTargetPath(ctx.owner, avatar, dstRel);
                 const st = await fsPromises.lstat(srcDisk).catch((err) => {
                     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
                         throw vfsError('ENOENT', `Not found: /character/${srcSegs.join('/')}`);
@@ -1853,8 +1862,18 @@ export function createCharacterMount(ctx) {
                         await deleteCardAppFileDirect(ctx, avatar, childRel);
                     }
                     await withVfsPersistentWrite(ctx.owner, async () => {
+                        if (childFiles.length === 0) {
+                            await fsPromises.mkdir(dstDisk, { recursive: true });
+                        }
                         await fsPromises.rm(srcDisk, { recursive: true, force: true });
                     });
+                    if (childFiles.length === 0 && typeof ctx.onMutated === 'function') {
+                        await ctx.onMutated({
+                            domain: 'card_app',
+                            target: { avatar, charId, path: dstRel },
+                            action: 'rename',
+                        });
+                    }
                     return true;
                 }
                 const bytes = new Uint8Array(await fsPromises.readFile(srcDisk));

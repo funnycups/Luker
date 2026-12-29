@@ -223,13 +223,26 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
     const indexByKey = new Map();
     let settingsIndex = -1;
     let settingsCount = 0;
+    let attachedSettingsDelta = false;
+    const hasSettingsDelta = Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0;
+    const consumeSettingsDelta = () => {
+        if (!hasSettingsDelta || settingsIndex !== -1 || attachedSettingsDelta) return {};
+        attachedSettingsDelta = true;
+        return { settingsDelta: { operations: settingsDeltaOps } };
+    };
 
     for (const ev of normalized) {
         if (isSettingsDocMutation(ev)) {
             settingsCount += 1;
-            const settingsPayload = Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0
+            const settingsPayload = hasSettingsDelta
                 ? { settingsDelta: { operations: settingsDeltaOps } }
                 : {};
+            if (hasSettingsDelta && attachedSettingsDelta) {
+                for (const item of out) {
+                    if (item && item.settingsDelta) delete item.settingsDelta;
+                }
+                attachedSettingsDelta = false;
+            }
             if (settingsIndex === -1) {
                 settingsIndex = out.length;
                 out.push({ ...ev, ...settingsPayload });
@@ -256,8 +269,7 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
             const key = isRename ? `worldbook:rename:${bookName}->${ev.target.newName}` : `worldbook:${bookName}`;
             const existingIdx = indexByKey.get(key);
             const deltaPayload = (ev.action === 'delete' || ev.action === 'rename' || ev.settingsChanged === true)
-                && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
-                ? { settingsDelta: { operations: settingsDeltaOps } }
+                ? consumeSettingsDelta()
                 : {};
             const finalTarget = isRename ? { name: bookName, newName: String(ev.target.newName) } : bookName;
             if (existingIdx === undefined) {
@@ -332,8 +344,8 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
             || (domainLower === 'preset' && ev.action === 'delete')
             || (domainLower === 'theme' && (ev.action === 'delete' || ev.action === 'rename' || ev.action === 'activate'))
         );
-        const extraDelta = carriesSettingsDelta && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
-            ? { settingsDelta: { operations: settingsDeltaOps } }
+        const extraDelta = carriesSettingsDelta
+            ? consumeSettingsDelta()
             : {};
         const finalEv = { ...ev, ...extraDelta };
         delete finalEv.settingsChanged;

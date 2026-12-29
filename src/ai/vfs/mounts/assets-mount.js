@@ -729,8 +729,18 @@ export function createAssetsMount(ctx) {
                         await deleteAssetFileDirect(ctx, bucket, childRel);
                     }
                     await withVfsPersistentWrite(ctx.owner, async () => {
+                        if (childFiles.length === 0) {
+                            await fsPromises.mkdir(dstInfo.fullPath, { recursive: true });
+                        }
                         await fsPromises.rm(srcInfo.fullPath, { recursive: true, force: true });
                     });
+                    if (childFiles.length === 0 && typeof ctx.onMutated === 'function') {
+                        await ctx.onMutated({
+                            domain: bucket,
+                            target: bucket === 'sprites' ? dstSegs[1] : dstRel,
+                            action: 'rename',
+                        });
+                    }
                     return true;
                 }
                 if (dstInfo.isSpriteCharRoot) {

@@ -213,6 +213,74 @@ export async function writeChatMetadataDirect(ctx, target, chatKey, nextMeta, {
         event: { domain: 'chat', target: { chatKey }, action: existing ? 'write' : 'create' },
         skipLedger,
     });
+    if (!existing && target.isGroup && target.parentGroupId && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({ domain: 'group', target: target.parentGroupId, action: 'write' });
+    }
+}
+
+export async function deleteChatForRevert(ctx, target, chatKey, { skipGate = true } = {}) {
+    const existing = await getChat(ctx.owner, target);
+    if (!existing) return;
+    assertNoActiveChatGeneration(ctx.owner, target, `/chats/${chatKey}`);
+    await ctx.beforeSettingsWrite?.();
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await deleteChatAtomic(ctx.owner, {
+            isGroup: Boolean(target.isGroup),
+            avatarUrl: target.isGroup ? '' : target.avatarUrl,
+            groupId: target.isGroup ? target.parentGroupId : '',
+            chatFile: target.fileName,
+            selectFallbackChat: false,
+            undoable: false,
+            syncGate: false,
+        });
+    }, { skipGate });
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
+    if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'chat',
+            target: { chatKey },
+            action: 'delete',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        });
+        if (target.isGroup && target.parentGroupId) {
+            await ctx.onMutated({ domain: 'group', target: target.parentGroupId, action: 'write' });
+        }
+    }
+}
+
+export async function renameChatForRevert(ctx, currentChatKey, targetChatKey, { skipGate = true } = {}) {
+    if (currentChatKey === targetChatKey) return;
+    const currentTarget = parseChatKey(currentChatKey);
+    const nextTarget = parseChatKey(targetChatKey);
+    if (Boolean(currentTarget.isGroup) !== Boolean(nextTarget.isGroup)) {
+        throw vfsError('EINVAL', 'Cannot revert chat rename across solo/group boundaries');
+    }
+    assertNoActiveChatGeneration(ctx.owner, currentTarget, `/chats/${currentChatKey}`);
+    let renameRes;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        renameRes = await renameChatAtomic(ctx.owner, {
+            isGroup: Boolean(currentTarget.isGroup),
+            avatarUrl: currentTarget.isGroup ? '' : currentTarget.avatarUrl,
+            groupId: currentTarget.isGroup ? currentTarget.parentGroupId : '',
+            oldFileName: currentTarget.fileName,
+            newFileName: nextTarget.fileName,
+            syncGate: false,
+        });
+    }, { skipGate });
+    if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'chat',
+            target: { chatKey: targetChatKey, oldChatKey: currentChatKey },
+            action: 'rename',
+        });
+        if (renameRes?.updatedGroup && currentTarget.parentGroupId) {
+            await ctx.onMutated({ domain: 'group', target: currentTarget.parentGroupId, action: 'write' });
+        }
+        if (renameRes?.updatedCharacterChat && currentTarget.avatarUrl) {
+            await ctx.onMutated({ domain: 'character', target: currentTarget.avatarUrl, action: 'write' });
+        }
+    }
 }
 
 export async function readChatFloorSnapshot(owner, target, floorIndex) {
@@ -275,6 +343,19 @@ export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nex
         skipGate,
         registerIfNewGroup: !existing && Boolean(target.isGroup),
     });
+    if (!existing) {
+        const metaPath = vfsPath.replace(/\/floors\/\d+\.json$/, '/metadata.json');
+        await recordVfsMutation(ctx, {
+            resourceId: `chat_meta:${encodeResourceSeg(chatKey)}`,
+            path: metaPath,
+            label: `Chat Metadata (${chatKey})`,
+            kind: 'json',
+            beforeSnapshot: { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value: {} },
+            event: null,
+            skipLedger,
+        });
+    }
     const afterSnapshot = await readChatFloorSnapshot(ctx.owner, target, floorIndex);
     await recordVfsMutation(ctx, {
         resourceId: `chat_floor:${encodeResourceSeg(chatKey)}#${floorIndex}`,
@@ -286,6 +367,9 @@ export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nex
         event: { domain: 'chat', target: { chatKey }, action: existed ? 'write' : 'create' },
         skipLedger,
     });
+    if (!existing && target.isGroup && target.parentGroupId && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({ domain: 'group', target: target.parentGroupId, action: 'write' });
+    }
 }
 
 export async function deleteChatFloorDirect(ctx, target, chatKey, floorIndex, {
@@ -370,6 +454,19 @@ export async function writeChatFloorsJsonlDirect(ctx, target, chatKey, content, 
         registerIfNewGroup: !existing && Boolean(target.isGroup),
     });
 
+    if (!existing) {
+        await recordVfsMutation(ctx, {
+            resourceId: `chat_meta:${encodeResourceSeg(chatKey)}`,
+            path: `${basePath}/metadata.json`,
+            label: `Chat Metadata (${chatKey})`,
+            kind: 'json',
+            beforeSnapshot: { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value: {} },
+            event: null,
+            skipLedger,
+        });
+    }
+
     const maxLen = Math.max(beforeBody.length, nextBody.length);
     let recordedAny = false;
     for (let idx = 0; idx < maxLen; idx += 1) {
@@ -400,6 +497,9 @@ export async function writeChatFloorsJsonlDirect(ctx, target, chatKey, content, 
             target: { chatKey },
             action: existing ? 'write' : 'create',
         });
+        if (!existing && target.isGroup && target.parentGroupId) {
+            await ctx.onMutated({ domain: 'group', target: target.parentGroupId, action: 'write' });
+        }
     }
 }
 
@@ -857,6 +957,30 @@ export async function writeMgEdgesDirect(ctx, target, chatKey, rawEdges, { skipL
         },
         skipLedger,
     });
+}
+
+export async function deleteMgStoreIfEmptyDirect(ctx, target, chatKey, { skipGate = true } = {}) {
+    const chat = await getChat(ctx.owner, target);
+    if (!chat) return;
+    const { existed, payload } = await readMgStore(ctx.owner, target, chat.body || []);
+    if (!existed) return;
+    const nodeCount = payload?.nodes && typeof payload.nodes === 'object' ? Object.keys(payload.nodes).length : 0;
+    if (nodeCount > 0) {
+        await writeMgEdgesDirect(ctx, target, chatKey, [], { skipLedger: true, skipGate });
+        return;
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await deleteChatState(ctx.owner, target, `${MG_NS}${FLOOR_LOG_SUFFIX}`, { syncGate: false });
+        await deleteChatState(ctx.owner, target, MG_NS, { syncGate: false });
+    }, { skipGate });
+    if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'memory_graph',
+            target: { chatKey },
+            action: 'delete',
+            meta: { upsertedNodeIds: [], deletedNodeIds: [], syncVectors: true },
+        });
+    }
 }
 
 function getChatCached(ctx, target, chatKey) {
@@ -1720,12 +1844,21 @@ export function createChatsMount(ctx) {
                 await saveChatDoc(ctx.owner, route.binding.target, { chat_metadata: {} }, [], {
                     registerIfNewGroup: route.isGroup,
                 });
-                if (typeof ctx.onMutated === 'function') {
-                    await ctx.onMutated({
+                await recordVfsMutation(ctx, {
+                    resourceId: `chat_meta:${encodeResourceSeg(route.binding.chatKey)}`,
+                    path: `${route.basePath}/metadata.json`,
+                    label: `Chat Metadata (${route.binding.chatKey})`,
+                    kind: 'json',
+                    beforeSnapshot: { existed: false, kind: 'json', value: null },
+                    afterSnapshot: { existed: true, kind: 'json', value: {} },
+                    event: {
                         domain: 'chat',
                         target: { chatKey: route.binding.chatKey },
                         action: 'create',
-                    });
+                    },
+                });
+                if (route.isGroup && typeof ctx.onMutated === 'function') {
+                    await ctx.onMutated({ domain: 'group', target: route.groupId, action: 'write' });
                 }
                 return;
             }
@@ -1837,8 +1970,9 @@ export function createChatsMount(ctx) {
                 return true;
             }
             assertNoActiveChatGeneration(ctx.owner, srcRoute.binding.target, srcRoute.basePath);
+            let renameRes;
             await withVfsPersistentWrite(ctx.owner, async () => {
-                await renameChatAtomic(ctx.owner, {
+                renameRes = await renameChatAtomic(ctx.owner, {
                     isGroup: srcRoute.isGroup,
                     avatarUrl: srcRoute.isGroup ? '' : srcRoute.avatar,
                     groupId: srcRoute.isGroup ? srcRoute.groupId : '',
@@ -1847,12 +1981,26 @@ export function createChatsMount(ctx) {
                     syncGate: false,
                 });
             });
-            if (typeof ctx.onMutated === 'function') {
-                await ctx.onMutated({
+            await recordVfsMutation(ctx, {
+                resourceId: `chat_rename:${encodeResourceSeg(dstRoute.binding.chatKey)}`,
+                path: dstRoute.basePath,
+                label: `Rename Chat ${srcRoute.binding.chatKey} -> ${dstRoute.binding.chatKey}`,
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: { chatKey: srcRoute.binding.chatKey } },
+                afterSnapshot: { existed: true, kind: 'json', value: { chatKey: dstRoute.binding.chatKey } },
+                event: {
                     domain: 'chat',
                     target: { chatKey: dstRoute.binding.chatKey, oldChatKey: srcRoute.binding.chatKey },
                     action: 'rename',
-                });
+                },
+            });
+            if (typeof ctx.onMutated === 'function') {
+                if (renameRes?.updatedGroup && srcRoute.isGroup) {
+                    await ctx.onMutated({ domain: 'group', target: srcRoute.groupId, action: 'write' });
+                }
+                if (renameRes?.updatedCharacterChat && !srcRoute.isGroup) {
+                    await ctx.onMutated({ domain: 'character', target: srcRoute.avatar, action: 'write' });
+                }
             }
             return true;
         },

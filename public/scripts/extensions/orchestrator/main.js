@@ -1769,6 +1769,7 @@ jQuery(() => {
             let anchorsChanged = false;
             let loopNotesChanged = false;
             let characterChanged = false;
+            let skillsChanged = false;
 
             for (const mutation of mutations) {
                 const domain = String(mutation?.domain || '').trim().toLowerCase();
@@ -1783,10 +1784,12 @@ jQuery(() => {
                     else if (ns === 'luker_orch_loop_notes') loopNotesChanged = true;
                 } else if (domain === 'character') {
                     characterChanged = true;
+                } else if (domain === 'skill' || domain === 'skills') {
+                    skillsChanged = true;
                 }
             }
 
-            if (!orchExtSettingsChanged && !anchorsChanged && !loopNotesChanged && !characterChanged) {
+            if (!orchExtSettingsChanged && !anchorsChanged && !loopNotesChanged && !characterChanged && !skillsChanged) {
                 return;
             }
 
@@ -1813,6 +1816,11 @@ jQuery(() => {
                     _chipInventoryStamp = 0;
                     notifyOrchSettingsChanged();
                     ensureUi();
+                } else if (skillsChanged) {
+                    invalidateSkillInventory();
+                    _chipInventoryPromise = null;
+                    _chipInventoryStamp = 0;
+                    notifyOrchSettingsChanged();
                 }
 
                 if (anchorsChanged) {

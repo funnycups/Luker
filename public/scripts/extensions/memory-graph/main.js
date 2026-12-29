@@ -1581,10 +1581,11 @@ export async function reloadActiveStore(contextOverride = null) {
  * @returns {Promise<{ skipped: boolean, reason?: string }>}
  */
 export async function syncVectorsForMutation(mutation = {}, contextOverride = null) {
+    const forceFullSync = mutation?.syncVectors === true;
     const hasExplicitArrays = mutation
         && typeof mutation === 'object'
         && (Array.isArray(mutation.upsertedNodeIds) || Array.isArray(mutation.deletedNodeIds));
-    if (hasExplicitArrays) {
+    if (!forceFullSync && hasExplicitArrays) {
         const upsertedCount = Array.isArray(mutation.upsertedNodeIds) ? mutation.upsertedNodeIds.length : 0;
         const deletedCount = Array.isArray(mutation.deletedNodeIds) ? mutation.deletedNodeIds.length : 0;
         if (upsertedCount === 0 && deletedCount === 0) {

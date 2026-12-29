@@ -2753,4 +2753,123 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(JSON.parse(await baseVfs.readFile(`/character/by-avatar/${avatarName}/card.json`)).data.description)
             .toBe('Preserve this exact V2 description across avatar swap');
     });
+
+    test('TurnLedger reverts newly created chats, character/chat renames, card-app text-to-binary switches, and empty mg_edges cleanly', async () => {
+        const ledger = createTurnLedgerManager();
+        const events = [];
+        const baseVfs = createVfs({ activeTabContext: null, onMutated: (e) => events.push(e) });
+
+        // Create seed character
+        const seedPng = fs.readFileSync(path.join(REPO_ROOT, 'public', 'img', 'ai4.png'));
+        await baseVfs.writeFile('/character/by-avatar/RenSource.png/card.json', JSON.stringify({
+            name: 'RenSource',
+            description: 'Rename revert subject',
+        }));
+        const turnVfs = (turnId) => createVfs({
+            activeTabContext: null,
+            turnLedger: ledger,
+            turnId,
+            onMutated: (e) => events.push(e),
+        });
+
+        // 1. Newly created chat via mkdir + metadata + floor reverts cleanly without EINVAL
+        ledger.beginTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-new-chat' });
+        const v1 = turnVfs('turn-new-chat');
+        await v1.mkdir('/chats/by-character/RenSource.png/brand_new_chat');
+        await v1.writeFile('/chats/by-character/RenSource.png/brand_new_chat/metadata.json', JSON.stringify({ note: 'fresh' }));
+        await v1.writeFile('/chats/by-character/RenSource.png/brand_new_chat/floors/0.json', JSON.stringify({
+            name: 'RenSource',
+            is_user: false,
+            mes: 'First greeting',
+        }));
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-new-chat' });
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/brand_new_chat/metadata.json')).toBe(true);
+
+        const revNewChat = await ledger.revertTurn(owner, {
+            turnId: 'turn-new-chat',
+            readResourceState: (r) => baseVfs.readResourceState(r),
+            preflightResourceState: (p) => baseVfs.preflightResourceState(p),
+            applyResourceState: (p) => baseVfs.applyResourceState(p),
+        });
+        expect(revNewChat.ok).toBe(true);
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/brand_new_chat/metadata.json')).toBe(false);
+
+        // 2. Chat rename + character rename are recorded and revert atomically
+        await baseVfs.writeFile('/chats/by-character/RenSource.png/chat_alpha/floors/0.json', JSON.stringify({
+            name: 'RenSource',
+            is_user: false,
+            mes: 'Alpha floor',
+        }));
+        ledger.beginTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-chat-rename' });
+        const v2 = turnVfs('turn-chat-rename');
+        await v2.mv('/chats/by-character/RenSource.png/chat_alpha', '/chats/by-character/RenSource.png/chat_beta');
+        const finChatRen = await ledger.finalizeTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-chat-rename' });
+        expect(finChatRen.changes).toHaveLength(1);
+        expect(finChatRen.changes[0].resourceId).toMatch(/^chat_rename:/);
+
+        const revChatRen = await ledger.revertTurn(owner, {
+            turnId: 'turn-chat-rename',
+            readResourceState: (r) => baseVfs.readResourceState(r),
+            preflightResourceState: (p) => baseVfs.preflightResourceState(p),
+            applyResourceState: (p) => baseVfs.applyResourceState(p),
+        });
+        expect(revChatRen.ok).toBe(true);
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/chat_alpha/floors/0.json')).toBe(true);
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/chat_beta/floors/0.json')).toBe(false);
+
+        ledger.beginTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-char-rename' });
+        const v3 = turnVfs('turn-char-rename');
+        await v3.mv('/character/by-avatar/RenSource.png', '/character/by-avatar/RenTarget.png');
+        const finCharRen = await ledger.finalizeTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-char-rename' });
+        expect(finCharRen.changes).toHaveLength(1);
+        expect(finCharRen.changes[0].resourceId).toMatch(/^char_rename:/);
+        expect(await baseVfs.exists('/character/by-avatar/RenTarget.png/card.json')).toBe(true);
+
+        const revCharRen = await ledger.revertTurn(owner, {
+            turnId: 'turn-char-rename',
+            readResourceState: (r) => baseVfs.readResourceState(r),
+            preflightResourceState: (p) => baseVfs.preflightResourceState(p),
+            applyResourceState: (p) => baseVfs.applyResourceState(p),
+        });
+        expect(revCharRen.ok).toBe(true);
+        expect(await baseVfs.exists('/character/by-avatar/RenSource.png/card.json')).toBe(true);
+        expect(await baseVfs.exists('/character/by-avatar/RenTarget.png/card.json')).toBe(false);
+
+        // 3. CardApp same-path text -> binary switch inside one turn coalesces into a single resourceId and reverts cleanly
+        await baseVfs.writeFile('/character/by-avatar/RenSource.png/card-app/blob.dat', 'initial-plain-text');
+        ledger.beginTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-cardapp-switch' });
+        const v4 = turnVfs('turn-cardapp-switch');
+        await v4.writeFile('/character/by-avatar/RenSource.png/card-app/blob.dat', 'intermediate-text');
+        await v4.writeFile('/character/by-avatar/RenSource.png/card-app/blob.dat', seedPng);
+        const finCardApp = await ledger.finalizeTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-cardapp-switch' });
+        expect(finCardApp.changes).toHaveLength(1);
+        expect(finCardApp.changes[0].resourceId).toMatch(/^card_app_file:/);
+
+        const revCardApp = await ledger.revertTurn(owner, {
+            turnId: 'turn-cardapp-switch',
+            readResourceState: (r) => baseVfs.readResourceState(r),
+            preflightResourceState: (p) => baseVfs.preflightResourceState(p),
+            applyResourceState: (p) => baseVfs.applyResourceState(p),
+        });
+        expect(revCardApp.ok).toBe(true);
+        expect(await baseVfs.readFile('/character/by-avatar/RenSource.png/card-app/blob.dat')).toBe('initial-plain-text');
+
+        // 4. Newly created mg_edges-only floor_log is removed on revert rather than leaving a stub log
+        ledger.beginTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-mg-edges' });
+        const v5 = turnVfs('turn-mg-edges');
+        await v5.writeFile('/chats/by-character/RenSource.png/chat_alpha/memory-graph/edges.json', JSON.stringify([
+            { from: 'a', to: 'b', label: 'knows' },
+        ]));
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-b4', turnId: 'turn-mg-edges' });
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/chat_alpha/floor-state-logs/memory_graph.json')).toBe(true);
+
+        const revMg = await ledger.revertTurn(owner, {
+            turnId: 'turn-mg-edges',
+            readResourceState: (r) => baseVfs.readResourceState(r),
+            preflightResourceState: (p) => baseVfs.preflightResourceState(p),
+            applyResourceState: (p) => baseVfs.applyResourceState(p),
+        });
+        expect(revMg.ok).toBe(true);
+        expect(await baseVfs.exists('/chats/by-character/RenSource.png/chat_alpha/floor-state-logs/memory_graph.json')).toBe(false);
+    });
 });

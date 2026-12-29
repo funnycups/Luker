@@ -141,6 +141,9 @@ function isNetNoop(beforeSnapshot, afterSnapshot) {
     if (beforeSnapshot.existed !== afterSnapshot.existed) {
         return false;
     }
+    if (beforeSnapshot.kind !== afterSnapshot.kind) {
+        return false;
+    }
     return canonicalizeForDiff(beforeSnapshot.kind, beforeSnapshot.value)
         === canonicalizeForDiff(afterSnapshot.kind, afterSnapshot.value);
 }
@@ -178,6 +181,12 @@ function revertApplyPriority(item) {
     if (id.startsWith('trash_delete:')) {
         return 5;
     }
+    if (id.startsWith('char_rename:')) {
+        return 6;
+    }
+    if (id.startsWith('chat_rename:')) {
+        return 12;
+    }
 
     const isLeafChild = id.startsWith('wb_entry:')
         || id.startsWith('bound_preset_state:')
@@ -194,20 +203,23 @@ function revertApplyPriority(item) {
         || id.startsWith('card:')
         || id.startsWith('group:');
 
+    if (id.startsWith('chat_meta:')) {
+        return isDelete ? 35 : 15;
+    }
     if (id.startsWith('chat_floor:')) {
         return isDelete ? 24 : 22;
     }
     if (id.startsWith('floor_state:') || id.startsWith('floor_state_log:')) {
-        return isDelete ? 25 : 28;
+        return isDelete ? 18 : 28;
     }
     if (id.startsWith('state:chat:')) {
-        return 26;
+        return isDelete ? 19 : 26;
     }
     if (id.startsWith('mg_node:')) {
-        return isDelete ? 28 : 27;
+        return isDelete ? 16 : 27;
     }
     if (id.startsWith('mg_edges:')) {
-        return isDelete ? 27 : 28;
+        return isDelete ? 17 : 28;
     }
 
     if (isDelete) {
@@ -606,6 +618,7 @@ export function createTurnLedgerManager({
                 afterSnapshot,
             });
         } else {
+            existing.kind = kind;
             existing.afterSnapshot = afterSnapshot;
             if (path) existing.path = String(path);
             if (label) existing.label = String(label);

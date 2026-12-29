@@ -28,6 +28,7 @@ import {
     readCharacterAvatarSnapshot,
     readCharacterCardSnapshot,
     readCharacterStateSnapshot,
+    renameCharacterDirect,
     writeBoundPresetDirect,
     writeBoundPresetStateDirect,
     writeCardAppFileDirect,
@@ -50,9 +51,11 @@ import {
     createChatsMount,
     createMemoryGraphMount,
     deleteChatFloorDirect,
+    deleteChatForRevert,
     deleteFloorStateDirect,
     deleteFloorStateLogDirect,
     deleteMgNodeDirect,
+    deleteMgStoreIfEmptyDirect,
     deletePlainChatStateDirect,
     hasActiveChatGeneration,
     parseChatKey,
@@ -64,6 +67,7 @@ import {
     readMgEdgesSnapshot,
     readMgNodeSnapshot,
     readPlainChatStateSnapshot,
+    renameChatForRevert,
     writeChatFloorDirect,
     writeChatMetadataDirect,
     writeFloorStateDirect,
@@ -536,11 +540,37 @@ export function createLukerVfs({
         }
         if (resourceId.startsWith('card_app_file:')) {
             const [avatar, relPath] = splitTwoEncoded(resourceId.slice('card_app_file:'.length), '#', resourceId);
-            return await readCardAppFileSnapshot(owner, avatar, relPath, { binary: false });
+            return await readCardAppFileSnapshot(owner, avatar, relPath, { binary: 'auto' });
         }
         if (resourceId.startsWith('card_app_bin:')) {
             const [avatar, relPath] = splitTwoEncoded(resourceId.slice('card_app_bin:'.length), '#', resourceId);
             return await readCardAppFileSnapshot(owner, avatar, relPath, { binary: true });
+        }
+        if (resourceId.startsWith('char_rename:')) {
+            const newAvatar = decodeResourceSeg(resourceId.slice('char_rename:'.length));
+            if (characterExists(owner, newAvatar)) {
+                return { existed: true, kind: 'json', value: { avatar: newAvatar } };
+            }
+            const oldAvatar = typeof record?.beforeSnapshot?.value?.avatar === 'string'
+                ? record.beforeSnapshot.value.avatar
+                : '';
+            if (oldAvatar && characterExists(owner, oldAvatar)) {
+                return { existed: true, kind: 'json', value: { avatar: oldAvatar } };
+            }
+            return { existed: false, kind: 'json', value: null };
+        }
+        if (resourceId.startsWith('chat_rename:')) {
+            const dstChatKey = decodeResourceSeg(resourceId.slice('chat_rename:'.length));
+            if (await getChat(owner, parseChatKey(dstChatKey))) {
+                return { existed: true, kind: 'json', value: { chatKey: dstChatKey } };
+            }
+            const srcChatKey = typeof record?.beforeSnapshot?.value?.chatKey === 'string'
+                ? record.beforeSnapshot.value.chatKey
+                : '';
+            if (srcChatKey && await getChat(owner, parseChatKey(srcChatKey))) {
+                return { existed: true, kind: 'json', value: { chatKey: srcChatKey } };
+            }
+            return { existed: false, kind: 'json', value: null };
         }
         if (resourceId.startsWith('trash_delete:')) {
             return { existed: false, kind: 'json', value: null };
@@ -650,12 +680,45 @@ export function createLukerVfs({
     async function preflightResourceState({
         resourceId,
         action,
+        nextValue,
         plannedDeletes = new Set(),
         plannedWrites = new Set(),
     } = {}) {
         const id = String(resourceId || '');
 
         if (action === 'write') {
+            if (id.startsWith('char_rename:')) {
+                const newAvatar = decodeResourceSeg(id.slice('char_rename:'.length));
+                const targetAvatar = typeof nextValue?.avatar === 'string' ? nextValue.avatar : '';
+                if (!targetAvatar) {
+                    return { status: 'conflict', reason: `Invalid character rename revert target for ${id}` };
+                }
+                if (!characterExists(owner, newAvatar)) {
+                    return { status: 'conflict', reason: `Cannot revert character rename because "${newAvatar}" no longer exists` };
+                }
+                if (targetAvatar !== newAvatar && characterExists(owner, targetAvatar)) {
+                    return { status: 'conflict', reason: `Cannot revert character rename because "${targetAvatar}" already exists` };
+                }
+                return;
+            }
+            if (id.startsWith('chat_rename:')) {
+                const dstChatKey = decodeResourceSeg(id.slice('chat_rename:'.length));
+                const targetChatKey = typeof nextValue?.chatKey === 'string' ? nextValue.chatKey : '';
+                if (!targetChatKey) {
+                    return { status: 'conflict', reason: `Invalid chat rename revert target for ${id}` };
+                }
+                const dstTarget = parseChatKey(dstChatKey);
+                if (hasActiveChatGeneration(owner, dstTarget)) {
+                    return { status: 'conflict', reason: `Cannot revert chat rename on "${dstChatKey}" while a main-chat generation is active` };
+                }
+                if (!(await getChat(owner, dstTarget))) {
+                    return { status: 'conflict', reason: `Cannot revert chat rename because "${dstChatKey}" no longer exists` };
+                }
+                if (targetChatKey !== dstChatKey && await getChat(owner, parseChatKey(targetChatKey))) {
+                    return { status: 'conflict', reason: `Cannot revert chat rename because "${targetChatKey}" already exists` };
+                }
+                return;
+            }
             if (id.startsWith('trash_delete:')) {
                 const tokenId = decodeResourceSeg(id.slice('trash_delete:'.length));
                 const status = await getTrashEntryStatus(owner, tokenId);
@@ -884,6 +947,25 @@ export function createLukerVfs({
             }
             return;
         }
+        if (id.startsWith('chat_meta:')) {
+            const chatKey = decodeResourceSeg(id.slice('chat_meta:'.length));
+            const target = parseChatKey(chatKey);
+            if (hasActiveChatGeneration(owner, target)) {
+                return { status: 'conflict', reason: `Cannot revert-delete chat "${chatKey}" while a main-chat generation is active` };
+            }
+            const liveChat = await getChat(owner, target);
+            const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+            const encodedChatKey = encodeResourceSeg(chatKey);
+            for (let idx = 0; idx < liveLen; idx += 1) {
+                if (!plannedDeletes.has(`chat_floor:${encodedChatKey}#${idx}`)) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete chat "${chatKey}" because surviving floor #${idx} remains`,
+                    };
+                }
+            }
+            return;
+        }
         if (id.startsWith('chat_floor:')) {
             const [chatKey, idxStr] = splitTwoEncoded(id.slice('chat_floor:'.length), '#', id);
             const idx = Number(idxStr);
@@ -929,6 +1011,9 @@ export function createLukerVfs({
                 return { status: 'conflict', reason: `Cannot revert memory-graph resource because chat "${chatKey}" no longer exists` };
             }
             const encodedChatKey = encodeResourceSeg(chatKey);
+            if (plannedDeletes.has(`chat_meta:${encodedChatKey}`)) {
+                return;
+            }
             if (computeResultingChatFloorCount(liveChat.body.length, encodedChatKey, plannedDeletes, plannedWrites) < 1) {
                 return { status: 'conflict', reason: `Cannot revert memory-graph resource on "${chatKey}" without at least one chat floor` };
             }
@@ -1029,10 +1114,26 @@ export function createLukerVfs({
             else await writeAssetFileDirect(ctx, bucket, relPath, nextValue, opts);
             return;
         }
+        if (id.startsWith('char_rename:')) {
+            if (isDelete) throw vfsError('EINVAL', `Unsupported delete revert for char_rename resource: ${id}`);
+            const newAvatar = decodeResourceSeg(id.slice('char_rename:'.length));
+            const targetAvatar = typeof nextValue?.avatar === 'string' ? nextValue.avatar : '';
+            if (!targetAvatar) throw vfsError('EINVAL', `Missing revert target avatar for ${id}`);
+            await renameCharacterDirect(ctx, newAvatar, targetAvatar, opts);
+            return;
+        }
+        if (id.startsWith('chat_rename:')) {
+            if (isDelete) throw vfsError('EINVAL', `Unsupported delete revert for chat_rename resource: ${id}`);
+            const dstChatKey = decodeResourceSeg(id.slice('chat_rename:'.length));
+            const targetChatKey = typeof nextValue?.chatKey === 'string' ? nextValue.chatKey : '';
+            if (!targetChatKey) throw vfsError('EINVAL', `Missing revert target chatKey for ${id}`);
+            await renameChatForRevert(ctx, dstChatKey, targetChatKey, opts);
+            return;
+        }
         if (id.startsWith('card_app_file:')) {
             const [avatar, relPath] = splitTwoEncoded(id.slice('card_app_file:'.length), '#', id);
-            if (isDelete) await deleteCardAppFileDirect(ctx, avatar, relPath, { ...opts, binary: false });
-            else await writeCardAppFileDirect(ctx, avatar, relPath, nextValue, { ...opts, binary: false });
+            if (isDelete) await deleteCardAppFileDirect(ctx, avatar, relPath, opts);
+            else await writeCardAppFileDirect(ctx, avatar, relPath, nextValue, opts);
             return;
         }
         if (id.startsWith('card_app_bin:')) {
@@ -1124,7 +1225,20 @@ export function createLukerVfs({
         }
         if (id.startsWith('chat_meta:')) {
             const chatKey = decodeResourceSeg(id.slice('chat_meta:'.length));
-            await writeChatMetadataDirect(ctx, parseChatKey(chatKey), chatKey, nextValue, opts);
+            const target = parseChatKey(chatKey);
+            if (isDelete) {
+                const liveChat = await getChat(owner, target);
+                const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+                if (liveLen > 0) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete chat "${chatKey}" because ${liveLen} surviving floor(s) remain`,
+                    };
+                }
+                await deleteChatForRevert(ctx, target, chatKey, opts);
+            } else {
+                await writeChatMetadataDirect(ctx, target, chatKey, nextValue, { ...opts, allowCreate: true });
+            }
             return;
         }
         if (id.startsWith('group:')) {
@@ -1184,7 +1298,12 @@ export function createLukerVfs({
         }
         if (id.startsWith('mg_edges:')) {
             const chatKey = decodeResourceSeg(id.slice('mg_edges:'.length));
-            await writeMgEdgesDirect(ctx, parseChatKey(chatKey), chatKey, isDelete ? [] : nextValue, opts);
+            const target = parseChatKey(chatKey);
+            if (isDelete) {
+                await deleteMgStoreIfEmptyDirect(ctx, target, chatKey, opts);
+            } else {
+                await writeMgEdgesDirect(ctx, target, chatKey, nextValue, opts);
+            }
             return;
         }
         if (id.startsWith('settings:')) {

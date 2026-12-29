@@ -393,8 +393,12 @@ function mergeJsonStructurally(current, base, target) {
  * }}
  */
 export function computeThreeWayRevert({ currentSnapshot, turnBeforeSnapshot, turnAfterSnapshot }) {
-    const kind = turnBeforeSnapshot?.kind ?? turnAfterSnapshot?.kind ?? currentSnapshot?.kind;
-    assertValidKind(kind, 'computeThreeWayRevert');
+    const t0Kind = turnBeforeSnapshot?.kind ?? turnAfterSnapshot?.kind ?? currentSnapshot?.kind;
+    const t1Kind = turnAfterSnapshot?.kind ?? turnBeforeSnapshot?.kind ?? currentSnapshot?.kind;
+    const nowKind = currentSnapshot?.kind ?? t1Kind ?? t0Kind;
+    assertValidKind(t0Kind, 'computeThreeWayRevert');
+    assertValidKind(t1Kind, 'computeThreeWayRevert');
+    assertValidKind(nowKind, 'computeThreeWayRevert');
 
     const t0Existed = Boolean(turnBeforeSnapshot?.existed);
     const t1Existed = Boolean(turnAfterSnapshot?.existed);
@@ -409,9 +413,9 @@ export function computeThreeWayRevert({ currentSnapshot, turnBeforeSnapshot, tur
         if (!nowExisted) {
             return { status: 'noop', reason: 'Resource was already deleted.' };
         }
-        const nowText = canonicalizeForDiff(kind, currentSnapshot.value);
-        const t1Text = canonicalizeForDiff(kind, turnAfterSnapshot.value);
-        if (nowText === t1Text) {
+        const nowText = canonicalizeForDiff(nowKind, currentSnapshot.value);
+        const t1Text = canonicalizeForDiff(t1Kind, turnAfterSnapshot.value);
+        if (nowKind === t1Kind && nowText === t1Text) {
             return { status: 'delete' };
         }
         return {
@@ -425,7 +429,7 @@ export function computeThreeWayRevert({ currentSnapshot, turnBeforeSnapshot, tur
         if (!nowExisted) {
             return {
                 status: 'write',
-                nextValue: cloneValue(kind, turnBeforeSnapshot.value),
+                nextValue: cloneValue(t0Kind, turnBeforeSnapshot.value),
             };
         }
         return {
@@ -442,24 +446,33 @@ export function computeThreeWayRevert({ currentSnapshot, turnBeforeSnapshot, tur
         };
     }
 
-    const t0Text = canonicalizeForDiff(kind, turnBeforeSnapshot.value);
-    const t1Text = canonicalizeForDiff(kind, turnAfterSnapshot.value);
-    const nowText = canonicalizeForDiff(kind, currentSnapshot.value);
+    const t0Text = canonicalizeForDiff(t0Kind, turnBeforeSnapshot.value);
+    const t1Text = canonicalizeForDiff(t1Kind, turnAfterSnapshot.value);
+    const nowText = canonicalizeForDiff(nowKind, currentSnapshot.value);
 
-    if (t0Text === t1Text) {
+    if (t0Kind === t1Kind && t0Text === t1Text) {
         return { status: 'noop', reason: 'Turn produced no canonical change.' };
     }
 
-    if (nowText === t0Text) {
+    if (nowKind === t0Kind && nowText === t0Text) {
         return { status: 'noop', reason: 'Resource already matches pre-turn state.' };
     }
 
-    if (nowText === t1Text) {
+    if (nowKind === t1Kind && nowText === t1Text) {
         return {
             status: 'write',
-            nextValue: cloneValue(kind, turnBeforeSnapshot.value),
+            nextValue: cloneValue(t0Kind, turnBeforeSnapshot.value),
         };
     }
+
+    if (t0Kind !== t1Kind || nowKind !== t1Kind) {
+        return {
+            status: 'conflict',
+            reason: 'Resource format changed concurrently; refusing to overwrite.',
+        };
+    }
+
+    const kind = t0Kind;
 
     if (kind === 'text') {
         const lineMerge = mergeTextThreeWay(nowText, t1Text, t0Text);

@@ -209,6 +209,10 @@ export function getUserAvatar(avatarImg) {
     return `${USER_AVATAR_PATH}${avatarImg}`;
 }
 
+export function setUserAvatarValue(avatar) {
+    user_avatar = String(avatar ?? '');
+}
+
 export function initUserAvatar(avatar) {
     user_avatar = avatar;
     if (isGlobalPersonaAvatar(avatar)) {

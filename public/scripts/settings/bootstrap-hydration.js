@@ -113,6 +113,8 @@ export function createSettingsBootstrapController(host) {
         getMirrors,
         getPrefixMirrors,
         getExtraRawSettingsFields,
+        getUserAvatarValue,
+        setUserAvatarValue,
         getSelectedWorldInfo,
         getWorldInfo,
         getRequestHeaders,
@@ -471,6 +473,14 @@ export function createSettingsBootstrapController(host) {
         max_context: { get: () => max_context, set: setMaxContext },
         swipes: { get: () => swipes, set: setSwipesEnabled },
         firstRun: { get: () => firstRun, set: setFirstRun },
+        user_avatar: {
+            get: () => (typeof getUserAvatarValue === 'function' ? getUserAvatarValue() : getExtraRawSettingsFields().user_avatar),
+            set: (value) => {
+                if (typeof setUserAvatarValue === 'function') {
+                    setUserAvatarValue(value);
+                }
+            },
+        },
     });
 
     function buildRawSettingsObject() {
@@ -484,7 +494,7 @@ export function createSettingsBootstrapController(host) {
             username: scalars.username.get(),
             active_character: scalars.active_character.get(),
             active_group: scalars.active_group.get(),
-            user_avatar: extras.user_avatar,
+            user_avatar: scalars.user_avatar.get(),
             amount_gen: scalars.amount_gen.get(),
             max_context: scalars.max_context.get(),
             main_api: scalars.main_api.get(),

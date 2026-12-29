@@ -55,6 +55,8 @@ describe('ai-bridge targeted live cache rehydration', () => {
             renamePreset: jest.fn(async () => {}),
             refreshTheme: jest.fn(async () => {}),
             refreshPowerUserUi: jest.fn(async () => {}),
+            refreshMovingUi: jest.fn(async () => {}),
+            refreshUserAvatar: jest.fn(async () => {}),
             refreshWorldInfoSettingsUi: jest.fn(async () => {}),
             refreshOpenAiSettingsUi: jest.fn(async () => {}),
             refreshFonts: jest.fn(async () => {}),
@@ -840,7 +842,41 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('LoreBookA');
         expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('NewBook');
         expect(deps.reloadWorldInfoEditor).toHaveBeenCalledWith('NewBook', false);
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/moving-ui');
+        expect(deps.refreshMovingUi).toHaveBeenCalledWith({ name: 'Compact', action: 'write' });
         expect(deps.emitEvent).toHaveBeenCalledWith('settings_updated');
+    });
+
+    test('applies chat embedded settingsDelta, preserves non-theme powerUserOps alongside theme mutations, refreshes user_avatar, and forwards syncVectors', async () => {
+        const deps = makeDeps();
+        const out = await rehydrateMutations([
+            {
+                domain: 'chat',
+                target: { chatKey: 'Alice/chat1' },
+                action: 'delete',
+                settingsDelta: {
+                    operations: [
+                        { op: 'replace', path: '/user_avatar', value: 'hero.png' },
+                        { op: 'replace', path: '/power_user/theme', value: 'Nocturne' },
+                        { op: 'replace', path: '/power_user/font_scale', value: 1.25 },
+                    ],
+                },
+            },
+            { domain: 'theme', target: { name: 'Nocturne' }, action: 'activate' },
+            { domain: 'memory_graph', target: { chatKey: 'Alice/chat1' }, action: 'delete', meta: { upsertedNodeIds: [], deletedNodeIds: [], syncVectors: true } },
+        ], deps);
+
+        expect(out.errors).toEqual([]);
+        expect(deps.reconcileServerSettingsDelta).toHaveBeenCalledTimes(1);
+        expect(deps.refreshUserAvatar).toHaveBeenCalledTimes(1);
+        expect(deps.refreshPowerUserUi).toHaveBeenCalledWith([
+            { op: 'replace', path: '/power_user/font_scale', value: 1.25 },
+        ]);
+        expect(deps.mgApi.syncVectorsForMutation).toHaveBeenCalledWith({
+            upsertedNodeIds: [],
+            deletedNodeIds: [],
+            syncVectors: true,
+        });
     });
 
     test('rehydrates fonts, backgrounds, avatars, and sprites asset mutations', async () => {

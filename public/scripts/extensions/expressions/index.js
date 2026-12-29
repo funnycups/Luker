@@ -2548,6 +2548,22 @@ export async function init() {
             }
         });
     }
+    if (event_types.VFS_MUTATED) {
+        eventSource.on(event_types.VFS_MUTATED, (payload) => {
+            const mutations = Array.isArray(payload?.mutations) ? payload.mutations : [];
+            const spriteMutations = mutations.filter(m => String(m?.domain || '').trim().toLowerCase() === 'sprites');
+            if (spriteMutations.length === 0) return;
+            for (const m of spriteMutations) {
+                const target = typeof m.target === 'string' ? m.target.trim() : '';
+                if (!target || target === '*') {
+                    spriteCache = {};
+                    break;
+                }
+                delete spriteCache[target];
+            }
+            updateFunction({ force: true });
+        });
+    }
     if (event_types.CHARACTER_DELETED) {
         eventSource.on(event_types.CHARACTER_DELETED, (data) => {
             const avatar = data?.character?.avatar;

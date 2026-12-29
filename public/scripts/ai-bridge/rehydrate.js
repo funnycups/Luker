@@ -293,7 +293,11 @@ export async function flushDeferredChatRehydrations(depsOverride = {}) {
                         && typeof mgApi.syncVectorsForMutation === 'function'
                         && (upsertedNodeIds.length > 0 || deletedNodeIds.length > 0 || liveItem.mgSyncVectors)
                     ) {
-                        await mgApi.syncVectorsForMutation({ upsertedNodeIds, deletedNodeIds });
+                        await mgApi.syncVectorsForMutation({
+                            upsertedNodeIds,
+                            deletedNodeIds,
+                            ...(liveItem.mgSyncVectors ? { syncVectors: true } : {}),
+                        });
                         if (flushEpoch !== deferredClearEpoch) {
                             break;
                         }
@@ -751,9 +755,19 @@ async function resolveRuntimeDeps(overrides = {}) {
             const mod = await ensurePowerUserMod();
             await mod.rehydratePowerUserFromSettingsDelta?.(ops);
         }),
+        refreshMovingUi: overrides.refreshMovingUi || (async () => {
+            const mod = await ensurePowerUserMod();
+            await mod.rehydrateMovingUiFromServer?.();
+        }),
         refreshOpenAiSettingsUi: overrides.refreshOpenAiSettingsUi || (async () => {
             const mod = await ensureOpenaiMod();
             mod.syncOpenAiSettingsControlsFromMemory?.();
+        }),
+        refreshUserAvatar: overrides.refreshUserAvatar || (async () => {
+            const mod = await ensurePersonasMod();
+            if (typeof mod?.initUserAvatar === 'function') {
+                mod.initUserAvatar(mod.user_avatar);
+            }
         }),
         refreshFonts: overrides.refreshFonts || (async () => {
             const mod = await ensureFontLibraryMod();
@@ -934,7 +948,11 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 }
 
                 case 'moving_ui': {
-                    deps.invalidateResourceReadsByPrefix('/api/settings/');
+                    deps.invalidateResourceReadsByPrefix('/api/moving-ui');
+                    applyEmbeddedSettingsDelta(mutation);
+                    if (typeof deps.refreshMovingUi === 'function') {
+                        await deps.refreshMovingUi({ name: String(target || ''), action: action || 'write' });
+                    }
                     shouldEmitSettingsUpdated = true;
                     applied.push(domain);
                     break;
@@ -1130,6 +1148,9 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 case 'chat':
                 case 'chat_state':
                 case 'floor_state': {
+                    if (domain === 'chat') {
+                        applyEmbeddedSettingsDelta(mutation);
+                    }
                     const parsed = parseChatKeyFromTarget(target, domain);
                     const isMatchingChat = matchesActiveChat(parsed.chatKey);
                     const stateTarget = chatTargetFromKey(parsed.chatKey);
@@ -1203,7 +1224,11 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                                 && typeof mgApi.syncVectorsForMutation === 'function'
                                 && (upsertedNodeIds.length > 0 || deletedNodeIds.length > 0 || meta.syncVectors === true)
                             ) {
-                                await mgApi.syncVectorsForMutation({ upsertedNodeIds, deletedNodeIds });
+                                await mgApi.syncVectorsForMutation({
+                                    upsertedNodeIds,
+                                    deletedNodeIds,
+                                    ...(meta.syncVectors === true ? { syncVectors: true } : {}),
+                                });
                             }
                         }
                     }
@@ -1309,12 +1334,29 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
             const p = String(op?.path || '');
             return p === '/power_user' || p.startsWith('/power_user/');
         });
-        if (powerUserOps.length > 0 && !sawThemeMutation && typeof deps.refreshPowerUserUi === 'function') {
+        const effectivePowerUserOps = sawThemeMutation
+            ? powerUserOps.filter((op) => {
+                const p = String(op?.path || '');
+                return p !== '/power_user/theme' && p !== '/power_user/theme_source';
+            })
+            : powerUserOps;
+        if (effectivePowerUserOps.length > 0 && typeof deps.refreshPowerUserUi === 'function') {
             try {
-                await deps.refreshPowerUserUi(powerUserOps);
+                await deps.refreshPowerUserUi(effectivePowerUserOps);
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
                 console.error('[ai-bridge/rehydrate] PowerUser UI refresh failed:', err);
+                errors.push({ domain: 'settings', error: message });
+            }
+        }
+
+        const touchedUserAvatar = touchedSettingsDeltaOps.some(op => String(op?.path || '') === '/user_avatar');
+        if (touchedUserAvatar && typeof deps.refreshUserAvatar === 'function') {
+            try {
+                await deps.refreshUserAvatar();
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                console.error('[ai-bridge/rehydrate] User avatar UI refresh failed:', err);
                 errors.push({ domain: 'settings', error: message });
             }
         }
