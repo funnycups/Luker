@@ -8,18 +8,17 @@ import { isExcludedPublicRelativePath, toPosixPath } from '../frontend-bundles/s
 import { synthesizeFacadeSource } from '../frontend-bundles/facades.js';
 import { renderBundledIndexHtml } from '../frontend-bundles/index-html-renderer.js';
 
-/** @type {Promise<typeof import('../frontend-bundles/index.js')> | null} */
-let frontendBuilderModulePromise = null;
+/** @type {Promise<typeof import('../frontend-bundles/subprocess-runner.js')> | null} */
+let frontendRunnerModulePromise = null;
 
-async function loadRunFrontendBuild() {
-    if (!frontendBuilderModulePromise) {
-        frontendBuilderModulePromise = import('../frontend-bundles/index.js').catch((error) => {
-            frontendBuilderModulePromise = null;
+async function loadFrontendRunnerModule() {
+    if (!frontendRunnerModulePromise) {
+        frontendRunnerModulePromise = import('../frontend-bundles/subprocess-runner.js').catch((error) => {
+            frontendRunnerModulePromise = null;
             throw error;
         });
     }
-    const mod = await frontendBuilderModulePromise;
-    return mod.runFrontendBuild;
+    return frontendRunnerModulePromise;
 }
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -186,7 +185,8 @@ function resolvePrebuiltBundleState(rawDir) {
  * @param {string} [options.publicDir]
  * @param {string | null} [options.prebuiltBundleDir]
  * @param {() => boolean} [options.isBundlingEnabled]
- * @param {typeof import('../frontend-bundles/index.js').runFrontendBuild} [options.buildFrontend]
+ * @param {typeof import('../frontend-bundles/subprocess-runner.js').runFrontendBuildInSubprocess} [options.buildFrontend]
+ * @param {typeof import('../frontend-bundles/subprocess-runner.js').runLegacyVendorBuildInSubprocess} [options.buildLegacyVendor]
  * @param {boolean} [options.enableWatcher=true]
  * @param {() => boolean} [options.isDockerRuntime]
  */
@@ -204,8 +204,13 @@ export default function getWebpackServeMiddleware(options = {}) {
     }
     const buildFrontend = options.buildFrontend
         ?? (async (buildOptions) => {
-            const runFrontendBuild = await loadRunFrontendBuild();
-            return runFrontendBuild(buildOptions);
+            const runner = await loadFrontendRunnerModule();
+            return runner.runFrontendBuildInSubprocess(buildOptions);
+        });
+    const buildLegacyVendor = options.buildLegacyVendor
+        ?? (async (buildOptions) => {
+            const runner = await loadFrontendRunnerModule();
+            return runner.runLegacyVendorBuildInSubprocess(buildOptions);
         });
     const enableWatcher = options.enableWatcher ?? true;
     const isDockerRuntime = typeof options.isDockerRuntime === 'function' ? options.isDockerRuntime : isDocker;
@@ -222,8 +227,6 @@ export default function getWebpackServeMiddleware(options = {}) {
     let lowercaseFacadeMap = new Map();
     /** @type {string | null} */
     let legacyVendorOutputDir = null;
-    /** @type {any} */
-    let rollupCache = null;
     /** @type {import('node:fs').FSWatcher | null} */
     let watcher = null;
     let isDirty = false;
@@ -275,7 +278,7 @@ export default function getWebpackServeMiddleware(options = {}) {
     }
 
     /**
-     * Runs an incremental Rollup rebuild (coalesced across concurrent requests).
+     * Runs a coalesced frontend rebuild when dev sources are marked dirty.
      * Preserves `isDirty` on failure so subsequent requests retry or surface the error.
      * @returns {Promise<void>}
      */
@@ -289,11 +292,9 @@ export default function getWebpackServeMiddleware(options = {}) {
                 forceDist: false,
                 pruneCache: false,
                 minify: false,
-                cache: rollupCache,
                 publicDir: resolvedPublicDir,
                 forceRebuild: true,
             });
-            rollupCache = result.rollupCache ?? null;
             setActiveState({
                 outputDir: path.resolve(result.outputDir),
                 manifest: result.manifest,
@@ -778,10 +779,8 @@ export default function getWebpackServeMiddleware(options = {}) {
                 forceDist: resolvedForceDist,
                 pruneCache,
                 minify: resolvedMinify,
-                cache: rollupCache,
                 publicDir: resolvedPublicDir,
             });
-            rollupCache = result.rollupCache ?? null;
             setActiveState({
                 outputDir: path.resolve(result.outputDir),
                 manifest: result.manifest,
@@ -796,46 +795,12 @@ export default function getWebpackServeMiddleware(options = {}) {
 
         console.log();
         console.log('Compiling frontend libraries...');
-        const [{ default: webpack }, { default: getPublicLibConfig }] = await Promise.all([
-            import('webpack'),
-            import('../../webpack.config.js'),
-        ]);
-        const publicLibConfig = getPublicLibConfig({
+        const legacyResult = await buildLegacyVendor({
             forceDist: resolvedForceDist,
             pruneCache,
             publicDir: resolvedPublicDir,
         });
-        const compiler = webpack(publicLibConfig);
-
-        return new Promise((resolve, reject) => {
-            compiler.run((error, stats) => {
-                const output = stats?.toString(publicLibConfig.stats);
-                if (output) {
-                    console.log(output);
-                    console.log();
-                }
-                const hasStatsErrors = Boolean(stats?.hasErrors());
-                const statsErrors = hasStatsErrors
-                    ? (stats.toJson({ errors: true }).errors || []).map(entry => entry?.message || String(entry)).join('\n')
-                    : '';
-                compiler.close((closeError) => {
-                    if (error) {
-                        reject(error);
-                        return;
-                    }
-                    if (closeError) {
-                        reject(closeError);
-                        return;
-                    }
-                    if (hasStatsErrors) {
-                        reject(new Error(`Webpack library build failed:\n${statsErrors}`));
-                        return;
-                    }
-                    legacyVendorOutputDir = publicLibConfig.output?.path || null;
-                    resolve();
-                });
-            });
-        });
+        legacyVendorOutputDir = legacyResult?.outputDir || null;
     };
 
     /**

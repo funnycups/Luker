@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
-import { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../../webpack.config.js';
+import getPublicLibConfig, { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
 import { swapDirectoryInto } from '../sync/staging.js';
 import { getVersion } from '../util.js';
@@ -307,25 +307,23 @@ async function runStageOneWebpack(config) {
 }
 
 /**
- * Runs the dual-stage frontend build (Webpack vendor bundles + Rollup WASM
- * app/extension bundles + compatibility wrappers + `asset-manifest.json`).
- * Skips compilation when a valid output matching `cacheVersion` already exists on disk.
+ * Resolves the deterministic build paths and checks whether a valid bundle output
+ * matching the current `cacheVersion` already exists on disk without importing
+ * any bundler runtime (`webpack`, `@rollup/wasm-node`, or `terser`).
  * @param {object} [options]
  * @param {boolean} [options.forceDist]
  * @param {boolean} [options.pruneCache=false]
  * @param {boolean} [options.minify]
- * @param {any} [options.cache=null]
  * @param {string} [options.publicDir]
  * @param {string} [options.outputDir]
  * @param {string} [options.cacheDir]
  * @param {boolean} [options.forceRebuild=false]
  * @param {boolean | (() => boolean)} [options.isDockerRuntime]
  */
-export async function runFrontendBuild({
+export async function resolveCachedFrontendBuild({
     forceDist,
     pruneCache = false,
     minify,
-    cache = null,
     publicDir = path.join(serverDirectory, 'public'),
     outputDir,
     cacheDir,
@@ -367,15 +365,142 @@ export async function runFrontendBuild({
                 pruneWebpackCache(webpackRoot, cacheVersion);
             }
             return {
+                hit: true,
                 outputDir: resolvedOutputDir,
                 manifest: cached.manifest,
-                rollupCache: cache,
                 cacheVersion,
-                skipped: true,
-                warnings: [],
+                resolvedForceDist,
+                resolvedMinify,
+                resolvedPublicDir,
+                resolvedOutputDir,
+                resolvedCacheDir,
+                webpackRoot,
+                inDocker,
             };
         }
     }
+
+    return {
+        hit: false,
+        outputDir: resolvedOutputDir,
+        manifest: null,
+        cacheVersion,
+        resolvedForceDist,
+        resolvedMinify,
+        resolvedPublicDir,
+        resolvedOutputDir,
+        resolvedCacheDir,
+        webpackRoot,
+        inDocker,
+    };
+}
+
+/**
+ * Runs the legacy Webpack vendor-only build used when `performance.bundleFrontend`
+ * is disabled and emits `lib.core.bundle.js`, `lib.optional.bundle.js`, and
+ * `codemirror.bundle.js`.
+ * @param {object} [options]
+ * @param {boolean} [options.forceDist=false]
+ * @param {boolean} [options.pruneCache=false]
+ * @param {string} [options.publicDir]
+ * @returns {Promise<{ outputDir: string | null }>}
+ */
+export async function runLegacyVendorBuild({
+    forceDist = false,
+    pruneCache = false,
+    publicDir = path.join(serverDirectory, 'public'),
+} = {}) {
+    const { default: webpack } = await import('webpack');
+    const publicLibConfig = getPublicLibConfig({
+        forceDist,
+        pruneCache,
+        publicDir: path.resolve(publicDir),
+    });
+    const compiler = webpack(publicLibConfig);
+
+    return new Promise((resolve, reject) => {
+        compiler.run((error, stats) => {
+            const output = stats?.toString(publicLibConfig.stats);
+            if (output) {
+                console.log(output);
+                console.log();
+            }
+            const hasStatsErrors = Boolean(stats?.hasErrors());
+            const statsErrors = hasStatsErrors
+                ? (stats.toJson({ errors: true }).errors || []).map(entry => entry?.message || String(entry)).join('\n')
+                : '';
+            compiler.close((closeError) => {
+                if (error) {
+                    reject(error);
+                    return;
+                }
+                if (closeError) {
+                    reject(closeError);
+                    return;
+                }
+                if (hasStatsErrors) {
+                    reject(new Error(`Webpack library build failed:\n${statsErrors}`));
+                    return;
+                }
+                resolve({ outputDir: publicLibConfig.output?.path || null });
+            });
+        });
+    });
+}
+
+/**
+ * Runs the dual-stage frontend build (Webpack vendor bundles + Rollup WASM
+ * app/extension bundles + compatibility wrappers + `asset-manifest.json`).
+ * Skips compilation when a valid output matching `cacheVersion` already exists on disk.
+ * @param {object} [options]
+ * @param {boolean} [options.forceDist]
+ * @param {boolean} [options.pruneCache=false]
+ * @param {boolean} [options.minify]
+ * @param {string} [options.publicDir]
+ * @param {string} [options.outputDir]
+ * @param {string} [options.cacheDir]
+ * @param {boolean} [options.forceRebuild=false]
+ * @param {boolean | (() => boolean)} [options.isDockerRuntime]
+ */
+export async function runFrontendBuild({
+    forceDist,
+    pruneCache = false,
+    minify,
+    publicDir = path.join(serverDirectory, 'public'),
+    outputDir,
+    cacheDir,
+    forceRebuild = false,
+    isDockerRuntime = isDocker,
+} = {}) {
+    const probe = await resolveCachedFrontendBuild({
+        forceDist,
+        pruneCache,
+        minify,
+        publicDir,
+        outputDir,
+        cacheDir,
+        forceRebuild,
+        isDockerRuntime,
+    });
+    if (probe.hit) {
+        return {
+            outputDir: probe.outputDir,
+            manifest: probe.manifest,
+            cacheVersion: probe.cacheVersion,
+            skipped: true,
+            warnings: [],
+        };
+    }
+
+    const {
+        cacheVersion,
+        resolvedForceDist,
+        resolvedMinify,
+        resolvedPublicDir,
+        resolvedOutputDir,
+        resolvedCacheDir,
+        webpackRoot,
+    } = probe;
 
     const stagingOutputDir = `${resolvedOutputDir}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     fs.mkdirSync(path.dirname(stagingOutputDir), { recursive: true });
@@ -408,7 +533,6 @@ export async function runFrontendBuild({
             graph,
             vendorBundles,
             minify: resolvedMinify,
-            cache,
         });
 
         const wrapperMap = [
@@ -465,7 +589,6 @@ export async function runFrontendBuild({
         return {
             outputDir: resolvedOutputDir,
             manifest,
-            rollupCache: rollupResult.rollupCache,
             cacheVersion,
             skipped: false,
             warnings: rollupResult.warnings,

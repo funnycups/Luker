@@ -10,6 +10,7 @@ import { extractHeadStylesheetGroups } from '../../src/frontend-bundles/css-bund
 import { synthesizeFacadeSource } from '../../src/frontend-bundles/facades.js';
 import { renderBundledIndexHtml } from '../../src/frontend-bundles/index-html-renderer.js';
 import { computeFacadeHash } from '../../src/frontend-bundles/rollup-builder.js';
+import { buildWorkerSpawnCommand } from '../../src/frontend-bundles/subprocess-runner.js';
 import getWebpackServeMiddleware from '../../src/middleware/webpack-serve.js';
 
 const SYNTHETIC_INDEX_HTML = [
@@ -635,17 +636,20 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(facadePrefixRes.status).toBe(404);
     });
 
-    test('runs incremental rebuild on GET / after built-in file edits while ignoring user.css and third-party, and cleans up watcher on dispose', async () => {
+    test('runs rebuild on GET / after built-in file edits while ignoring user.css and third-party, and cleans up watcher on dispose', async () => {
         const { publicDir, bundleDir, manifest } = createFixture();
         const { writeAndAwaitWatch } = spyRealFsWatch();
-        const buildFrontend = jest.fn(async ({ cache }) => ({
-            outputDir: bundleDir,
-            manifest: {
-                ...manifest,
-                staticTreeHash: cache ? 'fedcba987654' : manifest.staticTreeHash,
-            },
-            rollupCache: { step: cache ? 2 : 1 },
-        }));
+        let buildCount = 0;
+        const buildFrontend = jest.fn(async ({ forceRebuild }) => {
+            buildCount += 1;
+            return {
+                outputDir: bundleDir,
+                manifest: {
+                    ...manifest,
+                    staticTreeHash: forceRebuild ? 'fedcba987654' : manifest.staticTreeHash,
+                },
+            };
+        });
 
         const middleware = getWebpackServeMiddleware({
             publicDir,
@@ -673,15 +677,16 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(firstIndex.body).toContain(`window.__LUKER_ASSET_BASE__ = "/_v/${manifest.staticTreeHash}"`);
         expect(buildFrontend).toHaveBeenCalledTimes(1);
 
-        // Built-in edit triggers incremental rebuild with previous rollupCache before serving index.html
+        // Built-in edit triggers rebuild before serving index.html without retaining in-process Rollup cache
         await writeAndAwaitWatch(path.join(publicDir, 'style.css'), 'body { color: #222; }\n', 'style.css');
         const rebuiltIndex = await rawHttpGet(port, '/');
         expect(rebuiltIndex.status).toBe(200);
         expect(buildFrontend).toHaveBeenCalledTimes(2);
+        expect(buildCount).toBe(2);
         expect(buildFrontend.mock.calls[1][0]).toMatchObject({
-            cache: { step: 1 },
             forceRebuild: true,
         });
+        expect(buildFrontend.mock.calls[1][0]).not.toHaveProperty('cache');
         expect(rebuiltIndex.body).toContain('window.__LUKER_ASSET_BASE__ = "/_v/fedcba987654"');
     });
 
@@ -690,7 +695,6 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const buildFrontend = jest.fn(async () => ({
             outputDir: bundleDir,
             manifest,
-            rollupCache: null,
         }));
 
         const middleware = getWebpackServeMiddleware({
@@ -751,7 +755,6 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const fallbackBuildSpy = jest.fn(async () => ({
             outputDir: bundleDir,
             manifest,
-            rollupCache: null,
         }));
         const nonPrebuiltDockerMiddleware = getWebpackServeMiddleware({
             publicDir,
@@ -871,12 +874,12 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const buildFrontend = jest.fn(async () => {
             buildStep += 1;
             if (buildStep === 1) {
-                return { outputDir: bundleDir, manifest, rollupCache: { step: 1 } };
+                return { outputDir: bundleDir, manifest };
             }
             if (buildStep === 2) {
-                return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV2, true, '222222222222'), rollupCache: { step: 2 } };
+                return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV2, true, '222222222222') };
             }
-            return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV3, true, '333333333333'), rollupCache: { step: 3 } };
+            return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV3, true, '333333333333') };
         });
 
         const middleware = getWebpackServeMiddleware({
@@ -927,5 +930,49 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const chunkV3Res = await rawHttpGet(port, `/_assets/${nextCoreV3}`);
         expect(chunkV3Res.status).toBe(200);
         expect(chunkV3Res.body).toContain('["v3"]');
+    });
+
+    test('buildWorkerSpawnCommand formats isolated worker invocations for Node, Deno, and Electron runtimes', () => {
+        const workerPath = '/app/src/frontend-bundles/build-worker.js';
+        const jobArgs = ['/tmp/job.json'];
+
+        const nodeCmd = buildWorkerSpawnCommand(workerPath, jobArgs, {
+            execPath: '/usr/bin/node',
+            isDeno: false,
+            isElectron: false,
+            env: { PATH: '/usr/bin' },
+        });
+        expect(nodeCmd.command).toBe('/usr/bin/node');
+        expect(nodeCmd.args).toEqual([workerPath, '/tmp/job.json']);
+        expect(nodeCmd.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+        const denoCmd = buildWorkerSpawnCommand(workerPath, jobArgs, {
+            execPath: '/usr/bin/deno',
+            isDeno: true,
+            isElectron: false,
+            env: { PATH: '/usr/bin' },
+        });
+        expect(denoCmd.command).toBe('/usr/bin/deno');
+        expect(denoCmd.args).toEqual([
+            'run',
+            '--allow-run',
+            '--allow-net',
+            '--allow-read',
+            '--allow-write',
+            '--allow-sys',
+            '--allow-env',
+            workerPath,
+            '/tmp/job.json',
+        ]);
+
+        const electronCmd = buildWorkerSpawnCommand(workerPath, jobArgs, {
+            execPath: '/Applications/Luker.app/Contents/MacOS/Luker',
+            isDeno: false,
+            isElectron: true,
+            env: { PATH: '/usr/bin' },
+        });
+        expect(electronCmd.command).toBe('/Applications/Luker.app/Contents/MacOS/Luker');
+        expect(electronCmd.args).toEqual([workerPath, '/tmp/job.json']);
+        expect(electronCmd.env.ELECTRON_RUN_AS_NODE).toBe('1');
     });
 });

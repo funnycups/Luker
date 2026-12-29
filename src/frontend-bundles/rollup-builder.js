@@ -295,7 +295,6 @@ function isValidExtChunkSegment(extName) {
  * @param {ReturnType<import('./scanner.js').buildFrontendGraph>} options.graph
  * @param {{ libCore: string, libOptional: string, codemirror: string }} options.vendorBundles
  * @param {boolean} [options.minify=false]
- * @param {any} [options.cache=null]
  */
 export async function buildRollupBundles({
     publicDir,
@@ -303,7 +302,6 @@ export async function buildRollupBundles({
     graph,
     vendorBundles,
     minify = false,
-    cache = null,
 }) {
     const [{ rollup }, { parseAst }] = await Promise.all([
         import('@rollup/wasm-node'),
@@ -736,7 +734,7 @@ export async function buildRollupBundles({
 
     const bundle = await rollup({
         input: inputMap,
-        cache: cache || undefined,
+        cache: false,
         // Allows Rollup to merge each virtual entry directly into its named manualChunk
         // while keeping every declared entry export intact (aliases are uniquely prefixed).
         preserveEntrySignatures: 'allow-extension',
@@ -808,7 +806,6 @@ export async function buildRollupBundles({
             return undefined;
         },
     });
-    const nextCache = bundle.cache || null;
     await bundle.close();
 
     /** @type {Map<string, import('rollup').OutputChunk>} */
@@ -1001,7 +998,6 @@ export async function buildRollupBundles({
 
     return {
         manifest,
-        rollupCache: nextCache,
         warnings,
         emittedFiles: [...emittedFiles].sort(),
     };

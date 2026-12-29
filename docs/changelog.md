@@ -6,6 +6,17 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+<details>
+<summary>Detailed changes</summary>
+
+### Platform
+
+- Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
+
+</details>
+
 ## v2.11.0-rc.2 (2026-12-29)
 
 ### Workbench

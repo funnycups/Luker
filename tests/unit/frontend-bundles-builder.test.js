@@ -28,6 +28,9 @@ import {
     computeBuildCacheVersion,
 } from '../../src/frontend-bundles/index.js';
 import {
+    runFrontendBuildInSubprocess,
+} from '../../src/frontend-bundles/subprocess-runner.js';
+import {
     buildCssBundles,
     extractHeadStylesheetGroups,
 } from '../../src/frontend-bundles/css-bundler.js';
@@ -1376,5 +1379,69 @@ describe('dual-stage frontend bundle builder', () => {
             'index.html': '<html><head><link rel="stylesheet" href="a.css"></head><body></body></html>',
             'a.css': '@charset "ISO-8859-1";\n.a {}\n',
         })).toThrow(/Unsupported CSS @charset/i);
+    });
+
+    test('runFrontendBuildInSubprocess builds via short-lived worker, hits disk cache on repeat, and propagates worker errors', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'index.html': [
+                '<!DOCTYPE html><html><head>',
+                '<link rel="stylesheet" type="text/css" href="style.css">',
+                '<script type="module" src="scripts/favicon-theme.js"></script>',
+                '</head><body>',
+                '<script type="module" src="init.js"></script>',
+                '</body></html>',
+                '',
+            ].join('\n'),
+            'style.css': 'body { color: #123; }\n',
+            'lib-bundle-core.js': 'export const coreVendor = "ok";\nexport default coreVendor;\n',
+            'lib-bundle-optional.js': 'export const optVendor = "ok";\nexport default optVendor;\n',
+            'lib-bundle-codemirror.js': 'export const cmVendor = "ok";\n',
+        });
+        const workRoot = makeTempDir('luker-subproc-work-');
+        const outputDir = path.join(workRoot, 'output');
+        const cacheDir = path.join(workRoot, 'cache');
+
+        const first = await runFrontendBuildInSubprocess({
+            forceDist: false,
+            pruneCache: false,
+            minify: false,
+            publicDir,
+            outputDir,
+            cacheDir,
+            isDockerRuntime: false,
+        });
+        expect(first.skipped).toBe(false);
+        expect(first.outputDir).toBe(outputDir);
+        expect(first.rollupCache).toBeUndefined();
+        expect(validateBundleOutputDir(outputDir).valid).toBe(true);
+
+        // Repeat invocation hits the in-process disk cache fast-path without spawning a worker
+        const second = await runFrontendBuildInSubprocess({
+            forceDist: false,
+            pruneCache: false,
+            minify: false,
+            publicDir,
+            outputDir,
+            cacheDir,
+            isDockerRuntime: false,
+        });
+        expect(second.skipped).toBe(true);
+        expect(second.cacheVersion).toBe(first.cacheVersion);
+        expect(second.manifest).toEqual(first.manifest);
+
+        // Build errors inside the worker subprocess propagate cleanly to the caller
+        const brokenPublicDir = makeTempDir('luker-subproc-broken-');
+        writeFiles(brokenPublicDir, {
+            'index.html': '<!DOCTYPE html><html><head><link rel="stylesheet" href="missing.css"></head><body></body></html>\n',
+        });
+        await expect(runFrontendBuildInSubprocess({
+            forceDist: false,
+            pruneCache: false,
+            minify: false,
+            publicDir: brokenPublicDir,
+            outputDir: path.join(workRoot, 'broken-out'),
+            cacheDir: path.join(workRoot, 'broken-cache'),
+            isDockerRuntime: false,
+        })).rejects.toThrow();
     });
 });
