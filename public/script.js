@@ -483,6 +483,7 @@ import { event_types, eventSource } from './scripts/events.js';
 import { settleMessageDeleted } from './scripts/floor-state.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
+import { morphMessageHtml } from './scripts/lib/message-dom-morph.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { cloneAsJsonWire } from './scripts/util/json-clone.js';
@@ -3227,6 +3228,7 @@ const StreamingProcessor = createStreamingProcessorClass({
     resolveAssistantTokenCount,
     messageFormatting,
     applyStreamFadeIn,
+    morphMessageHtml,
     formatGenerationTimer,
     addCopyToCodeBlocks,
     parseReasoningInSwipes,
@@ -4949,19 +4951,18 @@ function redrawMessageBubble(messageId) {
     if (!msg) return;
     const messageElement = $(`#chat .mes[mesid="${messageId}"]`);
     if (!messageElement.length) return;
-    const block = messageElement.find('.mes_text');
-    if (block.length) {
-        block.empty().append(
-            messageFormatting(
-                String(msg.mes ?? ''),
-                msg.name ?? '',
-                msg.is_system,
-                msg.is_user,
-                Number(messageId),
-                {},
-                false,
-            ),
+    const block = messageElement.find('.mes_text').get(0);
+    if (block instanceof HTMLElement) {
+        const formattedHtml = messageFormatting(
+            String(msg.mes ?? ''),
+            msg.name ?? '',
+            msg.is_system,
+            msg.is_user,
+            Number(messageId),
+            {},
+            false,
         );
+        morphMessageHtml(block, formattedHtml);
     }
     // Resync timer + token counter from the current slot. Takeover commit
     // mutates these fields after the placeholder DOM was rendered with

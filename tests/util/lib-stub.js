@@ -144,12 +144,18 @@ const DOMPurify = typeof DOMPurifyFactory?.sanitize === 'function'
         version: 'jest-stub',
     });
 
-// SVGInject + slideToggle + morphdom touch the DOM at module-load. Provide
-// no-op stubs so tests that only import the symbol don't fail; nothing under
-// test exercises their behaviour.
+// SVGInject + slideToggle touch the DOM at module-load and are not exercised
+// by unit tests. morphdom lazily loads the real package under jsdom tests
+// while remaining a no-op stub under Node-only test environments.
 const SVGInject = () => {};
 const slideToggle = () => {};
-const morphdom = (from, to) => to;
+const morphdom = lazyFunction(() => {
+    if (typeof document === 'undefined') {
+        return (from, to) => to;
+    }
+    const mod = require('morphdom');
+    return mod.default ?? mod;
+});
 
 // Mirror lib.js's async optional-bundle helpers; nothing in tests exercises
 // these, but we keep the signature so anything that grabs the reference
