@@ -8,19 +8,22 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+- **CLI, MCP Server & Virtual Filesystem**: Added `luker-cli`, the lightweight standalone `@funnycups/luker-cli` package, a built-in stdio MCP server, and local AI tool skill installation while extending the server virtual filesystem with raw binary transfer, directory operations, multi-user storage quota enforcement, and administrator-only server performance diagnostics for external coding agents and MCP clients.
+- **Personal Access Tokens & Device Authorization**: Added per-user Personal Access Token management under Account → API Tokens alongside RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and a standalone browser approval page.
+- **Extension Skills & Memory Graph Recall**: Enabled frontend extensions to ship read-only skills projected into the virtual filesystem with built-in Multi-Agent Orchestrator and Memory Graph skills, added live mutation broadcasts for zero-reload extension updates, fixed bucketed RAG reranking order, and added a minimum similarity threshold for Memory Graph RAG recall.
+
+<details>
+<summary>Detailed changes</summary>
+
 ### Documentation
 
-- Added the [CLI & MCP Server](/advanced/workbench/cli-and-mcp) and [Device Authorization & PAT API](/development/device-auth) guides, updated the [AI Assistant](/advanced/workbench/ai-assistant), [Frontend Plugin Development](/development/frontend-plugin), and [Server Plugin Development](/development/server-plugin) documentation, and added CLI and MCP highlights across the localized GitHub READMEs.
+- Added the [CLI & MCP Server](/advanced/workbench/cli-and-mcp) guide with Quick Start and external AI integration walkthroughs and the [Device Authorization & Personal Access Tokens](/development/device-auth) guide with API references, and updated the [AI Assistant](/advanced/workbench/ai-assistant), [Memory Graph](/advanced/memory-graph), [Frontend Plugin Development](/development/frontend-plugin), and [Server Plugin Development](/development/server-plugin) documentation.
+- Refreshed the GitHub README feature overview, documentation links, CLI and MCP highlights, and Lens-themed demo previews alongside updated Lens-themed screenshots for the recipe and CardApp walkthrough guides.
 
 ### Workbench
 
-- Added the `luker-cli` command-line client, standalone `@funnycups/luker-cli` npm package, built-in stdio MCP server, and harness skill installer reusing the server virtual filesystem, browser Page Bridge, and TurnLedger three-way undo for external AI coding harnesses and MCP clients.
-- Added virtual filesystem endpoints for raw binary transfer, directory listing, move/rename, and turn enumeration alongside runtime stats, active generation tracking, and administrator-only server performance diagnostics.
-- Added the `VFS_MUTATED` frontend event so extensions subscribe to virtual filesystem mutations and refresh live state without reloading.
-
-### Skills
-
-- Supported declaring skill directories in frontend extension `manifest.json` files, projecting enabled extension skills read-only into the virtual filesystem skill index for AI Assistant, `luker-cli`, and MCP clients, and bundled extension skills for Multi-Agent Orchestrator and Memory Graph.
+- Added the `luker-cli` command-line client, lightweight standalone `@funnycups/luker-cli` npm package, built-in stdio MCP server, and local AI tool skill installer exposing Luker's virtual filesystem, bidirectional local file transfer, live browser interaction, log and performance diagnostics, and three-way non-destructive undo to external coding agents and MCP clients.
+- Extended the server virtual filesystem with raw binary transfer, file metadata queries, directory listing and creation, move, rename, recursive removal, undo turn enumeration, and multi-user storage quota enforcement covering session scratch files, and added user stats, active generation tracking, and administrator-only server performance diagnostics to runtime views.
 
 ### Memory Graph
 
@@ -28,16 +31,30 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added a configurable minimum vector similarity threshold for RAG recall.
 - Added a roleplay usage tip on the RAG rerank toggle.
 
+### Skills
+
+- Projected enabled frontend extension skills read-only into the virtual filesystem and skill index for AI Assistant, `luker-cli`, and MCP clients, and bundled built-in extension skills for Multi-Agent Orchestrator and Memory Graph.
+
 ### Platform
 
-- Added per-user Personal Access Token management under Account → API Tokens, RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and standalone `/device-auth` browser approval, and administrator-only restrictions on backend logs, server performance diagnostics, server runtime sources, server configuration, and heap capture endpoints in multi-user mode.
-- Fixed mobile chat scroll positions jumping upward when dismissing the on-screen keyboard, switching back from the background, or resizing viewports in browsers without scroll anchoring.
-- Fixed an upstream response mismatch on new solo chat reads that caused third-party extensions inspecting chat loads to treat new chats as failed reads and block saving.
+- Added per-user Personal Access Token management under Account → API Tokens and RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and a standalone browser approval page.
+- Fixed mobile chat scroll positions jumping upward when dismissing the on-screen keyboard, returning from the background, resizing the viewport, or scrolling history in browsers without scroll anchoring.
+- Fixed a response mismatch with SillyTavern on new solo chat reads that caused third-party extensions inspecting chat loads to treat new chats as failed reads and block saving.
+
+### Extension API
+
+- Supported declaring skill directories in frontend extension manifests with optional extension-skill inclusion in skill listing APIs, and added a virtual filesystem mutation broadcast event enabling subscribed extensions such as Multi-Agent Orchestrator to refresh live state without reloading.
+
+### Server Plugins
+
+- Extended the server plugin AI virtual filesystem API and TypeScript declarations with raw binary read and write, file metadata, directory listing and creation, move and rename, recursive removal, and undo turn listing and summary methods.
 
 ### Client Apps
 
 - Fixed embedded Android and HarmonyOS runtimes failing on temporary file operations when the system temporary directory is inaccessible.
-- Fixed bundled mobile server builds failing during server plugin Git updates, S3 sync, and Google Translate voice synthesis.
+- Fixed embedded mobile servers failing during server plugin Git installs and updates, S3 sync, and Google Translate voice synthesis.
+
+</details>
 
 ## v2.11.0-beta.2 (2026-12-28)
 
