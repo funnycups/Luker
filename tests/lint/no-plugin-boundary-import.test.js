@@ -73,6 +73,18 @@ import { helper } from './helper.js';`,
             code: 'import express from \'express\';',
             filename: repoPath('src/endpoints/chats.js'),
         },
+        {
+            code: 'import { runFrontendBuildInSubprocess } from \'../frontend-bundles/subprocess-runner.js\';',
+            filename: repoPath('src/middleware/webpack-serve.js'),
+        },
+        {
+            code: 'const ver = require(\'webpack/package.json\').version;',
+            filename: repoPath('src/server/version.js'),
+        },
+        {
+            code: 'const { rollup } = await import(\'@rollup/wasm-node\');',
+            filename: repoPath('src/frontend-bundles/rollup-builder.js'),
+        },
     ],
     invalid: [
         {
@@ -230,5 +242,30 @@ import { helper } from './helper.js';`,
             filename: repoPath(`public/scripts/${subdir}/probe.js`),
             errors: [{ messageId: 'coreToPlugin' }],
         })),
+        {
+            code: 'const { default: webpack } = await import(\'webpack\');',
+            filename: repoPath('src/middleware/webpack-serve.js'),
+            errors: [{ messageId: 'serverToBundler' }],
+        },
+        {
+            code: 'import { parseAst } from \'@rollup/wasm-node/parseAst\';',
+            filename: repoPath('src/server/lifecycle.js'),
+            errors: [{ messageId: 'serverToBundler' }],
+        },
+        {
+            code: 'const terser = require(\'terser\');',
+            filename: repoPath('src/endpoints/debug.js'),
+            errors: [{ messageId: 'serverToBundler' }],
+        },
+        {
+            code: 'const mod = await import(\'../frontend-bundles/index.js\');',
+            filename: repoPath('src/middleware/webpack-serve.js'),
+            errors: [{ messageId: 'serverToBundler' }],
+        },
+        {
+            code: 'import { buildRollupBundles } from \'../frontend-bundles/rollup-builder.js\';',
+            filename: repoPath('src/server/create-app.js'),
+            errors: [{ messageId: 'serverToBundler' }],
+        },
     ],
 });

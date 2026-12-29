@@ -98,6 +98,15 @@ function extractSpecifiers(source) {
         } else if (node.type === 'ImportExpression') {
             const spec = readSpecifierFromNode(node.source);
             if (spec) out.push({ spec, offset: node.source.start });
+        } else if (
+            node.type === 'CallExpression'
+            && node.callee?.type === 'Identifier'
+            && node.callee.name === 'require'
+            && Array.isArray(node.arguments)
+            && node.arguments.length >= 1
+        ) {
+            const spec = readSpecifierFromNode(node.arguments[0]);
+            if (spec) out.push({ spec, offset: node.arguments[0].start });
         }
         for (const key of Object.keys(node)) {
             if (key === 'loc' || key === 'range') continue;
@@ -136,6 +145,7 @@ export function scanBoundaryViolations(repoRoot = REPO_ROOT) {
     const pluginViolations = new Map();
     const platformViolations = [];
     const coreToPluginViolations = [];
+    const serverToBundlerViolations = [];
     const reverseViolations = [];
 
     for (const file of collectCandidateFiles(repoRoot)) {
@@ -170,6 +180,8 @@ export function scanBoundaryViolations(repoRoot = REPO_ROOT) {
             } else if (verdict.kind === 'coreToPlugin') {
                 coreToPluginViolations.push(hit);
                 reverseViolations.push(hit);
+            } else if (verdict.kind === 'serverToBundler') {
+                serverToBundlerViolations.push(hit);
             }
         }
     }
@@ -179,6 +191,7 @@ export function scanBoundaryViolations(repoRoot = REPO_ROOT) {
         pluginViolations,
         platformViolations,
         coreToPluginViolations,
+        serverToBundlerViolations,
         reverseViolations,
     };
 }
@@ -202,6 +215,7 @@ function main() {
         pluginViolations,
         platformViolations,
         coreToPluginViolations,
+        serverToBundlerViolations,
     } = scanBoundaryViolations();
 
     let total = 0;
@@ -243,6 +257,14 @@ function main() {
         }
     }
 
+    if (serverToBundlerViolations.length > 0) {
+        console.log('Server → bundler violations:');
+        for (const h of serverToBundlerViolations) {
+            console.log(`  ${h.file}:${h.line}  import '${h.spec}'  →  ${h.target}`);
+            total++;
+        }
+    }
+
     if (total === 0) {
         console.log('No plugin boundary violations.');
         process.exit(0);
@@ -254,6 +276,7 @@ function main() {
     console.error('  - plugin → plugin:    consume via Luker.getContext().getExtensionApi(name); provider publishes via registerExtensionApi(name, api).');
     console.error('  - platform → plugin:  move the symbol into the platform layer; platform modules never import a plugin.');
     console.error('  - core → plugin:      move the symbol the other way; core never imports from extensions/<luker-plugin>/.');
+    console.error('  - server → bundler:   invoke frontend builds via src/frontend-bundles/subprocess-runner.js instead of loading bundler runtimes in-process.');
     process.exit(1);
 }
 

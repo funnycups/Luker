@@ -14,6 +14,12 @@ import WebSocket from 'ws';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEED_AVATAR = path.join(REPO_ROOT, 'default', 'content', 'default_Seraphina.png');
+// downstream-limit(hardware): guards against uncollected build/WASM memory regressions (2x headroom over ~380 MiB post-smoke baseline across Node/Bun/Deno)
+const SMOKE_RSS_LIMIT_BYTES = 768 * 1024 * 1024;
+// downstream-limit(hardware): guards against unbounded V8 startup heap retention (4x headroom over ~63 MiB post-smoke baseline)
+const SMOKE_V8_HEAP_LIMIT_BYTES = 256 * 1024 * 1024;
+// downstream-limit(hardware): guards against unbounded JavaScriptCore heap retention under Bun (2.5x headroom over ~202 MiB post-smoke baseline)
+const SMOKE_JSC_HEAP_LIMIT_BYTES = 512 * 1024 * 1024;
 
 const RUNTIME_LAUNCHERS = Object.freeze({
     node: (args) => ({ command: process.execPath, args: ['server.js', ...args] }),
@@ -310,7 +316,29 @@ async function main() {
             ws.close();
         }
 
-        // 8. Verify stderr has no fatal runtime/module/native-binding failures
+        // 8. Verify post-boot resident memory stays well below build/WASM leak levels
+        const perfRes = await fetch(`${baseUrl}/api/ai/vfs/raw?path=%2Fruntime%2Fperf%2Fserver.json`);
+        assert.equal(perfRes.status, 200, `/api/ai/vfs/raw?path=/runtime/perf/server.json returned ${perfRes.status}`);
+        const perfJson = await perfRes.json();
+        const mem = perfJson?.memory?.memoryUsage;
+        assert.ok(mem && typeof mem.rss === 'number' && mem.rss > 0, `expected positive memoryUsage.rss in server.json:\n${JSON.stringify(perfJson)}`);
+        const toMiB = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+        const rssMiB = toMiB(mem.rss);
+        const heapMiB = typeof mem.heapUsed === 'number' ? toMiB(mem.heapUsed) : 'n/a';
+        const extMiB = typeof mem.external === 'number' ? toMiB(mem.external) : 'n/a';
+        assert.ok(
+            mem.rss < SMOKE_RSS_LIMIT_BYTES,
+            `[${runtime}] Post-boot RSS ${rssMiB} MiB exceeded ${toMiB(SMOKE_RSS_LIMIT_BYTES)} MiB ceiling (heap=${heapMiB} MiB, external=${extMiB} MiB). Check for in-process bundler or WASM memory retention.`,
+        );
+        const heapLimitBytes = runtime === 'bun' ? SMOKE_JSC_HEAP_LIMIT_BYTES : SMOKE_V8_HEAP_LIMIT_BYTES;
+        if (typeof mem.heapUsed === 'number' && mem.heapUsed > 0) {
+            assert.ok(
+                mem.heapUsed < heapLimitBytes,
+                `[${runtime}] Post-boot heapUsed ${heapMiB} MiB exceeded ${toMiB(heapLimitBytes)} MiB ceiling (rss=${rssMiB} MiB, external=${extMiB} MiB).`,
+            );
+        }
+
+        // 9. Verify stderr has no fatal runtime/module/native-binding failures
         const forbiddenPatterns = [
             'Failed to initialize linked native binding',
             'did not return an exports object',
@@ -321,7 +349,7 @@ async function main() {
             assert.ok(!stderr.includes(pat), `Found fatal pattern "${pat}" in stderr:\n${getLogs()}`);
         }
 
-        console.log(`[smoke-runtime] ${runtime}: PASS (health, index, settings, characters+thumbnail, chats recent/get/save, worldinfo, tokenizer, streaming generate)`);
+        console.log(`[smoke-runtime] ${runtime}: PASS (health, index, settings, characters+thumbnail, chats recent/get/save, worldinfo, tokenizer, streaming generate, memory rss=${rssMiB}MiB heap=${heapMiB}MiB ext=${extMiB}MiB)`);
     } finally {
         child.kill('SIGTERM');
         await new Promise((r) => setTimeout(r, 300));

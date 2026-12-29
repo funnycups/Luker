@@ -36,6 +36,8 @@ module.exports = {
                 'Platform module cannot import extension module "{{target}}". Move shared code into the platform layer instead.',
             coreToPlugin:
                 'Core module cannot import Luker plugin module "{{target}}". Core must stay decoupled from Luker-new extensions.',
+            serverToBundler:
+                'Server module cannot directly import build-time bundler "{{target}}". Invoke frontend builds via src/frontend-bundles/subprocess-runner.js so bundler and WASM memory are reclaimed on worker exit.',
         },
     },
     create(context) {
@@ -84,6 +86,11 @@ module.exports = {
             },
             ImportExpression(node) {
                 checkSource(node.source);
+            },
+            CallExpression(node) {
+                if (node.callee?.type === 'Identifier' && node.callee.name === 'require' && node.arguments.length >= 1) {
+                    checkSource(node.arguments[0]);
+                }
             },
         };
     },

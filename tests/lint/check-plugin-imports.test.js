@@ -226,4 +226,36 @@ describe('check-plugin-imports', () => {
             'public/scripts/run-panel/sub/bad.js:1',
         ]);
     });
+
+    test('blocks server modules outside the isolated worker from importing bundler runtimes or in-process builders', () => {
+        const badRoot = makeTree({
+            'src/middleware/webpack-serve.js': [
+                'const { default: webpack } = await import(\'webpack\');',
+                'const mod = await import(\'../frontend-bundles/index.js\');',
+                'export { webpack, mod };',
+                '',
+            ].join('\n'),
+            'src/endpoints/debug.js': [
+                'const terser = require(\'terser\');',
+                'import { parseAst } from \'@rollup/wasm-node/parseAst\';',
+                'export { terser, parseAst };',
+                '',
+            ].join('\n'),
+        });
+        const badOut = lint(badRoot);
+        expect(badOut.status).toBe(1);
+        expect(badOut.stdout).toContain('Server → bundler violations:');
+        expect(badOut.stdout).toContain('src/middleware/webpack-serve.js:1');
+        expect(badOut.stdout).toContain('src/middleware/webpack-serve.js:2');
+        expect(badOut.stdout).toContain('src/endpoints/debug.js:1');
+        expect(badOut.stdout).toContain('src/endpoints/debug.js:2');
+
+        const okRoot = makeTree({
+            'src/middleware/webpack-serve.js': 'import { runFrontendBuildInSubprocess } from \'../frontend-bundles/subprocess-runner.js\';\nexport { runFrontendBuildInSubprocess };\n',
+            'src/frontend-bundles/build-worker.js': 'import { runFrontendBuild } from \'./index.js\';\nexport { runFrontendBuild };\n',
+            'src/frontend-bundles/rollup-builder.js': 'const { rollup } = await import(\'@rollup/wasm-node\');\nexport { rollup };\n',
+            'src/server/version.js': 'const v = require(\'webpack/package.json\').version;\nexport { v };\n',
+        });
+        expect(lint(okRoot).status).toBe(0);
+    });
 });

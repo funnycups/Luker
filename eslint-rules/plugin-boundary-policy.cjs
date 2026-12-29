@@ -49,6 +49,55 @@ const CORE_COUPLED_EXTENSION_TOP_FILES = new Set([
     'shared.js',
 ]);
 
+// Build-time bundler packages whose JS module graphs and WASM linear memory
+// must never be loaded into the long-lived Luker server process.
+const BUNDLER_RUNTIME_PACKAGES = new Set([
+    'webpack',
+    '@rollup/wasm-node',
+    'terser',
+    'esbuild',
+]);
+
+const BUNDLER_RUNTIME_ALLOWLIST = new Set([
+    'src/frontend-bundles/index.js',
+    'src/frontend-bundles/rollup-builder.js',
+    'src/frontend-bundles/build-worker.js',
+]);
+
+// Modules inside src/frontend-bundles/ that load heavy bundler runtimes.
+// Server code must invoke compilation through subprocess-runner.js instead.
+const IN_PROCESS_BUILDER_MODULES = new Set([
+    'src/frontend-bundles/index.js',
+    'src/frontend-bundles/rollup-builder.js',
+]);
+
+const IN_PROCESS_BUILDER_CALLER_ALLOWLIST = new Set([
+    'src/frontend-bundles/index.js',
+    'src/frontend-bundles/rollup-builder.js',
+    'src/frontend-bundles/build-worker.js',
+    'src/frontend-bundles/subprocess-runner.js',
+]);
+
+/**
+ * Return the matched build-time bundler package name when `specifier` loads a
+ * bundler runtime (ignoring lightweight `.../package.json` metadata reads).
+ *
+ * @param {string} specifier
+ * @returns {string | null}
+ */
+function matchBundlerRuntimePackage(specifier) {
+    if (typeof specifier !== 'string') return null;
+    const clean = specifier.replace(/[?#].*$/, '');
+    if (!clean || clean.startsWith('.') || clean.startsWith('/')) return null;
+    if (clean.endsWith('/package.json')) return null;
+    for (const pkg of BUNDLER_RUNTIME_PACKAGES) {
+        if (clean === pkg || clean.startsWith(`${pkg}/`)) {
+            return pkg;
+        }
+    }
+    return null;
+}
+
 function toPosixPath(filePath) {
     return filePath.split(path.sep).join('/');
 }
@@ -121,13 +170,14 @@ function classifyForPlugin(specifier, fromFile, pluginDir, repoRoot) {
 }
 
 /**
- * Classify any import specifier from any repository file against all four
- * boundary directions: plugin→core, plugin→plugin, platform→plugin, core→plugin.
+ * Classify any import specifier from any repository file against all boundary
+ * directions: plugin→core, plugin→plugin, platform→plugin, core→plugin, and
+ * server→bundler.
  *
  * @param {string} specifier
  * @param {string} fromFile
  * @param {string} repoRoot
- * @returns {{ kind: 'pluginToCore' | 'pluginToPlugin' | 'platformToPlugin' | 'coreToPlugin', target: string, peer?: string, pluginDir?: string } | null}
+ * @returns {{ kind: 'pluginToCore' | 'pluginToPlugin' | 'platformToPlugin' | 'coreToPlugin' | 'serverToBundler', target: string, peer?: string, pluginDir?: string } | null}
  */
 function classifyImportBoundary(specifier, fromFile, repoRoot) {
     const absFile = path.resolve(fromFile);
@@ -135,6 +185,22 @@ function classifyImportBoundary(specifier, fromFile, repoRoot) {
     if (!relPosix || relPosix.startsWith('..')) return null;
 
     const parts = relPosix.split('/');
+
+    // 0. Server runtime isolation: prevent main-process server modules under `src/**`
+    //    from directly importing build-time bundler packages or in-process builder entries.
+    if (parts[0] === 'src') {
+        const bundlerPkg = matchBundlerRuntimePackage(specifier);
+        if (bundlerPkg && !BUNDLER_RUNTIME_ALLOWLIST.has(relPosix)) {
+            return { kind: 'serverToBundler', target: bundlerPkg };
+        }
+        const resolvedServerTarget = resolveSpecifier(specifier, absFile, repoRoot);
+        if (resolvedServerTarget && !IN_PROCESS_BUILDER_CALLER_ALLOWLIST.has(relPosix)) {
+            const targetRelPosix = toPosixPath(path.relative(repoRoot, resolvedServerTarget));
+            if (IN_PROCESS_BUILDER_MODULES.has(targetRelPosix)) {
+                return { kind: 'serverToBundler', target: targetRelPosix };
+            }
+        }
+    }
 
     // 1. Luker-new plugin files: public/scripts/extensions/<plugin>/**
     if (
@@ -227,8 +293,13 @@ module.exports = {
     LUKER_PLATFORM_DIRS,
     PLATFORM_REVERSE_SCAN_DIRS,
     CORE_COUPLED_EXTENSION_TOP_FILES,
+    BUNDLER_RUNTIME_PACKAGES,
+    BUNDLER_RUNTIME_ALLOWLIST,
+    IN_PROCESS_BUILDER_MODULES,
+    IN_PROCESS_BUILDER_CALLER_ALLOWLIST,
     toPosixPath,
     resolveSpecifier,
+    matchBundlerRuntimePackage,
     classifyForPlugin,
     classifyImportBoundary,
 };
