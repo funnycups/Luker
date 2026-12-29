@@ -7,7 +7,7 @@ import {
 } from '../public/scripts/extensions/stable-diffusion/illustration/pipeline.js';
 import { createImageActivity } from '../public/scripts/extensions/stable-diffusion/activity.js';
 import { getFailedIllustrationRecords } from '../public/scripts/extensions/stable-diffusion/illustration/records.js';
-import { createRecorder, createMemoryStorage, createDock } from '../public/scripts/run-panel/index.js';
+import { createRecorder, createDock } from '../public/scripts/run-panel/index.js';
 import { createRunView } from '../public/scripts/extensions/stable-diffusion/lens/views/run-view.js';
 
 // The jsdom environment used by this suite predates the platform clone helper
@@ -436,7 +436,7 @@ test('marks completed images and failures in run panel, dock, and workbench run 
     let startedCount = 0;
 
     const activity = createImageActivity({ translate: text => String(text), getChatKey: () => 'chat-1' });
-    const recorder = createRecorder({ storage: createMemoryStorage() });
+    const recorder = createRecorder();
     recorder.attach(activity.store, 'sd');
     const dock = createDock({ recorder });
     const runView = createRunView({
@@ -573,7 +573,7 @@ test('preserves already-generated partial images in run trace when aborted mid-b
     let startedCount = 0;
 
     const activity = createImageActivity({ translate: text => String(text), getChatKey: () => 'chat-1' });
-    const recorder = createRecorder({ storage: createMemoryStorage() });
+    const recorder = createRecorder();
     recorder.attach(activity.store, 'sd');
 
     try {

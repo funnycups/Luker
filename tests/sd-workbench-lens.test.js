@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { attachWorkbench } from './_wb-ctx.js';
 import { createWorkbenchRegistry } from '../public/scripts/extensions/workbench/registry.js';
 import { createRunStore } from '../public/scripts/run-panel/store.js';
-import { createRecorder, createMemoryStorage } from '../public/scripts/run-panel/recorder.js';
+import { createRecorder } from '../public/scripts/run-panel/recorder.js';
 import { DEFAULT_EXPLORATION_PROMPT } from '../public/scripts/extensions/stable-diffusion/exploration/prompts.js';
 import { initSdLens } from '../public/scripts/extensions/stable-diffusion/lens/index.js';
 import { createStudioSessionStore, normalizeStudioSession } from '../public/scripts/extensions/stable-diffusion/lens/studio-store.js';
@@ -67,7 +67,7 @@ beforeEach(() => {
 function createHarnessContext({ recorder = null, workbenchRegistry = null } = {}) {
     const namespaces = new Map();
     const reg = workbenchRegistry || createWorkbenchRegistry();
-    const rec = recorder || createRecorder({ storage: createMemoryStorage() });
+    const rec = recorder || createRecorder();
     const openedCalls = [];
     reg.setOpenHandler(async opts => {
         openedCalls.push(opts);

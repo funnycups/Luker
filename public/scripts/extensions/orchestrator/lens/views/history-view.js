@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// History view: runs this browser recorded (with full process) plus the final
+// History view: runs recorded on the server (with full process) plus the final
 // results the orchestrator itself keeps per floor (no process).
 
 import { h, clear, put, formatTime, truncate } from '../../../../lens-shared/util.js';
@@ -84,7 +84,7 @@ export function createHistoryView(app) {
         put(el, h('div', { class: 'ol-history-head' },
             h('div', null,
                 h('h2', { text: i18n('Run records') }),
-                h('p', { class: 'ol-history-hint', text: i18n('Orchestra Lens keeps the recent run processes (only in this browser).') })),
+                h('p', { class: 'ol-history-hint', text: i18n('Orchestra Lens saves recent run processes on your server.') })),
             h('span', { class: 'ol-spacer' }),
             segmented([{ value: 'chat', label: i18n('Current chat') }, { value: 'all', label: i18n('All chats') }], scope, (value) => { scope = value; anchorLimit = ANCHOR_PAGE_SIZE; render(); }, { className: 'ol-seg-sm' }),
             items.length ? button(i18n('Clear records'), async () => {
@@ -138,5 +138,12 @@ export function createHistoryView(app) {
         put(el, body);
     }
 
-    return { id: 'history', el, render };
+    return {
+        id: 'history',
+        el,
+        render,
+        onShow() {
+            void app.recorder.refresh?.();
+        },
+    };
 }

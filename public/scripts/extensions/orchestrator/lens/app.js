@@ -666,6 +666,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         if (view === 'flow') flowView.onRunUpdate?.();
         if (view === 'run' && !state.pinnedRunId) runView.render();
         if (view === 'history') historyView.render();
+        if (view === 'stats') views.stats?.render?.();
         inspector.onRunUpdate?.();
         const run = rec.current();
         const nextLiveKey = `${liveState()}|${Boolean(run?.status === 'running' && !run.quiet)}`;

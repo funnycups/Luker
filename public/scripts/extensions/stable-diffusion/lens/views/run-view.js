@@ -165,6 +165,7 @@ export function createRunView(app) {
                 selectedRunKey = String(opts.runKey);
             }
             bindRecorder();
+            void getRecorder()?.refresh?.();
             paint();
         },
         destroy() {

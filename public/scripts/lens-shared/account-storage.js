@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// localStorage scoped to the signed-in account. Run and change history can be
-// large, so it stays out of the settings file, but one browser can serve
-// several accounts. With no known account nothing is read or stored.
+// localStorage scoped to the signed-in account for device-local UI preferences
+// and unsaved editor drafts. With no known account nothing is read or stored.
 
 /**
  * @param {{ getItem: Function, setItem: Function, removeItem: Function } | null | undefined} storage

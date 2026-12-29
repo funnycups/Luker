@@ -1533,7 +1533,6 @@ function bindRunPanelMenuWatchers() {
 export function getRunRecorder() {
     if (!singletonRecorder) {
         singletonRecorder = createRecorder({
-            storage: accountLocalStorage(),
             getRunContext: (source) => {
                 const cfg = sourceConfigs.get(source);
                 if (typeof cfg?.getRunContext === 'function') return cfg.getRunContext();

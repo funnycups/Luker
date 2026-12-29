@@ -14,11 +14,13 @@ export { PanelRenderer, DEFAULT_KIND_ICONS } from './render-incremental.js';
 export * as events from './events.js';
 export { withRound, withStreamingSection } from './helpers.js';
 export {
+    RUN_HISTORY_NAMESPACE,
+    RUN_BODY_PREFIX,
     HISTORY_KEY,
     runKeyOf,
     parseRunKey,
+    runDocNamespace,
     serializeRunTrace,
-    createMemoryStorage,
     createRecorder,
 } from './recorder.js';
 export {
