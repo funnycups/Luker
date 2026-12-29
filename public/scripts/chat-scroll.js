@@ -116,3 +116,151 @@ export function resolveChatScrollLock({
     }
     return { scrollLock: currentScrollLock, clearLastAutoScrollTop: false };
 }
+
+/**
+ * Returns whether the chat scroll container is at (or within `tolerance` CSS px
+ * of) its bottom edge using padding-box `clientHeight` so borders on `#chat` do
+ * not bias the check.
+ * @param {object} params
+ * @param {number} params.scrollHeight
+ * @param {number} params.clientHeight
+ * @param {number} params.scrollTop
+ * @param {number} [params.tolerance]
+ * @returns {boolean}
+ */
+export function isChatScrollAtBottom({
+    scrollHeight,
+    clientHeight,
+    scrollTop,
+    tolerance = CHAT_SCROLL_TOLERANCE_PX,
+}) {
+    const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+    return (maxScrollTop - scrollTop) <= tolerance;
+}
+
+/**
+ * Resolves how `#chat.scrollTop` should react when the container's height
+ * changes (composer auto-fit, mobile IME open/close, mobile browser chrome
+ * resize, or transient 0px hide/restore).
+ *
+ * - Ignores degenerate/hidden states (`clientHeight <= 0` or `scrollHeight <= 0`)
+ *   so hiding the container does not corrupt the remembered height or bottom state.
+ * - On shrink, keeps readers who were at the bottom pinned to the new bottom,
+ *   while leaving scrolled-up readers anchored at their current `scrollTop`.
+ * - On grow, never subtracts `deltaHeight` from `scrollTop`: the browser has
+ *   already clamped `scrollTop` into `[0, scrollHeight - clientHeight]`, so
+ *   subtracting `deltaHeight` double-shifts the viewport upward under borders,
+ *   HiDPI subpixel rounding, or non-bottom reading positions.
+ * - When returning from a hidden state, restores bottom pinning if the reader
+ *   was pinned at the bottom before hiding.
+ *
+ * @param {object} params
+ * @param {number} params.lastClientHeight Previous positive `clientHeight` (<= 0 before first layout)
+ * @param {boolean} params.wasAtBottom Bottom-pinned state recorded prior to this resize
+ * @param {boolean} [params.wasHidden=false] Whether a transient `clientHeight <= 0` hide occurred
+ * @param {number} params.scrollHeight Current `scrollHeight`
+ * @param {number} params.clientHeight Current `clientHeight`
+ * @param {number} params.scrollTop Current `scrollTop`
+ * @param {number} [params.tolerance]
+ * @returns {{
+ *   shouldScroll: boolean,
+ *   targetScrollTop: number,
+ *   nextClientHeight: number,
+ *   nextWasAtBottom: boolean,
+ *   nextWasHidden: boolean,
+ * }}
+ */
+export function resolveChatResizeScroll({
+    lastClientHeight,
+    wasAtBottom,
+    wasHidden = false,
+    scrollHeight,
+    clientHeight,
+    scrollTop,
+    tolerance = CHAT_SCROLL_TOLERANCE_PX,
+}) {
+    if (!(clientHeight > 0) || !(scrollHeight > 0)) {
+        return {
+            shouldScroll: false,
+            targetScrollTop: scrollTop,
+            nextClientHeight: lastClientHeight,
+            nextWasAtBottom: wasAtBottom,
+            nextWasHidden: true,
+        };
+    }
+
+    if (!(lastClientHeight > 0)) {
+        return {
+            shouldScroll: false,
+            targetScrollTop: scrollTop,
+            nextClientHeight: clientHeight,
+            nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
+            nextWasHidden: false,
+        };
+    }
+
+    if (wasHidden) {
+        if (wasAtBottom) {
+            const targetScrollTop = Math.max(0, scrollHeight - clientHeight);
+            return {
+                shouldScroll: Math.abs(scrollTop - targetScrollTop) >= 1,
+                targetScrollTop,
+                nextClientHeight: clientHeight,
+                nextWasAtBottom: true,
+                nextWasHidden: false,
+            };
+        }
+        return {
+            shouldScroll: false,
+            targetScrollTop: scrollTop,
+            nextClientHeight: clientHeight,
+            nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
+            nextWasHidden: false,
+        };
+    }
+
+    const heightDelta = clientHeight - lastClientHeight;
+    if (Math.abs(heightDelta) < 1) {
+        return {
+            shouldScroll: false,
+            targetScrollTop: scrollTop,
+            nextClientHeight: clientHeight,
+            nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
+            nextWasHidden: false,
+        };
+    }
+
+    if (heightDelta < 0) {
+        const pinnedBeforeShrink = isChatScrollAtBottom({
+            scrollHeight,
+            clientHeight: lastClientHeight,
+            scrollTop,
+            tolerance,
+        });
+        if (pinnedBeforeShrink) {
+            const targetScrollTop = Math.max(0, scrollHeight - clientHeight);
+            return {
+                shouldScroll: Math.abs(scrollTop - targetScrollTop) >= 1,
+                targetScrollTop,
+                nextClientHeight: clientHeight,
+                nextWasAtBottom: true,
+                nextWasHidden: false,
+            };
+        }
+        return {
+            shouldScroll: false,
+            targetScrollTop: scrollTop,
+            nextClientHeight: clientHeight,
+            nextWasAtBottom: false,
+            nextWasHidden: false,
+        };
+    }
+
+    return {
+        shouldScroll: false,
+        targetScrollTop: scrollTop,
+        nextClientHeight: clientHeight,
+        nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
+        nextWasHidden: false,
+    };
+}

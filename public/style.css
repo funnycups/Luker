@@ -1551,13 +1551,23 @@ body .panelControlBar {
     flex-shrink: 0;
 }
 
-/* Defer off-screen layout and paint for historical chat messages while keeping
- * the active tail, animated swipes, and search targets uncontained. Keep
- * content-visibility steady across inline edits and action menu toggles so
- * toggling visible -> auto does not reset off-screen skipping on WebKit. */
-#chat > .mes:where(:not(.last_mes):not(.slide):not(.chat_tools_match_active)) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 180px;
+/* Defer off-screen layout and paint for historical chat messages only on
+ * engines that support CSS scroll anchoring (overflow-anchor: auto). Without
+ * scroll anchoring (WebKit/iOS), unskipping an unseen message above the
+ * viewport expands it from the 180px intrinsic estimate without compensating
+ * scrollTop, jumping the viewport upward across scrolls, toolbar resizes, and
+ * IME toggles. Keep content-visibility steady across inline edits and action
+ * menu toggles, and exclude the active tail, animated swipes, and search
+ * targets. */
+@supports (overflow-anchor: auto) {
+    #chat {
+        overflow-anchor: auto;
+    }
+
+    #chat > .mes:where(:not(.last_mes):not(.slide):not(.chat_tools_match_active)) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 180px;
+    }
 }
 
 #chat .mes.selected {

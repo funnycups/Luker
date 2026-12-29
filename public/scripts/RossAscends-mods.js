@@ -42,6 +42,7 @@ import { textgen_types, textgenerationwebui_settings as textgen_settings, getTex
 import { debounce_timeout, SWIPE_SOURCE } from './constants.js';
 
 import { Popup } from './popup.js';
+import { isChatScrollAtBottom, resolveChatResizeScroll } from './chat-scroll.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { canPanelStayPinned, subscribeNavPanelLayoutChanges } from './lib/nav-panel-layout.js';
 import { getCurrentUserHandle } from './user.js';
@@ -909,14 +910,14 @@ if (sendTextArea instanceof HTMLTextAreaElement) {
  * this makes the chat input text area resize vertically to match the text size (limited by CSS at 50% window height)
  */
 function autoFitSendTextArea() {
-    const originalScrollBottom = chatBlock.scrollHeight - (chatBlock.scrollTop + chatBlock.offsetHeight);
+    const originalScrollBottom = chatBlock.scrollHeight - (chatBlock.scrollTop + chatBlock.clientHeight);
 
     sendTextArea.style.height = '1px'; // Reset height to 1px to force recalculation of scrollHeight
     const newHeight = sendTextArea.scrollHeight;
     sendTextArea.style.height = `${newHeight}px`;
 
     if (!isFirefox) {
-        chatBlock.scrollTop = chatBlock.scrollHeight - (chatBlock.offsetHeight + originalScrollBottom);
+        chatBlock.scrollTop = chatBlock.scrollHeight - (chatBlock.clientHeight + originalScrollBottom);
     }
 }
 export const autoFitSendTextAreaDebounced = debounce(autoFitSendTextArea, debounce_timeout.short);
@@ -1020,23 +1021,56 @@ export async function initRossMods() {
     $(SelectedCharacterTab).on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_selected_ch'); });
     $('#rm_button_characters').on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_characters'); });
 
-    if (sendTextareaCssAutofit) {
-        let lastHeight = chatBlock.offsetHeight;
+    if (chatBlock instanceof HTMLElement && typeof ResizeObserver === 'function') {
+        let lastClientHeight = chatBlock.clientHeight;
+        let wasAtBottom = lastClientHeight > 0 && chatBlock.scrollHeight > 0
+            ? isChatScrollAtBottom({
+                scrollHeight: chatBlock.scrollHeight,
+                clientHeight: lastClientHeight,
+                scrollTop: chatBlock.scrollTop,
+            })
+            : false;
+        let wasHidden = false;
+
+        chatBlock.addEventListener('scroll', () => {
+            const clientHeight = chatBlock.clientHeight;
+            const scrollHeight = chatBlock.scrollHeight;
+            if (!(clientHeight > 0) || !(scrollHeight > 0)) {
+                return;
+            }
+            if (lastClientHeight > 0 && Math.abs(clientHeight - lastClientHeight) >= 1) {
+                return;
+            }
+            lastClientHeight = clientHeight;
+            wasHidden = false;
+            wasAtBottom = isChatScrollAtBottom({
+                scrollHeight,
+                clientHeight,
+                scrollTop: chatBlock.scrollTop,
+            });
+        }, { passive: true });
+
         const chatBlockResizeObserver = new ResizeObserver((entries) => {
             for (const entry of entries) {
                 if (entry.target !== chatBlock) {
                     continue;
                 }
 
-                const threshold = 1;
-                const newHeight = chatBlock.offsetHeight;
-                const deltaHeight = newHeight - lastHeight;
-                const isScrollAtBottom = Math.abs(chatBlock.scrollHeight - chatBlock.scrollTop - newHeight) <= threshold;
+                const next = resolveChatResizeScroll({
+                    lastClientHeight,
+                    wasAtBottom,
+                    wasHidden,
+                    scrollHeight: chatBlock.scrollHeight,
+                    clientHeight: chatBlock.clientHeight,
+                    scrollTop: chatBlock.scrollTop,
+                });
+                lastClientHeight = next.nextClientHeight;
+                wasAtBottom = next.nextWasAtBottom;
+                wasHidden = next.nextWasHidden;
 
-                if (!isScrollAtBottom && Math.abs(deltaHeight) > threshold) {
-                    chatBlock.scrollTop -= deltaHeight;
+                if (next.shouldScroll) {
+                    chatBlock.scrollTop = next.targetScrollTop;
                 }
-                lastHeight = newHeight;
             }
         });
 

@@ -10,6 +10,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed mobile chat scroll positions jumping upward when dismissing the on-screen keyboard, switching back from the background, or resizing viewports in browsers without scroll anchoring.
 - Fixed an upstream response mismatch on new solo chat reads that caused third-party extensions inspecting chat loads to treat new chats as failed reads and block saving.
 
 ## v2.11.0-beta.2 (2026-12-28)

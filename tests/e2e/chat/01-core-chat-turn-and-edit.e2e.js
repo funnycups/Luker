@@ -898,5 +898,49 @@ test.describe('Mobile chat IME scroll stability', () => {
         expect(after.scrollTop).toBeGreaterThan(0);
         expect(after.distFromBottom).toBeLessThanOrEqual(5);
         expect(after.minRootWidth).toBeGreaterThan(0);
+
+        // Fractional scaling (simulating HiDPI / browser zoom where offsetHeight
+        // includes the mobile bottom border) must also keep bottom pinned across IME cycles.
+        await page.evaluate(() => {
+            document.documentElement.style.zoom = '1.05';
+            const chatEl = document.getElementById('chat');
+            chatEl.scrollTop = chatEl.scrollHeight;
+        });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        await page.locator('#send_textarea').click();
+        await page.setViewportSize({ width: 390, height: 480 });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+
+        await page.locator('#send_textarea').blur();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+
+        const afterZoomedIme = await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            const distFromBottom = Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop);
+            document.documentElement.style.zoom = '';
+            return { scrollTop: Math.round(chatEl.scrollTop), distFromBottom };
+        });
+        expect(afterZoomedIme.scrollTop).toBeGreaterThan(0);
+        expect(afterZoomedIme.distFromBottom).toBeLessThanOrEqual(5);
+
+        // A scrolled-up reading position must stay stable across repeated viewport
+        // height wobbles (IME / mobile browser toolbar hide-show).
+        const targetMidScroll = await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            const mid = Math.max(100, Math.round((chatEl.scrollHeight - chatEl.clientHeight) * 0.5));
+            chatEl.scrollTop = mid;
+            return Math.round(chatEl.scrollTop);
+        });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        for (const h of [780, 844, 480, 844, 780, 844]) {
+            await page.setViewportSize({ width: 390, height: h });
+            await waitForViewportResizeToSettle(h);
+        }
+
+        const afterMidWobble = await page.evaluate(() => Math.round(document.getElementById('chat').scrollTop));
+        expect(Math.abs(afterMidWobble - targetMidScroll)).toBeLessThanOrEqual(5);
     });
 });

@@ -9395,6 +9395,7 @@
             let docHeightRaf = 0;
             const applyDocumentHeight = () => {
                 docHeightRaf = 0;
+                if (!useNativeViewportHeight && !(window.innerHeight > 0)) return;
                 const next = useNativeViewportHeight ? '100dvh' : `${window.innerHeight}px`;
                 if (next === lastDocHeight) return;
                 lastDocHeight = next;
