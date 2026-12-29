@@ -61,10 +61,10 @@ function getThumbnailQuality() {
  * @returns {'png' | 'webp' | 'jpeg'}
  */
 function getThumbnailFormat() {
-    const raw = String(getConfigValue('thumbnails.format', 'jpg')).toLowerCase().trim();
+    const raw = String(getConfigValue('thumbnails.format', 'webp')).toLowerCase().trim();
     if (raw === 'png') return 'png';
-    if (raw === 'webp') return 'webp';
-    return 'jpeg';
+    if (raw === 'jpg' || raw === 'jpeg') return 'jpeg';
+    return 'webp';
 }
 
 /**

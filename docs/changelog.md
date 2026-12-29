@@ -17,6 +17,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed clicking Create API Token under Account → API Tokens opening a blank page.
 - Fixed collapsed Impersonate dropdowns rebuilding preset options on unrelated settings saves and prompt title hover effects triggering full-page layout while scrolling the Prompt Manager list.
 - Fixed Firefox bypassing local HTTP cache revalidation for thumbnails and static user images.
+- Changed the default generated thumbnail format to WebP and added the WebP option to the Admin Panel.
 
 </details>
 

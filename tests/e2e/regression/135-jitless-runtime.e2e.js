@@ -21,7 +21,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         batchKey: 'regression',
         scenarioId: 'jitless',
         extraEnv: { LUKER_FORCE_JITLESS: '1' },
-        extraConfig: { storage: { mode: 'fs' } },
+        extraConfig: { storage: { mode: 'fs' }, thumbnails: { format: 'jpg' } },
     });
     markOnboarded({ dataRoot: server.dataRoot });
     bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });

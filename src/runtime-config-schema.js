@@ -602,9 +602,9 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         key: 'thumbnails.format',
         section: 'performance',
         type: 'enum',
-        defaultValue: 'jpg',
+        defaultValue: 'webp',
         applyMode: 'live',
-        constraints: { values: ['jpg', 'png'] },
+        constraints: { values: ['webp', 'jpg', 'png'] },
     }),
     defineField({
         key: 'thumbnails.quality',

@@ -166,8 +166,8 @@
 | --- | --- | --- |
 | **单文件上传大小上限**<br>`uploads.maxFileSizeMb` | 需重启 | 单个上传文件体积上限，单位 MB，`0` 表示不限制。默认 `500`。 |
 | **启用缩略图**<br>`thumbnails.enabled` | 即时 | 为头像与媒体预览生成缩放缩略图。默认 `true`。 |
-| **缩略图格式**<br>`thumbnails.format` | 即时 | 启用缩略图后显示，可选 `JPG` 或 `PNG`，仅影响新生成的缩略图。默认 `jpg`。 |
-| **缩略图 JPG 质量**<br>`thumbnails.quality` | 即时 | 启用缩略图且格式为 JPG 时显示，范围 `1` 至 `100`。默认 `95`。 |
+| **缩略图格式**<br>`thumbnails.format` | 即时 | 启用缩略图后显示，可选 `WebP`、`JPG` 或 `PNG`，仅影响新生成的缩略图。默认 `webp`。 |
+| **缩略图质量**<br>`thumbnails.quality` | 即时 | 启用缩略图且格式为 `WebP` 或 `JPG` 时显示，范围 `1` 至 `100`。默认 `95`。 |
 | **延迟加载角色**<br>`performance.lazyLoadCharacters` | 需重启 | 延迟加载角色卡详情以提升大型角色库加载速度。默认 `true`。 |
 | **内存缓存容量**<br>`performance.memoryCacheCapacity` | 需重启 | 填 `auto` 随进程内存上限自动缩放、指定字节大小如 `100mb` 或 `0` 禁用。默认 `auto`。 |
 | **启用磁盘缓存**<br>`performance.useDiskCache` | 需重启 | 跨重启缓存已解析的角色卡元数据。默认 `true`。 |

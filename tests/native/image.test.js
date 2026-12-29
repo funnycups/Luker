@@ -19,7 +19,7 @@ import { parseImageBuffer, processAvatarBuffer } from '../../src/characters/avat
 import { router as avatarsRouter } from '../../src/endpoints/avatars.js';
 import { generateThumbnail } from '../../src/endpoints/thumbnails.js';
 import { generateImageMetadata } from '../../src/endpoints/image-metadata.js';
-import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
+import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 import { REPO_ROOT, resolveRequiredNativeAddonPath, withNativeAddonEnv } from './_addon.js';
 
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
@@ -65,13 +65,14 @@ describe('native C++20 image engine parity and integration', () => {
     let addonPath;
     let prevAddonEnv;
     let prevDisableEnv;
+    let prevConfigPath;
     let tempDir;
 
     beforeAll(() => {
         addonPath = resolveRequiredNativeAddonPath();
-        if (!getConfigFilePath()) {
-            setConfigFilePath(DEFAULT_CONFIG_PATH);
-        }
+        prevConfigPath = getConfigFilePath();
+        setConfigFilePath(DEFAULT_CONFIG_PATH);
+        reloadConfigCache();
         prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
         prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
         process.env.LUKER_NATIVE_ADDON = addonPath;
@@ -81,6 +82,10 @@ describe('native C++20 image engine parity and integration', () => {
     });
 
     afterAll(() => {
+        if (prevConfigPath) {
+            setConfigFilePath(prevConfigPath);
+            reloadConfigCache();
+        }
         if (prevAddonEnv === undefined) delete process.env.LUKER_NATIVE_ADDON;
         else process.env.LUKER_NATIVE_ADDON = prevAddonEnv;
         if (prevDisableEnv === undefined) delete process.env.LUKER_NATIVE_DISABLE;
@@ -186,7 +191,7 @@ describe('native C++20 image engine parity and integration', () => {
         expect(avatarThumb.path).toBe(path.join(directories.thumbnailsAvatar, 'card.png'));
         expect(avatarThumb.aspectRatio).toBeCloseTo(400 / 600, 4);
         const thumbProbe = nativeImage.probeImage(fs.readFileSync(avatarThumb.path));
-        expect(thumbProbe.format).toBe('jpeg');
+        expect(thumbProbe.format).toBe('webp');
         expect(thumbProbe.width).toBeGreaterThan(0);
         expect(thumbProbe.height).toBeGreaterThan(0);
 

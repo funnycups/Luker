@@ -166,8 +166,8 @@ Server-level provider defaults below apply when not overridden by per-profile se
 | --- | --- | --- |
 | **Maximum upload file size**<br>`uploads.maxFileSizeMb` | Restart | Largest single uploaded file in MB (`0` = no limit). Default: `500`. |
 | **Enable thumbnails**<br>`thumbnails.enabled` | Live | Generates resized thumbnails for avatars and media previews. Default: `true`. |
-| **Thumbnail format**<br>`thumbnails.format` | Live | Shown when thumbnails are on. `JPG` or `PNG` (applies to newly generated thumbnails). Default: `jpg`. |
-| **Thumbnail JPG quality**<br>`thumbnails.quality` | Live | Shown when thumbnails are on and format is `JPG` (`1`–`100`). Default: `95`. |
+| **Thumbnail format**<br>`thumbnails.format` | Live | Shown when thumbnails are on. `WebP`, `JPG`, or `PNG` for newly generated thumbnails. Default: `webp`. |
+| **Thumbnail quality**<br>`thumbnails.quality` | Live | Shown when thumbnails are on and format is `WebP` or `JPG`, from `1` to `100`. Default: `95`. |
 | **Lazy-load characters**<br>`performance.lazyLoadCharacters` | Restart | Defers full character card loading to speed up large libraries. Default: `true`. |
 | **Memory cache capacity**<br>`performance.memoryCacheCapacity` | Restart | `auto` (scales with process memory ceiling), byte size such as `100mb`, or `0` to disable. Default: `auto`. |
 | **Enable disk cache**<br>`performance.useDiskCache` | Restart | Caches parsed character card metadata on disk across restarts. Default: `true`. |

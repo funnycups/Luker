@@ -23,7 +23,7 @@ import {
 import { resetNativeBindingCache } from '../../src/native/binding.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../../src/native/image.js';
 import { router as staticRouter } from '../../src/users/static-router.js';
-import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
+import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
@@ -204,12 +204,13 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
     let app;
     let prevDisableEnv;
     let prevAddonEnv;
+    let prevConfigPath;
     let cardWithMeta;
 
     beforeAll(() => {
-        if (!getConfigFilePath()) {
-            setConfigFilePath(DEFAULT_CONFIG_PATH);
-        }
+        prevConfigPath = getConfigFilePath();
+        setConfigFilePath(DEFAULT_CONFIG_PATH);
+        reloadConfigCache();
         prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
         prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
         process.env.LUKER_NATIVE_DISABLE = '1';
@@ -241,6 +242,10 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
     });
 
     afterAll(() => {
+        if (prevConfigPath) {
+            setConfigFilePath(prevConfigPath);
+            reloadConfigCache();
+        }
         if (prevDisableEnv === undefined) delete process.env.LUKER_NATIVE_DISABLE;
         else process.env.LUKER_NATIVE_DISABLE = prevDisableEnv;
         if (prevAddonEnv === undefined) delete process.env.LUKER_NATIVE_ADDON;
@@ -504,53 +509,101 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         }
     });
 
-    test('serves WebP thumbnails on Accept: image/webp, ?fmt=webp, and thumbnails.format=webp without breaking default jpg', async () => {
-        // Default config (thumbnails.format=jpg): non-WebP request creates and receives JPEG cache.
-        const jpgThumb = await request(app)
-            .get('/thumbnail?type=avatar&file=hero.png')
-            .set('Accept', 'image/jpeg,*/*')
-            .buffer(true)
-            .parse(binaryParser)
-            .expect(200);
-        expect(jpgThumb.headers.vary).toMatch(/\bCookie\b/i);
-        expect(jpgThumb.headers.vary).toMatch(/\bAccept\b/i);
-        expect(sniffNativeImageFormat(jpgThumb.body)).toBe('jpeg');
+    test('defaults thumbnails to WebP with ETag 304 validation, preserves jpg negotiation, and uses negotiated caching for Firefox', async () => {
+        const firefoxUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0';
 
-        // Explicit ?fmt=webp and Accept: image/webp return WebP with ETag + 304 support.
-        const webpThumb = await request(app)
-            .get('/thumbnail?type=avatar&file=hero.png&fmt=webp')
+        // Default config (thumbnails.format=webp): creates and serves WebP cache directly with 304 support.
+        const defaultThumb = await request(app)
+            .get('/thumbnail?type=avatar&file=hero.png')
+            .set('User-Agent', firefoxUa)
+            .set('Accept', 'image/avif,image/webp,image/png,*/*;q=0.8')
             .buffer(true)
             .parse(binaryParser)
             .expect(200);
-        expect(webpThumb.headers['content-type']).toMatch(/^image\/webp\b/);
-        expect(isWebpBuffer(webpThumb.body)).toBe(true);
-        expect(webpThumb.headers.etag).toMatch(/^"iv1-/);
+        expect(defaultThumb.headers['content-type']).toMatch(/^image\/webp\b/);
+        expect(defaultThumb.headers['cache-control']).toBe('private, no-cache');
+        expect(defaultThumb.headers.vary).toMatch(/\bCookie\b/i);
+        expect(defaultThumb.headers.vary).toMatch(/\bAccept\b/i);
+        expect(defaultThumb.headers.etag).toBeTruthy();
+        const cachedDefaultBytes = fs.readFileSync(path.join(directories.thumbnailsAvatar, 'hero.png'));
+        expect(isWebpBuffer(cachedDefaultBytes)).toBe(true);
+        expect(defaultThumb.body.equals(cachedDefaultBytes)).toBe(true);
 
         await request(app)
             .get('/thumbnail?type=avatar&file=hero.png')
-            .set('Accept', 'image/webp')
-            .set('If-None-Match', webpThumb.headers.etag)
+            .set('User-Agent', firefoxUa)
+            .set('Accept', 'image/avif,image/webp,image/png,*/*;q=0.8')
+            .set('If-None-Match', defaultThumb.headers.etag)
             .expect(304);
 
-        // Configured thumbnails.format=webp writes WebP directly to the thumbnail cache.
-        const prevFmt = process.env.LUKER_THUMBNAILS_FORMAT;
-        try {
-            process.env.LUKER_THUMBNAILS_FORMAT = 'webp';
-            const generated = await generateThumbnail(directories, 'bg', 'portrait.png', true);
-            expect(generated.path).toBe(path.join(directories.thumbnailsBg, 'portrait.png'));
-            const cachedBytes = fs.readFileSync(generated.path);
-            expect(isWebpBuffer(cachedBytes)).toBe(true);
+        // Static user files (including non-variant /characters/*) also use private negotiated caching for Firefox.
+        const staticChar = await request(app)
+            .get('/characters/hero.png')
+            .set('User-Agent', firefoxUa)
+            .buffer(true)
+            .parse(binaryParser)
+            .expect(200);
+        expect(staticChar.headers['cache-control']).toBe('private, no-cache');
+        expect(staticChar.headers.etag).toBeTruthy();
 
-            const servedConfigured = await request(app)
+        await request(app)
+            .get('/characters/hero.png')
+            .set('User-Agent', firefoxUa)
+            .set('If-None-Match', staticChar.headers.etag)
+            .expect(304);
+
+        // Configured thumbnails.format=jpg writes JPEG cache and still negotiates WebP on Accept / ?fmt=webp with 304 support.
+        const prevFmt = process.env.LUKER_THUMBNAILS_FORMAT;
+        const prevVariants = process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED;
+        try {
+            process.env.LUKER_THUMBNAILS_FORMAT = 'jpg';
+            const generatedJpg = await generateThumbnail(directories, 'bg', 'portrait.png', true);
+            expect(generatedJpg.path).toBe(path.join(directories.thumbnailsBg, 'portrait.png'));
+            expect(sniffNativeImageFormat(fs.readFileSync(generatedJpg.path))).toBe('jpeg');
+
+            const jpgThumb = await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png')
+                .set('User-Agent', firefoxUa)
+                .set('Accept', 'image/jpeg,*/*')
                 .buffer(true)
                 .parse(binaryParser)
                 .expect(200);
-            expect(servedConfigured.headers['content-type']).toMatch(/^image\/webp\b/);
-            expect(servedConfigured.body.equals(cachedBytes)).toBe(true);
+            expect(jpgThumb.headers['cache-control']).toBe('private, no-cache');
+            expect(sniffNativeImageFormat(jpgThumb.body)).toBe('jpeg');
+
+            const webpThumb = await request(app)
+                .get('/thumbnail?type=bg&file=portrait.png&fmt=webp')
+                .set('User-Agent', firefoxUa)
+                .buffer(true)
+                .parse(binaryParser)
+                .expect(200);
+            expect(webpThumb.headers['content-type']).toMatch(/^image\/webp\b/);
+            expect(webpThumb.headers['cache-control']).toBe('private, no-cache');
+            expect(isWebpBuffer(webpThumb.body)).toBe(true);
+            expect(webpThumb.headers.etag).toMatch(/^"iv1-/);
+
+            await request(app)
+                .get('/thumbnail?type=bg&file=portrait.png')
+                .set('User-Agent', firefoxUa)
+                .set('Accept', 'image/webp')
+                .set('If-None-Match', webpThumb.headers.etag)
+                .expect(304);
+
+            // When imageVariants is disabled, Accept: image/webp serves the cached JPEG verbatim.
+            process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED = 'false';
+            const variantsDisabledThumb = await request(app)
+                .get('/thumbnail?type=bg&file=portrait.png')
+                .set('User-Agent', firefoxUa)
+                .set('Accept', 'image/webp,image/jpeg,*/*')
+                .buffer(true)
+                .parse(binaryParser)
+                .expect(200);
+            expect(sniffNativeImageFormat(variantsDisabledThumb.body)).toBe('jpeg');
         } finally {
             if (prevFmt === undefined) delete process.env.LUKER_THUMBNAILS_FORMAT;
             else process.env.LUKER_THUMBNAILS_FORMAT = prevFmt;
+            if (prevVariants === undefined) delete process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED;
+            else process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED = prevVariants;
         }
     });
 });
@@ -561,12 +614,13 @@ describe('native-core accelerated image variants backend', () => {
     let app;
     let prevDisableEnv;
     let prevAddonEnv;
+    let prevConfigPath;
     const hasLocalAddon = fs.existsSync(LOCAL_ADDON_PATH);
 
     beforeAll(() => {
-        if (!getConfigFilePath()) {
-            setConfigFilePath(DEFAULT_CONFIG_PATH);
-        }
+        prevConfigPath = getConfigFilePath();
+        setConfigFilePath(DEFAULT_CONFIG_PATH);
+        reloadConfigCache();
         prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
         prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
         if (hasLocalAddon) {
@@ -587,6 +641,10 @@ describe('native-core accelerated image variants backend', () => {
     });
 
     afterAll(() => {
+        if (prevConfigPath) {
+            setConfigFilePath(prevConfigPath);
+            reloadConfigCache();
+        }
         if (prevDisableEnv === undefined) delete process.env.LUKER_NATIVE_DISABLE;
         else process.env.LUKER_NATIVE_DISABLE = prevDisableEnv;
         if (prevAddonEnv === undefined) delete process.env.LUKER_NATIVE_ADDON;

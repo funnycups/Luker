@@ -166,8 +166,8 @@
 | --- | --- | --- |
 | **單一檔案上傳大小上限**<br>`uploads.maxFileSizeMb` | 需重啟 | 單一上傳檔案體積上限，單位 MB，`0` 表示不限制。預設 `500`。 |
 | **啟用縮圖**<br>`thumbnails.enabled` | 即時 | 為頭像與媒體預覽產生縮放縮圖。預設 `true`。 |
-| **縮圖格式**<br>`thumbnails.format` | 即時 | 啟用縮圖後顯示，可選 `JPG` 或 `PNG`，僅影響新產生的縮圖。預設 `jpg`。 |
-| **縮圖 JPG 品質**<br>`thumbnails.quality` | 即時 | 啟用縮圖且格式為 JPG 時顯示，範圍 `1` 至 `100`。預設 `95`。 |
+| **縮圖格式**<br>`thumbnails.format` | 即時 | 啟用縮圖後顯示，可選 `WebP`、`JPG` 或 `PNG`，僅影響新產生的縮圖。預設 `webp`。 |
+| **縮圖品質**<br>`thumbnails.quality` | 即時 | 啟用縮圖且格式為 `WebP` 或 `JPG` 時顯示，範圍 `1` 至 `100`。預設 `95`。 |
 | **延遲載入角色**<br>`performance.lazyLoadCharacters` | 需重啟 | 延遲載入角色卡詳情以提升大型角色庫載入速度。預設 `true`。 |
 | **記憶體快取容量**<br>`performance.memoryCacheCapacity` | 需重啟 | 填 `auto` 隨程序記憶體上限自動縮放、指定位元組大小如 `100mb` 或 `0` 停用。預設 `auto`。 |
 | **啟用磁碟快取**<br>`performance.useDiskCache` | 需重啟 | 跨重啟快取已解析的角色卡中繼資料。預設 `true`。 |

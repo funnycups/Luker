@@ -240,6 +240,7 @@ describe('searchConfigFields and resolveHiddenAncestor', () => {
     test('resolves controlling ancestor across multi-dependency visibility rules', () => {
         expect(resolveHiddenAncestor('thumbnails.quality', { 'thumbnails.enabled': false, 'thumbnails.format': 'png' })).toBe('thumbnails.enabled');
         expect(resolveHiddenAncestor('thumbnails.quality', { 'thumbnails.enabled': true, 'thumbnails.format': 'png' })).toBe('thumbnails.format');
+        expect(resolveHiddenAncestor('thumbnails.quality', { 'thumbnails.enabled': true, 'thumbnails.format': 'webp' })).toBeNull();
         expect(resolveHiddenAncestor('thumbnails.quality', { 'thumbnails.enabled': true, 'thumbnails.format': 'jpg' })).toBeNull();
 
         expect(resolveHiddenAncestor('basicAuthUser.password', { basicAuthMode: true, enableUserAccounts: true, perUserBasicAuth: true })).toBe('perUserBasicAuth');
