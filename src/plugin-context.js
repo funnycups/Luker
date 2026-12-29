@@ -584,6 +584,12 @@ const AI_API = Object.freeze({
     async beginTurn(owner, params) {
         return (await getDefaultAiService()).beginTurn(owner, params);
     },
+    async listTurns(owner) {
+        return (await getDefaultAiService()).listTurns(owner);
+    },
+    async getTurnSummary(owner, params) {
+        return (await getDefaultAiService()).getTurnSummary(owner, params);
+    },
     async finalizeTurn(owner, params) {
         return (await getDefaultAiService()).finalizeTurn(owner, params);
     },
@@ -601,6 +607,27 @@ const AI_API = Object.freeze({
     },
     async writeFile(owner, params) {
         return (await getDefaultAiService()).writeFile(owner, params);
+    },
+    async statFile(owner, params) {
+        return (await getDefaultAiService()).statFile(owner, params);
+    },
+    async listDir(owner, params) {
+        return (await getDefaultAiService()).listDir(owner, params);
+    },
+    async moveFile(owner, params) {
+        return (await getDefaultAiService()).moveFile(owner, params);
+    },
+    async mkdir(owner, params) {
+        return (await getDefaultAiService()).mkdir(owner, params);
+    },
+    async removeFile(owner, params) {
+        return (await getDefaultAiService()).removeFile(owner, params);
+    },
+    async readBinary(owner, params) {
+        return (await getDefaultAiService()).readBinary(owner, params);
+    },
+    async writeBinary(owner, params) {
+        return (await getDefaultAiService()).writeBinary(owner, params);
     },
     async requestPageAction(owner, params) {
         return (await getDefaultAiService()).requestPageAction(owner, params);

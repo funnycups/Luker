@@ -775,6 +775,47 @@ export function createTurnLedgerManager({
         return { turnId: canonicalTurnId, changes };
     }
 
+    async function listTurns(owner) {
+        assertValidOwner(owner);
+        /** @type {Map<string, { turnId: string, sessionId: string, status: string, updatedAt: string | null, finalizedAt: string | null }>} */
+        const merged = new Map();
+
+        if (isStorageInitialized()) {
+            const existingIndex = await getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+            if (Array.isArray(existingIndex?.turns)) {
+                for (const entry of existingIndex.turns) {
+                    if (!entry || typeof entry.turnId !== 'string' || !entry.turnId) continue;
+                    merged.set(entry.turnId, {
+                        turnId: entry.turnId,
+                        sessionId: String(entry.sessionId || ''),
+                        status: String(entry.status || 'finalized'),
+                        updatedAt: entry.updatedAt || entry.finalizedAt || null,
+                        finalizedAt: entry.finalizedAt || null,
+                    });
+                }
+            }
+        }
+
+        for (const entry of activeTurns.values()) {
+            if (entry.handle !== owner.handle) continue;
+            merged.set(entry.turnId, {
+                turnId: entry.turnId,
+                sessionId: String(entry.sessionId || ''),
+                status: 'in_progress',
+                updatedAt: entry.startedAt || null,
+                finalizedAt: null,
+            });
+        }
+
+        const turns = [...merged.values()].sort((a, b) => {
+            const ta = Date.parse(a.updatedAt || a.finalizedAt || '') || 0;
+            const tb = Date.parse(b.updatedAt || b.finalizedAt || '') || 0;
+            return tb - ta;
+        });
+
+        return { turns };
+    }
+
     /**
      * Read a persisted turn record by `turnId`.
      *
@@ -1033,6 +1074,7 @@ export function createTurnLedgerManager({
         recordMutation,
         checkpointTurn,
         finalizeTurn,
+        listTurns,
         getTurn,
         getTurnSummary,
         hasActiveTurn,

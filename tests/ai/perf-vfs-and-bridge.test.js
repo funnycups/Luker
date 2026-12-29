@@ -22,7 +22,7 @@ describe('/runtime/perf/report.json & Page Bridge perf actions', () => {
         const perfDirStat = await mount.lstat(['perf']);
         expect(perfDirStat.isDirectory).toBe(true);
         const perfEntries = await mount.readdir(['perf']);
-        expect(perfEntries.map((d) => d.name)).toEqual(['report.json']);
+        expect(perfEntries.map((d) => d.name)).toEqual(['report.json', 'server.json']);
         const text = await mount.readFile(['perf', 'report.json']);
         expect(JSON.parse(text)).toEqual(sampleReport);
         const fileStat = await mount.lstat(['perf', 'report.json']);

@@ -1,4 +1,5 @@
 import { getAdminSettings, getEffectiveUserQuotaBytes, getUserTotalStorageBytes } from '../admin-settings.js';
+import { getRegisteredDefaultAiService } from '../ai/default-service-registry.js';
 import { Cache, formatBytes } from '../util.js';
 import { QUOTA_ENFORCED_PATH_PREFIXES } from './config.js';
 
@@ -20,7 +21,7 @@ export function evictStorageUsageCache(handle) {
  * @returns {boolean}
  */
 export function isQuotaEnforcedRequest(request) {
-    if (!request?.path || request.method !== 'POST') {
+    if (!request?.path || (request.method !== 'POST' && request.method !== 'PUT')) {
         return false;
     }
 
@@ -61,7 +62,11 @@ export function createQuotaMiddleware(userConfig) {
             const handle = request.user.profile.handle;
             let usageBytes = STORAGE_USAGE_CACHE.get(handle);
             if (!Number.isFinite(usageBytes)) {
-                usageBytes = await getUserTotalStorageBytes(handle, request.user.directories.root);
+                const [persistentBytes, scratchBytes] = await Promise.all([
+                    getUserTotalStorageBytes(handle, request.user.directories.root),
+                    getRegisteredDefaultAiService()?.getUserScratchBytes?.(handle) ?? Promise.resolve(0),
+                ]);
+                usageBytes = persistentBytes + (Number.isFinite(scratchBytes) ? scratchBytes : 0);
                 STORAGE_USAGE_CACHE.set(handle, usageBytes);
             }
 

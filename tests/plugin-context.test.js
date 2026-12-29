@@ -1803,9 +1803,18 @@ describe.each([
             'execBash',
             'finalizeTurn',
             'getActivePageContext',
+            'getTurnSummary',
+            'listDir',
+            'listTurns',
+            'mkdir',
+            'moveFile',
+            'readBinary',
             'readFile',
+            'removeFile',
             'requestPageAction',
             'revertTurn',
+            'statFile',
+            'writeBinary',
             'writeFile',
         ]);
 

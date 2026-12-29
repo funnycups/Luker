@@ -111,7 +111,21 @@ async function defaultDispatchRpc(action, params = {}, { signal = null, getConte
             return await handlePerfReport(params, { signal, getContext });
         }
         default: {
-            const err = new Error(`Unsupported Page Bridge RPC action: "${action}"`);
+            const supported = [
+                'app_snapshot',
+                'app_interact',
+                'app_capture',
+                'app_evaluate',
+                'prompt_simulate',
+                'regex_test',
+                'read_frontend_logs',
+                'read_world_info_trace',
+                'read_last_budget',
+                'read_plugin_regex',
+                'read_perf_report',
+                'perf_report',
+            ].join(', ');
+            const err = new Error(`Unsupported Page Bridge RPC action: "${action}". Supported actions: ${supported}`);
             err.code = 'unknown_action';
             throw err;
         }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { Buffer } from 'node:buffer';
 import express from 'express';
 
 import { defaultAiService } from '../ai/service.js';
@@ -19,6 +20,7 @@ function ownerFromRequest(req) {
         handle: profile?.handle || '',
         directories,
         isAdmin: Boolean(profile?.admin),
+        storageQuotaBytes: profile?.storageQuotaBytes,
     };
 }
 
@@ -76,6 +78,10 @@ function sendAiError(err, res) {
         res.status(403).json({ error: code, message: err.message });
         return;
     }
+    if (hasPosixCode(err, 'ENOSPC')) {
+        res.status(413).json({ error: 'quota_exceeded', message: err.message });
+        return;
+    }
     if (err instanceof InvalidArgumentError || err instanceof TypeError || hasPosixCode(err, 'EINVAL')) {
         res.status(400).json({ error: 'invalid_argument', message: err.message });
         return;
@@ -111,6 +117,16 @@ export function createAiRouter(aiService = defaultAiService) {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId } = req.body || {};
             const result = await aiService.checkpointTurn(owner, { sessionId, turnId });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        }
+    });
+
+    router.get('/turns', async (req, res) => {
+        try {
+            const owner = ownerFromRequest(req);
+            const result = await aiService.listTurns(owner);
             res.json(result);
         } catch (err) {
             sendAiError(err, res);
@@ -232,7 +248,7 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, attachments, path, content, delete: isDelete } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, path, content, delete: isDelete, recursive, force } = req.body || {};
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -244,6 +260,187 @@ export function createAiRouter(aiService = defaultAiService) {
                 path,
                 content,
                 delete: isDelete,
+                recursive,
+                force,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.post('/vfs/stat', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId, tabId, attachments, path } = req.body || {};
+            const result = await aiService.statFile(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                attachments,
+                path,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.post('/vfs/list', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId, tabId, attachments, path = '/', recursive = false } = req.body || {};
+            const result = await aiService.listDir(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                attachments,
+                path,
+                recursive,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.post('/vfs/mv', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId, tabId, attachments, src, dest } = req.body || {};
+            if (!isScratchPath(src) || !isScratchPath(dest)) {
+                assertWritable();
+            }
+            const result = await aiService.moveFile(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                attachments,
+                src,
+                dest,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.post('/vfs/mkdir', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId, tabId, attachments, path, recursive = false } = req.body || {};
+            if (!isScratchPath(path)) {
+                assertWritable();
+            }
+            const result = await aiService.mkdir(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                attachments,
+                path,
+                recursive,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.post('/vfs/rm', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId, tabId, attachments, path, recursive = false, force = false } = req.body || {};
+            if (!isScratchPath(path)) {
+                assertWritable();
+            }
+            const result = await aiService.removeFile(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                attachments,
+                path,
+                recursive,
+                force,
+                signal,
+            });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.get('/vfs/raw', async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const rawPath = typeof req.query?.path === 'string' ? req.query.path : '';
+            const sessionId = typeof req.query?.sessionId === 'string' ? req.query.sessionId : String(req.get('x-luker-session-id') || '');
+            const turnId = typeof req.query?.turnId === 'string' ? req.query.turnId : (req.get('x-luker-turn-id') || null);
+            const tabId = typeof req.query?.tabId === 'string' ? req.query.tabId : (req.get('x-luker-tab-id') || null);
+            const result = await aiService.readBinary(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                path: rawPath,
+                signal,
+            });
+            res.setHeader('Content-Type', result.mime || 'application/octet-stream');
+            res.setHeader('Content-Length', String(result.bytes));
+            res.setHeader('X-Luker-Vfs-Path', encodeURIComponent(result.path));
+            res.send(result.buffer);
+        } catch (err) {
+            sendAiError(err, res);
+        } finally {
+            cleanup();
+        }
+    });
+
+    router.put('/vfs/raw', express.raw({ type: '*/*', limit: '500mb' }), async (req, res) => {
+        const { signal, cleanup } = attachRequestAbortSignal(res);
+        try {
+            const owner = ownerFromRequest(req);
+            const rawPath = typeof req.query?.path === 'string' ? req.query.path : '';
+            const sessionId = typeof req.query?.sessionId === 'string' ? req.query.sessionId : String(req.get('x-luker-session-id') || '');
+            const turnId = typeof req.query?.turnId === 'string' ? req.query.turnId : (req.get('x-luker-turn-id') || null);
+            const tabId = typeof req.query?.tabId === 'string' ? req.query.tabId : (req.get('x-luker-tab-id') || null);
+            if (!isScratchPath(rawPath)) {
+                assertWritable();
+            }
+            if (!Buffer.isBuffer(req.body)) {
+                res.status(415).json({
+                    error: 'unsupported_media_type',
+                    message: 'PUT /api/ai/vfs/raw requires a raw binary body.',
+                });
+                return;
+            }
+            const result = await aiService.writeBinary(owner, {
+                sessionId,
+                turnId,
+                tabId,
+                path: rawPath,
+                content: req.body,
                 signal,
             });
             res.json(result);

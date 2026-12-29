@@ -2,16 +2,31 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { InMemoryFs, ReadWriteFs } from 'just-bash';
 
+import { getAdminSettings, getEffectiveUserQuotaBytes, getUserTotalStorageBytes } from '../admin-settings.js';
 import { compare as diffJsonPatch } from '../../public/scripts/util/fast-json-patch.js';
 import { getSettings } from '../settings/service.js';
 import { InvalidArgumentError } from '../storage/errors.js';
+import { evictStorageUsageCache } from '../users/quota-middleware.js';
+import { getConfigValue } from '../util.js';
 import { executeVfsBash } from './bash-runner.js';
-import { editVfsFile, readVfsLines, writeVfsFile } from './file-ops.js';
+import {
+    editVfsFile,
+    listVfsDir,
+    mkdirVfsPath,
+    moveVfsPath,
+    readVfsBinary,
+    readVfsLines,
+    removeVfsPath,
+    statVfsPath,
+    writeVfsBinary,
+    writeVfsFile,
+} from './file-ops.js';
 import { computeBashExecutionLimits } from './memory-limits.js';
 import { registerDefaultAiService } from './default-service-registry.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
@@ -19,7 +34,7 @@ import { cleanupStaleScratchDirs } from './scratch-cleanup.js';
 import { createTurnLedgerManager } from './turn-ledger.js';
 import { createLukerVfs } from './vfs/index.js';
 import { normalizeSessionAttachments, toPublicAttachmentManifest } from './vfs/mounts/attachments-mount.js';
-import { cloneJson, normalizeVfsOwner } from './vfs/path-utils.js';
+import { cloneJson, normalizeVfsOwner, vfsError } from './vfs/path-utils.js';
 
 export { cleanupStaleScratchDirs };
 
@@ -27,6 +42,35 @@ const SCRATCH_ROOT_PREFIX = 'luker-ai-scratch-';
 /** @type {Set<string>} */
 const ownedScratchRoots = new Set();
 let processExitHookInstalled = false;
+
+async function measureDirBytes(dirPath) {
+    let total = 0;
+    const stack = [dirPath];
+    while (stack.length > 0) {
+        const current = stack.pop();
+        let entries;
+        try {
+            entries = await fsPromises.readdir(current, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (entry.isSymbolicLink()) continue;
+            const full = path.join(current, entry.name);
+            if (entry.isDirectory()) {
+                stack.push(full);
+            } else if (entry.isFile()) {
+                try {
+                    const st = await fsPromises.lstat(full);
+                    total += st.size;
+                } catch {
+                    // File disappeared concurrently while measuring
+                }
+            }
+        }
+    }
+    return total;
+}
 
 function removeScratchDirSafe(dirPath) {
     if (!dirPath) return;
@@ -330,6 +374,8 @@ export function createAiService({
     pageBridgeHub = defaultAiPageBridgeHub,
     turnLedger = createTurnLedgerManager(),
     scratchBaseDir = null,
+    enableUserAccounts = undefined,
+    resolveUserQuotaBytes = null,
 } = {}) {
     /** @type {Map<string, { handle: string, dir: string, fs: ReadWriteFs }>} */
     const sessionScratches = new Map();
@@ -377,7 +423,24 @@ export function createAiService({
         return crypto.createHash('sha256').update(`${handle}\0${sessionId}`).digest('hex').slice(0, 32);
     }
 
-    function getOrCreateSessionScratchFs(handle, sessionId) {
+    function isMultiUserMode() {
+        return typeof enableUserAccounts === 'boolean'
+            ? enableUserAccounts
+            : getConfigValue('enableUserAccounts', false, 'boolean');
+    }
+
+    function evictOldestScratchForHandle(handle, excludeKey = null) {
+        for (const [k, entry] of sessionScratches.entries()) {
+            if (entry.handle === handle && k !== excludeKey) {
+                sessionScratches.delete(k);
+                removeScratchDirSafe(entry.dir);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function getOrCreateSessionScratchFs(handle, sessionId, { create = true } = {}) {
         const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
         if (!sid) {
             return new InMemoryFs();
@@ -385,7 +448,13 @@ export function createAiService({
         const key = scratchKey(handle, sid);
         const existing = sessionScratches.get(key);
         if (existing) {
+            // Refresh LRU order so quota-driven eviction drops the least recently used session first.
+            sessionScratches.delete(key);
+            sessionScratches.set(key, existing);
             return existing.fs;
+        }
+        if (!create) {
+            return new InMemoryFs();
         }
         const root = ensureScratchRoot();
         const sessionDir = path.join(root, sessionScratchDirName(handle, sid));
@@ -397,6 +466,59 @@ export function createAiService({
         });
         sessionScratches.set(key, { handle, dir: sessionDir, fs: scratchFs });
         return scratchFs;
+    }
+
+    async function getUserScratchBytes(handle) {
+        if (typeof handle !== 'string' || !handle) return 0;
+        let total = 0;
+        for (const entry of sessionScratches.values()) {
+            if (entry.handle === handle) {
+                total += await measureDirBytes(entry.dir);
+            }
+        }
+        return total;
+    }
+
+    async function resolveEffectiveQuotaForOwner(owner) {
+        if (!isMultiUserMode() || owner?.isAdmin) {
+            return -1;
+        }
+        if (typeof resolveUserQuotaBytes === 'function') {
+            const q = await resolveUserQuotaBytes(owner);
+            return Number.isFinite(q) ? q : -1;
+        }
+        const settings = await getAdminSettings();
+        return getEffectiveUserQuotaBytes({ storageQuotaBytes: owner?.storageQuotaBytes }, settings);
+    }
+
+    async function enforceUserScratchQuota(owner, activeKey = null, { preScratchBytes = 0 } = {}) {
+        let scratchBytes = await getUserScratchBytes(owner.handle);
+        // Never reject or evict when /scratch occupies 0 bytes or did not grow (e.g. rm / read-only bash).
+        if (scratchBytes === 0 || scratchBytes <= preScratchBytes) {
+            return;
+        }
+        const quotaBytes = await resolveEffectiveQuotaForOwner(owner);
+        if (!Number.isFinite(quotaBytes) || quotaBytes < 0) {
+            return;
+        }
+        const persistentBytes = owner?.directories?.root
+            ? await getUserTotalStorageBytes(owner.handle, owner.directories.root)
+            : 0;
+        while (persistentBytes + scratchBytes > quotaBytes && evictOldestScratchForHandle(owner.handle, activeKey)) {
+            scratchBytes = await getUserScratchBytes(owner.handle);
+        }
+        if (scratchBytes > 0 && persistentBytes + scratchBytes > quotaBytes) {
+            if (activeKey && sessionScratches.has(activeKey)) {
+                const active = sessionScratches.get(activeKey);
+                sessionScratches.delete(activeKey);
+                removeScratchDirSafe(active.dir);
+            }
+            evictStorageUsageCache(owner.handle);
+            throw vfsError(
+                'ENOSPC',
+                `Storage quota exceeded across user data and /scratch (${persistentBytes + scratchBytes} bytes > ${quotaBytes} bytes).`,
+            );
+        }
     }
 
     function setSessionAttachments(owner, sessionId, rawAttachments) {
@@ -489,13 +611,27 @@ export function createAiService({
         };
     }
 
-    async function withVfsSession(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, signal = null, trackMutations = true } = {}, fn) {
+    async function withVfsSession(owner, {
+        sessionId = '',
+        turnId = null,
+        tabId = null,
+        attachments = undefined,
+        signal = null,
+        trackMutations = true,
+        enforceQuota = true,
+        createScratch = trackMutations,
+    } = {}, fn) {
         assertOwner(owner);
-        const activeTabContext = pageBridgeHub.getTabContext(owner.handle, tabId);
-        const scratchFs = getOrCreateSessionScratchFs(owner.handle, sessionId);
+        const resolvedOwner = normalizeVfsOwner(owner);
+        const activeTabContext = pageBridgeHub.getTabContext(resolvedOwner.handle, tabId);
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        const preScratchBytes = (trackMutations && enforceQuota && sid)
+            ? await getUserScratchBytes(resolvedOwner.handle)
+            : 0;
+        const scratchFs = getOrCreateSessionScratchFs(resolvedOwner.handle, sid, { create: createScratch });
         const mountedAttachments = attachments !== undefined
-            ? setSessionAttachments(owner, sessionId, attachments)
-            : getSessionAttachments(owner.handle, sessionId);
+            ? setSessionAttachments(resolvedOwner, sessionId, attachments)
+            : getSessionAttachments(resolvedOwner.handle, sessionId);
         const mutations = [];
 
         let preSettingsSnapshot = null;
@@ -508,7 +644,7 @@ export function createAiService({
                 preSettingsCaptured = true;
                 preSettingsPromise = (async () => {
                     try {
-                        const existingSettings = await getSettings(owner);
+                        const existingSettings = await getSettings(resolvedOwner);
                         if (existingSettings && typeof existingSettings === 'object') {
                             preSettingsSnapshot = cloneJson(existingSettings);
                         }
@@ -521,10 +657,29 @@ export function createAiService({
             : null;
 
         const pageRpc = activeTabContext
-            ? createNormalizedPageRpc(owner, { tabId: activeTabContext.tabId, signal })
+            ? createNormalizedPageRpc(resolvedOwner, { tabId: activeTabContext.tabId, signal })
             : null;
 
-        const resolvedOwner = normalizeVfsOwner(owner);
+        const assertWriteQuota = (trackMutations && enforceQuota)
+            ? async (additionalBytes = 0) => {
+                const quotaBytes = await resolveEffectiveQuotaForOwner(resolvedOwner);
+                if (!Number.isFinite(quotaBytes) || quotaBytes < 0) {
+                    return;
+                }
+                const persistentBytes = resolvedOwner?.directories?.root
+                    ? await getUserTotalStorageBytes(resolvedOwner.handle, resolvedOwner.directories.root)
+                    : 0;
+                const scratchBytes = await getUserScratchBytes(resolvedOwner.handle);
+                const projected = persistentBytes + scratchBytes + Math.max(0, Number(additionalBytes) || 0);
+                if (projected > quotaBytes) {
+                    throw vfsError(
+                        'ENOSPC',
+                        `Storage quota exceeded (${projected} bytes > ${quotaBytes} bytes). Delete unused files to free space.`,
+                    );
+                }
+            }
+            : null;
+
         let turnOpAdmitted = null;
         if (trackMutations && turnId) {
             if (typeof turnLedger?.enterTurnOperation === 'function') {
@@ -534,7 +689,7 @@ export function createAiService({
                 });
                 turnOpAdmitted = admission.active;
             } else if (typeof turnLedger?.beginTurnOperation === 'function') {
-                turnOpAdmitted = turnLedger.beginTurnOperation(owner.handle, turnId) !== false;
+                turnOpAdmitted = turnLedger.beginTurnOperation(resolvedOwner.handle, turnId) !== false;
             }
         }
 
@@ -550,13 +705,22 @@ export function createAiService({
                 attachments: mountedAttachments,
                 pageRpc,
                 beforeSettingsWrite,
+                enableUserAccounts,
+                assertWriteQuota,
                 onMutated: (event) => {
                     if (event) mutations.push(event);
                 },
             });
-            return await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
+            const result = await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
+            if (trackMutations && enforceQuota && sid && sessionScratches.has(scratchKey(resolvedOwner.handle, sid))) {
+                await enforceUserScratchQuota(resolvedOwner, scratchKey(resolvedOwner.handle, sid), { preScratchBytes });
+            }
+            return result;
         } finally {
             try {
+                if (trackMutations && (mutations.length > 0 || (sid && sessionScratches.has(scratchKey(owner.handle, sid))))) {
+                    evictStorageUsageCache(owner.handle);
+                }
                 if (
                     trackMutations
                     && mutations.length > 0
@@ -618,6 +782,11 @@ export function createAiService({
         return await turnLedger.checkpointTurn(normalizeVfsOwner(owner), { sessionId, turnId });
     }
 
+    async function listTurns(owner) {
+        assertOwner(owner);
+        return await turnLedger.listTurns(normalizeVfsOwner(owner));
+    }
+
     async function getTurnSummary(owner, { turnId } = {}) {
         assertOwner(owner);
         return await turnLedger.getTurnSummary(normalizeVfsOwner(owner), turnId);
@@ -631,7 +800,7 @@ export function createAiService({
     async function revertTurn(owner, { turnId, resourceIds, tabId = null } = {}) {
         assertOwner(owner);
         const resolvedOwner = normalizeVfsOwner(owner);
-        return await withVfsSession(resolvedOwner, { tabId }, async (vfs) => {
+        return await withVfsSession(resolvedOwner, { tabId, enforceQuota: false, createScratch: false }, async (vfs) => {
             return await turnLedger.revertTurn(resolvedOwner, {
                 turnId,
                 resourceIds,
@@ -660,9 +829,67 @@ export function createAiService({
         });
     }
 
-    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content = '', delete: isDelete = false, signal = null } = {}) {
+    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content = '', delete: isDelete = false, recursive = false, force = false, signal = null } = {}) {
+        return await withVfsSession(owner, {
+            sessionId,
+            turnId,
+            tabId,
+            attachments,
+            signal,
+            enforceQuota: !isDelete,
+            createScratch: !isDelete,
+        }, async (vfs) => {
+            return await writeVfsFile(vfs, { path, content, delete: isDelete, recursive, force });
+        });
+    }
+
+    async function statFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal, trackMutations: false }, async (vfs) => {
+            return await statVfsPath(vfs, { path });
+        });
+    }
+
+    async function listDir(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path = '/', recursive = false, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal, trackMutations: false }, async (vfs) => {
+            return await listVfsDir(vfs, { path, recursive });
+        });
+    }
+
+    async function moveFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, src, dest, signal = null } = {}) {
         return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
-            return await writeVfsFile(vfs, { path, content, delete: isDelete });
+            return await moveVfsPath(vfs, { src, dest });
+        });
+    }
+
+    async function mkdir(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, recursive = false, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+            return await mkdirVfsPath(vfs, { path, recursive });
+        });
+    }
+
+    async function removeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, recursive = false, force = false, signal = null } = {}) {
+        return await withVfsSession(owner, {
+            sessionId,
+            turnId,
+            tabId,
+            attachments,
+            signal,
+            enforceQuota: false,
+            createScratch: false,
+        }, async (vfs) => {
+            return await removeVfsPath(vfs, { path, recursive, force });
+        });
+    }
+
+    async function readBinary(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal, trackMutations: false }, async (vfs) => {
+            return await readVfsBinary(vfs, { path });
+        });
+    }
+
+    async function writeBinary(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+            return await writeVfsBinary(vfs, { path, content });
         });
     }
 
@@ -678,6 +905,7 @@ export function createAiService({
         const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
         if (action === 'prompt_simulate' && res?.ok === true && sid) {
             const simId = `sim_${crypto.randomUUID().slice(0, 8)}`;
+            const preScratchBytes = await getUserScratchBytes(owner.handle);
             const scratchFs = getOrCreateSessionScratchFs(owner.handle, sid);
             const relDir = `/simulations/${simId}`;
             const messagesJson = JSON.stringify(res.messages ?? [], null, 2);
@@ -686,6 +914,8 @@ export function createAiService({
             await scratchFs.mkdir(relDir, { recursive: true });
             await scratchFs.writeFile(`${relDir}/messages.json`, messagesJson);
             await scratchFs.writeFile(`${relDir}/activation.json`, activationJson);
+            await enforceUserScratchQuota(normalizeVfsOwner(owner), scratchKey(owner.handle, sid), { preScratchBytes });
+            evictStorageUsageCache(owner.handle);
 
             return {
                 ok: true,
@@ -711,6 +941,7 @@ export function createAiService({
     return {
         beginTurn,
         checkpointTurn,
+        listTurns,
         getTurnSummary,
         finalizeTurn,
         revertTurn,
@@ -718,12 +949,20 @@ export function createAiService({
         readFile,
         editFile,
         writeFile,
+        statFile,
+        listDir,
+        moveFile,
+        mkdir,
+        removeFile,
+        readBinary,
+        writeBinary,
         requestPageAction,
         getActivePageContext,
         deleteSession,
         evictUser,
         dispose,
         getOrCreateSessionScratchFs,
+        getUserScratchBytes,
     };
 }
 

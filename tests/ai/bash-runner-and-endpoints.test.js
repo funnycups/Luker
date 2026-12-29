@@ -23,6 +23,7 @@ import { createAiRouter } from '../../src/endpoints/ai.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { flushSettingsBackups, getSettings, saveSettings } from '../../src/settings/service.js';
 import { initStorage, setReadOnly } from '../../src/storage/index.js';
+import { isQuotaEnforcedRequest } from '../../src/users/quota-middleware.js';
 import { saveWorldInfo } from '../../src/worldinfo/service.js';
 import { rehydrateMutations } from '../../public/scripts/ai-bridge/rehydrate.js';
 
@@ -139,7 +140,11 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         aiService = createAiService({ pageBridgeHub: hub });
 
         app = express();
-        app.use(express.json({ limit: '5mb' }));
+        const jsonParser = express.json({ limit: '5mb' });
+        app.use((req, res, next) => {
+            if (req.path === '/api/ai/vfs/raw') return next();
+            return jsonParser(req, res, next);
+        });
         app.use((req, _res, next) => {
             req.user = {
                 profile: { handle: owner.handle, admin: true },
@@ -1172,5 +1177,262 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
 
         const liveSettings = await getSettings(owner);
         expect(liveSettings.extension_settings.variables.global.alpha).toBe('after-drop-2');
+    });
+
+    test('supports VFS stat, list, mkdir, mv, rm, binary raw round-trip, and GET /turns listing', async () => {
+        await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-prim', turnId: 'turn-prim-1' })
+            .expect(200);
+
+        // mkdir + PUT /vfs/raw + GET /vfs/raw inside /scratch
+        await request(app)
+            .post('/api/ai/vfs/mkdir')
+            .send({ sessionId: 'sess-prim', path: '/scratch/nested/dir', recursive: true })
+            .expect(200);
+
+        const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0xfe]);
+        const putRes = await request(app)
+            .put('/api/ai/vfs/raw?path=%2Fscratch%2Fnested%2Fdir%2Fblob.bin&sessionId=sess-prim')
+            .set('Content-Type', 'application/octet-stream')
+            .send(payload)
+            .expect(200);
+        expect(putRes.body).toMatchObject({ ok: true, path: '/scratch/nested/dir/blob.bin', bytes: payload.length });
+
+        // PUT /vfs/raw accepts arbitrary MIME types (including application/json) as raw bytes
+        const jsonRawText = '{"hello":"world"}\n';
+        const jsonRawPayload = Buffer.from(jsonRawText, 'utf8');
+        const jsonPut = await request(app)
+            .put('/api/ai/vfs/raw?path=%2Fscratch%2Fraw-json.json&sessionId=sess-prim')
+            .set('Content-Type', 'application/json')
+            .send(jsonRawText)
+            .expect(200);
+        expect(jsonPut.body).toMatchObject({ ok: true, path: '/scratch/raw-json.json', bytes: jsonRawPayload.length });
+        const jsonGet = await request(app)
+            .get('/api/ai/vfs/raw?path=%2Fscratch%2Fraw-json.json&sessionId=sess-prim')
+            .buffer(true)
+            .parse((res, cb) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => cb(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        expect(Buffer.compare(jsonGet.body, jsonRawPayload)).toBe(0);
+
+        const getRes = await request(app)
+            .get('/api/ai/vfs/raw?path=%2Fscratch%2Fnested%2Fdir%2Fblob.bin&sessionId=sess-prim')
+            .buffer(true)
+            .parse((res, cb) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => cb(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        expect(Buffer.compare(getRes.body, payload)).toBe(0);
+
+        // stat + list (recursive) + mv + rm
+        const statRes = await request(app)
+            .post('/api/ai/vfs/stat')
+            .send({ sessionId: 'sess-prim', path: '/scratch/nested/dir/blob.bin' })
+            .expect(200);
+        expect(statRes.body).toMatchObject({ path: '/scratch/nested/dir/blob.bin', kind: 'file', size: payload.length });
+
+        const listRes = await request(app)
+            .post('/api/ai/vfs/list')
+            .send({ sessionId: 'sess-prim', path: '/scratch/nested', recursive: true })
+            .expect(200);
+        expect(listRes.body.entries.map((e) => e.path)).toEqual([
+            '/scratch/nested/dir',
+            '/scratch/nested/dir/blob.bin',
+        ]);
+
+        await request(app)
+            .post('/api/ai/vfs/mv')
+            .send({ sessionId: 'sess-prim', src: '/scratch/nested/dir/blob.bin', dest: '/scratch/nested/moved.bin' })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/vfs/rm')
+            .send({ sessionId: 'sess-prim', path: '/scratch/nested/moved.bin' })
+            .expect(200);
+
+        // Persistent write + finalize + GET /turns listing
+        await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-prim',
+                turnId: 'turn-prim-1',
+                path: '/settings/global_variables.json',
+                content: JSON.stringify({ alpha: 'prim-updated' }, null, 2),
+            })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/turns/finalize')
+            .send({ sessionId: 'sess-prim', turnId: 'turn-prim-1' })
+            .expect(200);
+
+        const turnsRes = await request(app).get('/api/ai/turns').expect(200);
+        expect(turnsRes.body.turns.some((t) => t.turnId === 'turn-prim-1' && t.status === 'finalized')).toBe(true);
+    });
+
+    test('gates backend server diagnostics strictly to admin/single-user while keeping user stats and generation views scoped per handle', async () => {
+        const { createLukerVfs } = await import('../../src/ai/vfs/index.js');
+
+        // Multi-user non-admin: /runtime/perf/server.json is hidden and EACCES; /env.json omits storageEngine
+        const regularVfs = createLukerVfs({
+            owner: { ...owner, isAdmin: false },
+            enableUserAccounts: true,
+        });
+        const regPerfDir = await regularVfs.readdir('/runtime/perf');
+        expect(regPerfDir).toEqual(['report.json']);
+        await expect(regularVfs.readFile('/runtime/perf/server.json')).rejects.toThrow(/EACCES/);
+        const regEnv = JSON.parse(await regularVfs.readFile('/env.json'));
+        expect(regEnv.isAdmin).toBe(false);
+        expect(regEnv.storageEngine).toBeUndefined();
+
+        // User-scoped stats and active generations are readable for regular user
+        const regStats = JSON.parse(await regularVfs.readFile('/runtime/stats.json'));
+        expect(regStats && typeof regStats === 'object').toBe(true);
+        const regGen = JSON.parse(await regularVfs.readFile('/runtime/generation/active.json'));
+        expect(regGen).toMatchObject({ count: 0, tasks: [] });
+
+        // Multi-user admin: /runtime/perf/server.json is listed & readable; /env.json includes storageEngine
+        const adminVfs = createLukerVfs({
+            owner: { ...owner, isAdmin: true },
+            enableUserAccounts: true,
+        });
+        const adminPerfDir = await adminVfs.readdir('/runtime/perf');
+        expect(adminPerfDir).toContain('server.json');
+        const serverPerf = JSON.parse(await adminVfs.readFile('/runtime/perf/server.json'));
+        expect(serverPerf).toMatchObject({
+            runtime: expect.objectContaining({ node: expect.any(String), pid: expect.any(Number) }),
+            memory: expect.any(Object),
+            storage: expect.objectContaining({ initialized: true, ok: true }),
+            http: expect.objectContaining({ inFlightCount: expect.any(Number) }),
+        });
+        const adminEnv = JSON.parse(await adminVfs.readFile('/env.json'));
+        expect(adminEnv.isAdmin).toBe(true);
+        expect(typeof adminEnv.storageEngine).toBe('string');
+    });
+
+    test('enforces configured per-user storage quota on writes without deadlocking rm, delete, read-only bash, or turn finalize', async () => {
+        expect(isQuotaEnforcedRequest({ method: 'PUT', path: '/api/ai/vfs/raw' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/edit' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/mv' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/mkdir' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/turns/checkpoint' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/write' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/bash' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/turns/finalize' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/rm' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'GET', path: '/api/ai/vfs/raw' })).toBe(false);
+
+        const quotaHub = createAiPageBridgeHub();
+        const quotaDirs = makeOwnerDirs(tempRoot, 'quota-user');
+        const quotaSvc = createAiService({
+            pageBridgeHub: quotaHub,
+            enableUserAccounts: true,
+            resolveUserQuotaBytes: async () => 512,
+        });
+        const quotaApp = express();
+        quotaApp.use((req, _res, next) => {
+            req.user = {
+                profile: { handle: 'quota-user', admin: false },
+                directories: quotaDirs,
+            };
+            next();
+        });
+        const jp = express.json({ limit: '5mb' });
+        quotaApp.use((req, res, next) => (req.path === '/api/ai/vfs/raw' ? next() : jp(req, res, next)));
+        quotaApp.use('/api/ai', createAiRouter(quotaSvc));
+
+        try {
+            // Read-only stat on /tmp symlink reports targetKind: 'directory' and does not allocate a scratch dir
+            const tmpStat = await request(quotaApp)
+                .post('/api/ai/vfs/stat')
+                .send({ sessionId: 'readonly-probe', path: '/tmp' })
+                .expect(200);
+            expect(tmpStat.body).toMatchObject({ kind: 'symlink', target: '/scratch', targetKind: 'directory' });
+            expect(await quotaSvc.getUserScratchBytes('quota-user')).toBe(0);
+
+            // Seed small scratch files under quota, then push persistent usage over quota
+            await request(quotaApp)
+                .put('/api/ai/vfs/raw?path=%2Fscratch%2Fkeep.txt&sessionId=sess-q')
+                .set('Content-Type', 'application/octet-stream')
+                .send(Buffer.from('keep-me', 'utf8'))
+                .expect(200);
+            await request(quotaApp)
+                .put('/api/ai/vfs/raw?path=%2Fscratch%2Fdrop.txt&sessionId=sess-q')
+                .set('Content-Type', 'application/octet-stream')
+                .send(Buffer.from('drop-me', 'utf8'))
+                .expect(200);
+
+            // Simulate user persistent directory already over 512-byte quota
+            fs.writeFileSync(path.join(quotaDirs.root, 'oversized-seed.bin'), Buffer.alloc(1024, 0x42));
+
+            // Growth write via /vfs/write (delete: false) -> HTTP 413 quota_exceeded
+            const overWrite = await request(quotaApp)
+                .post('/api/ai/vfs/write')
+                .send({ sessionId: 'sess-q', path: '/scratch/blocked.txt', content: 'nope' })
+                .expect(413);
+            expect(overWrite.body.error).toBe('quota_exceeded');
+
+            // Growth write via /vfs/raw -> HTTP 413 quota_exceeded
+            const tooBig = await request(quotaApp)
+                .put('/api/ai/vfs/raw?path=%2Fscratch%2Fbig.bin&sessionId=sess-big')
+                .set('Content-Type', 'application/octet-stream')
+                .send(Buffer.alloc(1024, 0x41))
+                .expect(413);
+            expect(tooBig.body.error).toBe('quota_exceeded');
+
+            // Over-quota user can still delete files via /vfs/rm and /vfs/write(delete: true) without 413 or wiping sibling /scratch files
+            await request(quotaApp)
+                .post('/api/ai/vfs/rm')
+                .send({ sessionId: 'sess-q', path: '/scratch/drop.txt' })
+                .expect(200);
+            const stillKept = await request(quotaApp)
+                .get('/api/ai/vfs/raw?path=%2Fscratch%2Fkeep.txt&sessionId=sess-q')
+                .expect(200);
+            expect(stillKept.text).toBe('keep-me');
+
+            await request(quotaApp)
+                .post('/api/ai/vfs/write')
+                .send({ sessionId: 'sess-q', path: '/scratch/keep.txt', delete: true })
+                .expect(200);
+
+            // Over-quota user can still run read-only bash and finalize active turns, while bash writes fail with ENOSPC
+            const roBash = await request(quotaApp)
+                .post('/api/ai/vfs/bash')
+                .send({ sessionId: 'sess-q', command: 'ls /scratch' })
+                .expect(200);
+            expect(roBash.body.exitCode).toBe(0);
+
+            const writeBash = await request(quotaApp)
+                .post('/api/ai/vfs/bash')
+                .send({ sessionId: 'sess-q', command: 'echo blocked > /scratch/from-bash.txt' })
+                .expect(413);
+            expect(writeBash.body.error).toBe('quota_exceeded');
+
+            await request(quotaApp)
+                .post('/api/ai/turns/begin')
+                .send({ sessionId: 'sess-q', turnId: 'turn-q-fin' })
+                .expect(200);
+            await request(quotaApp)
+                .post('/api/ai/turns/finalize')
+                .send({ sessionId: 'sess-q', turnId: 'turn-q-fin' })
+                .expect(200);
+
+            // PluginUserOwner shape ({ handle, directories, profile: { admin: true } }) maps to VFS isAdmin: true
+            const { createLukerVfs } = await import('../../src/ai/vfs/index.js');
+            const pluginAdminVfs = createLukerVfs({
+                owner: { handle: owner.handle, directories: owner.directories, profile: { admin: true } },
+                enableUserAccounts: true,
+            });
+            const pluginEnv = JSON.parse(await pluginAdminVfs.readFile('/env.json'));
+            expect(pluginEnv.isAdmin).toBe(true);
+            expect(await pluginAdminVfs.readdir('/runtime/perf')).toContain('server.json');
+        } finally {
+            quotaSvc.dispose();
+            quotaHub.dispose();
+        }
     });
 });

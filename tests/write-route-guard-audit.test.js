@@ -70,7 +70,9 @@ function toSampleRequestPath(routePath) {
 
 // Read-only POST endpoints (legacy ST convention uses POST for body parameters)
 const READ_ONLY_POST_ROUTES = new Set([
+    'POST /api/ai/vfs/list',
     'POST /api/ai/vfs/read',
+    'POST /api/ai/vfs/stat',
     'POST /api/assets/character',
     'POST /api/avatars/get',
     'POST /api/backgrounds/folders',
@@ -161,6 +163,10 @@ const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
     'POST /api/ai/turns/revert',
     'POST /api/ai/vfs/bash',
     'POST /api/ai/vfs/edit',
+    'POST /api/ai/vfs/mkdir',
+    'POST /api/ai/vfs/mv',
+    'PUT /api/ai/vfs/raw',
+    'POST /api/ai/vfs/rm',
     'POST /api/ai/vfs/write',
     'POST /api/assets/download',
     'POST /api/extensions/install',
@@ -393,6 +399,10 @@ describe('Storage read-only mode write-route 503 guard audit', () => {
     test.each([
         ['POST', '/api/ai/turns/revert'],
         ['POST', '/api/ai/vfs/edit'],
+        ['POST', '/api/ai/vfs/mkdir'],
+        ['POST', '/api/ai/vfs/mv'],
+        ['PUT', '/api/ai/vfs/raw'],
+        ['POST', '/api/ai/vfs/rm'],
         ['POST', '/api/ai/vfs/write'],
         ['POST', '/api/media/delete'],
         ['POST', '/api/sprites/delete'],

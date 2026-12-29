@@ -771,3 +771,35 @@ export function getActivePersistedTasks(request, persistTarget) {
             updated_at: task.updatedAt,
         }));
 }
+
+/**
+ * List all active persisted generation tasks owned by `handle` across all chats.
+ *
+ * @param {string} handle
+ */
+export function getActivePersistedTasksForHandle(handle) {
+    pruneDeliveryTasks();
+    const cleanHandle = String(handle || '').trim();
+    if (!cleanHandle) {
+        return [];
+    }
+    return Array.from(persistedTasksById.values())
+        .filter((task) => {
+            const state = getChatPersistenceState(task);
+            return Boolean(state)
+                && task.owner === cleanHandle
+                && ['running', 'queued', 'awaiting_ack', 'persisting'].includes(String(task.status || ''));
+        })
+        .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+        .map((task) => {
+            const state = getChatPersistenceState(task);
+            return {
+                id: task.id,
+                chatKey: state?.chatKey || '',
+                status: task.status,
+                last_seq: task.lastSeq,
+                created_at: task.createdAt,
+                updated_at: task.updatedAt,
+            };
+        });
+}

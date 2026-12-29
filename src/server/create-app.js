@@ -355,8 +355,17 @@ export async function createServerApp({
     // legitimately post large payloads (character imports, chat exports,
     // settings saves), so the generous limit applies only inside the trust
     // boundary.
-    app.use(bodyParser.json({ limit: '500mb' }));
-    app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));
+    const jsonBodyParser = bodyParser.json({ limit: '500mb' });
+    const urlencodedBodyParser = bodyParser.urlencoded({ extended: true, limit: '500mb' });
+    app.use((req, res, next) => {
+        // `/api/ai/vfs/raw` handles arbitrary binary payloads (including raw JSON files) via `express.raw`.
+        if (req.path === '/api/ai/vfs/raw') return next();
+        return jsonBodyParser(req, res, next);
+    });
+    app.use((req, res, next) => {
+        if (req.path === '/api/ai/vfs/raw') return next();
+        return urlencodedBodyParser(req, res, next);
+    });
 
     app.post('/api/ping', (request, response) => {
         if (request.query.extend && request.session) {

@@ -385,8 +385,8 @@ export async function init(router, context) {
   - `runGatedWrite(owner, fn, options?)` 校验 `owner.directories.root` 后在用户级读写同步锁下执行自定义写入回调，并在成功时触发脏数据通知，传入 `{ dirty: false }` 可跳过脏数据通知。
 - `context.ai`：
   - 冻结的服务端 AI 虚拟文件系统（`LukerVfs`）、轮次变更账本、三路 `diff3` 无损撤销与 WebSocket 浏览器页面桥接门面。所有方法首参均接收 `PluginUserOwner` 并遵守 `syncGate` 与 `isReadOnly()` 护栏：
-    - 轮次生命周期与撤销：`beginTurn(owner, { sessionId?, turnId, tabId? })`、`finalizeTurn(owner, { sessionId?, turnId })`（合并本轮净变更、服务端持久化快照并返回行级差异）以及 `revertTurn(owner, { turnId, resourceIds?, tabId? })`（执行三路合并无损撤销并广播浏览器端缓存实时刷新）。
-    - 沙箱 VFS 命令与文件操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, signal? })` 在隔离的 `just-bash` 沙箱中面向挂载的 Luker 虚拟路径执行命令，`readFile(owner, { sessionId?, turnId?, tabId?, path, offset?, limit?, signal? })`、`editFile(owner, { sessionId?, turnId?, tabId?, path, old_string?, new_string?, replace_all?, edits?, signal? })`、`writeFile(owner, { sessionId?, turnId?, tabId?, path, content?, delete?, signal? })` 读写挂载文件，`deleteSession(owner, { sessionId })` 释放指定会话的临时 `/scratch` 工作区。
+    - 轮次生命周期与撤销：`beginTurn(owner, { sessionId?, turnId, tabId? })`、`listTurns(owner)`、`getTurnSummary(owner, { turnId })`、`finalizeTurn(owner, { sessionId?, turnId })`（合并本轮净变更、服务端持久化快照并返回行级差异）以及 `revertTurn(owner, { turnId, resourceIds?, tabId? })`（执行三路合并无损撤销并广播浏览器端缓存实时刷新）。
+    - 沙箱 VFS 命令与文件操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, signal? })` 在隔离的 `just-bash` 沙箱中面向挂载的 Luker 虚拟路径执行命令，`readFile`、`editFile`、`writeFile`、`statFile`、`listDir`、`moveFile`、`mkdir`、`removeFile`、`readBinary` 与 `writeBinary` 覆盖文本/二进制读写及目录原语，`deleteSession(owner, { sessionId })` 释放指定会话的临时 `/scratch` 工作区。
     - 浏览器实时页面桥接：`requestPageAction(owner, { sessionId?, tabId?, action, params?, signal? })` 将页面 RPC 动作（`app_snapshot`、`app_interact`、`app_capture`、`app_evaluate`、`prompt_simulate`、`regex_test` 等）转发至在线浏览器标签页；`getActivePageContext(owner, { tabId? }?)` 返回标签页当前激活的角色、群组、聊天与预设指针，无在线标签页时返回 `null`。
 
 ### TypeScript 与 JSDoc 类型声明

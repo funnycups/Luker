@@ -395,17 +395,17 @@ export async function editVfsFile(vfs, {
  * Create, overwrite, or delete a file in `LukerVfs`.
  *
  * @param {import('just-bash').IFileSystem} vfs
- * @param {{ path: string, content?: string, delete?: boolean }} options
+ * @param {{ path: string, content?: string, delete?: boolean, recursive?: boolean, force?: boolean }} options
  * @returns {Promise<{ ok: boolean, path: string, action: 'written' | 'deleted', canonicalPath?: string, uid?: number }>}
  */
-export async function writeVfsFile(vfs, { path: rawPath, content = '', delete: isDelete = false } = {}) {
+export async function writeVfsFile(vfs, { path: rawPath, content = '', delete: isDelete = false, recursive = false, force = false } = {}) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) {
         throw new TypeError('writeVfsFile: path must be a non-empty string');
     }
     const normalizedPath = normalizeVfsPath(rawPath);
 
     if (isDelete) {
-        await vfs.rm(normalizedPath);
+        await vfs.rm(normalizedPath, { recursive: Boolean(recursive), force: Boolean(force) });
         return { ok: true, path: normalizedPath, action: 'deleted' };
     }
 
@@ -425,4 +425,222 @@ export async function writeVfsFile(vfs, { path: rawPath, content = '', delete: i
         };
     }
     return { ok: true, path: normalizedPath, action: 'written' };
+}
+
+function statKind(st) {
+    if (st?.isSymbolicLink) return 'symlink';
+    if (st?.isDirectory) return 'directory';
+    return 'file';
+}
+
+/**
+ * Inspect metadata for a single VFS path (without following a final symlink).
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string }} options
+ */
+export async function statVfsPath(vfs, { path: rawPath } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('statVfsPath: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    const st = await vfs.lstat(normalizedPath);
+    const kind = statKind(st);
+    let target;
+    let targetKind;
+    if (kind === 'symlink') {
+        if (typeof vfs.readlink === 'function') {
+            target = await vfs.readlink(normalizedPath);
+        }
+        if (typeof vfs.stat === 'function') {
+            try {
+                const targetStat = await vfs.stat(normalizedPath);
+                targetKind = statKind(targetStat);
+            } catch {
+                targetKind = null;
+            }
+        }
+    }
+    return {
+        path: normalizedPath,
+        kind,
+        size: Number(st?.size || 0),
+        mtime: st?.mtime instanceof Date ? st.mtime.toISOString() : null,
+        ...(target !== undefined ? { target } : {}),
+        ...(targetKind !== undefined ? { targetKind } : {}),
+    };
+}
+
+/**
+ * List entries in a VFS directory, optionally recursing into child directories
+ * (without traversing symbolic links to prevent cycles).
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path?: string, recursive?: boolean }} [options]
+ */
+export async function listVfsDir(vfs, { path: rawPath = '/', recursive = false } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('listVfsDir: path must be a non-empty string');
+    }
+    const rootPath = normalizeVfsPath(rawPath);
+    const entries = [];
+
+    async function walk(dirPath) {
+        const rawEntries = typeof vfs.readdirWithFileTypes === 'function'
+            ? await vfs.readdirWithFileTypes(dirPath)
+            : (await vfs.readdir(dirPath)).map((name) => ({ name }));
+
+        for (const item of rawEntries) {
+            const name = typeof item === 'string' ? item : String(item?.name || '');
+            if (!name) continue;
+            const childPath = dirPath === '/' ? `/${name}` : `${dirPath}/${name}`;
+            let kind = 'file';
+            if (typeof item === 'object' && item !== null && ('isDirectory' in item || 'isSymbolicLink' in item)) {
+                kind = item.isSymbolicLink ? 'symlink' : (item.isDirectory ? 'directory' : 'file');
+            } else {
+                const st = await vfs.lstat(childPath);
+                kind = statKind(st);
+            }
+
+            let target;
+            if (kind === 'symlink' && typeof vfs.readlink === 'function') {
+                try {
+                    target = await vfs.readlink(childPath);
+                } catch {
+                    // Best-effort symlink target lookup for directory listing
+                }
+            }
+
+            entries.push({
+                name,
+                path: childPath,
+                kind,
+                ...(target !== undefined ? { target } : {}),
+            });
+
+            if (recursive && kind === 'directory') {
+                await walk(childPath);
+            }
+        }
+    }
+
+    await walk(rootPath);
+    return { path: rootPath, entries };
+}
+
+/**
+ * Move or rename a VFS file or directory.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ src: string, dest: string }} options
+ */
+export async function moveVfsPath(vfs, { src, dest } = {}) {
+    if (typeof src !== 'string' || !src.trim()) {
+        throw new TypeError('moveVfsPath: src must be a non-empty string');
+    }
+    if (typeof dest !== 'string' || !dest.trim()) {
+        throw new TypeError('moveVfsPath: dest must be a non-empty string');
+    }
+    const normalizedSrc = normalizeVfsPath(src);
+    const normalizedDest = normalizeVfsPath(dest);
+    await vfs.mv(normalizedSrc, normalizedDest);
+    return { ok: true, src: normalizedSrc, dest: normalizedDest };
+}
+
+/**
+ * Create a directory in `LukerVfs`.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string, recursive?: boolean }} options
+ */
+export async function mkdirVfsPath(vfs, { path: rawPath, recursive = false } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('mkdirVfsPath: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    await vfs.mkdir(normalizedPath, { recursive: Boolean(recursive) });
+    return { ok: true, path: normalizedPath };
+}
+
+/**
+ * Remove a file or directory in `LukerVfs`.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string, recursive?: boolean, force?: boolean }} options
+ */
+export async function removeVfsPath(vfs, { path: rawPath, recursive = false, force = false } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('removeVfsPath: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    await vfs.rm(normalizedPath, { recursive: Boolean(recursive), force: Boolean(force) });
+    return { ok: true, path: normalizedPath, action: 'deleted' };
+}
+
+/**
+ * Read raw bytes of a VFS file (supports both binary assets and UTF-8 text files).
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string }} options
+ */
+export async function readVfsBinary(vfs, { path: rawPath } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('readVfsBinary: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    let buffer;
+    if (typeof vfs.readFileBuffer === 'function') {
+        const uint8 = await vfs.readFileBuffer(normalizedPath);
+        buffer = Buffer.from(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+    } else {
+        const text = await vfs.readFile(normalizedPath, 'utf8');
+        buffer = Buffer.from(text, 'utf8');
+    }
+    const detectedMime = String(mime.lookup(normalizedPath) || 'application/octet-stream');
+    return {
+        path: normalizedPath,
+        buffer,
+        bytes: buffer.byteLength,
+        mime: detectedMime,
+    };
+}
+
+/**
+ * Write raw bytes directly into `LukerVfs` or `/scratch`.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string, content: Buffer | Uint8Array }} options
+ */
+export async function writeVfsBinary(vfs, { path: rawPath, content } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('writeVfsBinary: path must be a non-empty string');
+    }
+    if (!Buffer.isBuffer(content) && !(content instanceof Uint8Array)) {
+        throw new TypeError('writeVfsBinary: content must be a Buffer or Uint8Array');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    const segs = splitVfsPath(normalizedPath);
+    if ((segs[0] === 'scratch' || segs[0] === 'tmp') && segs.length > 2) {
+        await vfs.mkdir(dirnameVfs(normalizedPath), { recursive: true });
+    }
+    const uint8 = Buffer.isBuffer(content)
+        ? new Uint8Array(content.buffer, content.byteOffset, content.byteLength)
+        : content;
+    const writeMeta = await vfs.writeFile(normalizedPath, uint8);
+    if (writeMeta && typeof writeMeta === 'object' && typeof writeMeta.canonicalPath === 'string') {
+        return {
+            ok: true,
+            path: normalizedPath,
+            bytes: uint8.byteLength,
+            action: 'written',
+            canonicalPath: writeMeta.canonicalPath,
+            ...(writeMeta.uid !== undefined ? { uid: writeMeta.uid } : {}),
+        };
+    }
+    return {
+        ok: true,
+        path: normalizedPath,
+        bytes: uint8.byteLength,
+        action: 'written',
+    };
 }

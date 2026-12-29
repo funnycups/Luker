@@ -245,11 +245,15 @@ function normalizeExtKeyForMatch(name) {
 
 async function buildEnvDoc(ctx) {
     const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
-    let storageEngine = 'unknown';
-    try {
-        storageEngine = getStorageEngine()?.constructor?.name || 'unknown';
-    } catch {
-        // Storage may not be initialized in edge cases
+    const adminAccess = canAccessAdminRuntime(ctx);
+    let storageEngine;
+    if (adminAccess) {
+        storageEngine = 'unknown';
+        try {
+            storageEngine = getStorageEngine()?.constructor?.name || 'unknown';
+        } catch {
+            // Storage may not be initialized in edge cases
+        }
     }
     const extSettings = settings.extension_settings && typeof settings.extension_settings === 'object'
         ? settings.extension_settings
@@ -268,7 +272,8 @@ async function buildEnvDoc(ctx) {
         mainApi: settings.main_api || 'openai',
         enabledExtensions,
         disabledExtensions,
-        storageEngine,
+        ...(adminAccess ? { storageEngine } : {}),
+        isAdmin: adminAccess,
         pageConnected: typeof ctx.pageRpc === 'function',
     };
 }
@@ -307,6 +312,7 @@ export function createLukerVfs({
     pageRpc = null,
     onMutated = null,
     beforeSettingsWrite = null,
+    assertWriteQuota = null,
     readCacheBudgetBytes = undefined,
     repoRoot = DEFAULT_REPO_ROOT,
     defaultRoot = null,
@@ -1305,6 +1311,12 @@ export function createLukerVfs({
         },
 
         async writeFile(p, content, options) {
+            if (typeof assertWriteQuota === 'function') {
+                const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
+                    ? content.byteLength
+                    : Buffer.byteLength(String(content ?? ''), 'utf8');
+                await assertWriteQuota(incomingBytes);
+            }
             const preResolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
             const preSegs = splitVfsPath(preResolved);
             if (preSegs[0] === 'scratch') {
@@ -1337,6 +1349,12 @@ export function createLukerVfs({
         },
 
         async appendFile(p, content, options) {
+            if (typeof assertWriteQuota === 'function') {
+                const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
+                    ? content.byteLength
+                    : Buffer.byteLength(String(content ?? ''), 'utf8');
+                await assertWriteQuota(incomingBytes);
+            }
             const preResolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
             const preSegs = splitVfsPath(preResolved);
             if (preSegs[0] === 'scratch') {
@@ -1363,6 +1381,9 @@ export function createLukerVfs({
         },
 
         async mkdir(p, options = {}) {
+            if (typeof assertWriteQuota === 'function') {
+                await assertWriteQuota(0);
+            }
             const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
             const segs = splitVfsPath(resolved);
             if (segs.length === 0) {
@@ -1395,6 +1416,9 @@ export function createLukerVfs({
         },
 
         async createExclusive(p, options) {
+            if (typeof assertWriteQuota === 'function') {
+                await assertWriteQuota(0);
+            }
             const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: true });
             const segs = splitVfsPath(resolved);
             if (segs[0] === 'scratch' && segs.length > 1) {

@@ -94,6 +94,11 @@ export const QUOTA_ENFORCED_PATH_PREFIXES = Object.freeze([
     '/api/skills/character',
     '/api/skills/preset',
     '/api/skills/orch-preset',
+    '/api/ai/vfs/edit',
+    '/api/ai/vfs/raw',
+    '/api/ai/vfs/mv',
+    '/api/ai/vfs/mkdir',
+    '/api/ai/turns/checkpoint',
 ]);
 
 export const USER_BACKUP_SELECTION_DEFAULTS = Object.freeze({

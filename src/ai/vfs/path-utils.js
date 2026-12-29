@@ -8,17 +8,35 @@ import { ByteBoundedLruMap } from '../../util/byte-budget.js';
 import { computeBashExecutionLimits } from '../memory-limits.js';
 
 /**
- * Hydrate omitted `owner.directories` from storage/user directory resolution while
- * leaving explicitly provided values (including invalid ones) untouched.
+ * Hydrate omitted `owner.directories` from storage/user directory resolution and
+ * map `PluginUserOwner` profile fields (`profile.admin`, `profile.storageQuotaBytes`)
+ * to top-level VFS owner fields while leaving explicitly provided values untouched.
  * @template T
  * @param {T} owner
  * @returns {T}
  */
 export function normalizeVfsOwner(owner) {
     if (!owner || typeof owner !== 'object') return owner;
-    if (owner.directories !== undefined) return owner;
-    const directories = resolveOwnerDirectories(owner);
-    return directories ? { ...owner, directories } : owner;
+    const needsDirs = owner.directories === undefined;
+    const directories = needsDirs ? resolveOwnerDirectories(owner) : owner.directories;
+    const hasProfile = Boolean(owner.profile && typeof owner.profile === 'object');
+    const needsIsAdmin = owner.isAdmin === undefined && hasProfile && owner.profile.admin !== undefined;
+    const needsQuota = owner.storageQuotaBytes === undefined && hasProfile && owner.profile.storageQuotaBytes !== undefined;
+
+    if ((!needsDirs || !directories) && !needsIsAdmin && !needsQuota) {
+        return owner;
+    }
+    const next = { ...owner };
+    if (needsDirs && directories) {
+        next.directories = directories;
+    }
+    if (needsIsAdmin) {
+        next.isAdmin = Boolean(owner.profile.admin);
+    }
+    if (needsQuota) {
+        next.storageQuotaBytes = owner.profile.storageQuotaBytes;
+    }
+    return next;
 }
 
 const DEFAULT_EPOCH = new Date(0);

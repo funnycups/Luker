@@ -1,15 +1,21 @@
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 
 import { getCapturedLogs } from '../../../log-capture.js';
+import { getActivePersistedTasksForHandle } from '../../../luker-dispatch/chat-persistence.js';
+import { isNodeHeapCaptureRunning, readNodeMemoryStats } from '../../../node-heap-snapshot.js';
 import { getBufferForHandle } from '../../../request-inspector.js';
 import { tryEnsureBundledSkillsPopulated } from '../../../skills/bundled.js';
 import { parseSkillFrontmatter } from '../../../skills/frontmatter-parser.js';
 import { invalidateSkillMemoryIndex } from '../../../skills/index-invalidation.js';
 import { createSkillRepository } from '../../../skills/repository.js';
 import { decodeScopePath, encodeScopePath } from '../../../skills/scope.js';
+import { getStatsForHandle } from '../../../stats/service.js';
+import { getStorageEngine, isStorageInitialized } from '../../../storage/index.js';
 import { isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
+import { getServerDiagnosticsSnapshot } from '../../default-service-registry.js';
 import { canAccessAdminRuntime, assertAdminRuntimeAccess } from './admin-mount.js';
 import {
     cachedVfsRead,
@@ -647,6 +653,65 @@ async function readPerfReport(ctx) {
     return report;
 }
 
+async function readServerPerfSnapshot(ctx) {
+    assertAdminRuntimeAccess(ctx, '/runtime/perf/server.json');
+
+    let storageInfo = { initialized: false, kind: 'uninitialized', ok: false, latencyMs: null };
+    if (isStorageInitialized()) {
+        const engine = getStorageEngine();
+        const kind = String(engine?.kind || engine?.constructor?.name || 'unknown');
+        const start = Date.now();
+        try {
+            if (typeof engine?.ping === 'function') {
+                await engine.ping();
+            }
+            storageInfo = {
+                initialized: true,
+                kind,
+                ok: true,
+                latencyMs: Math.max(0, Date.now() - start),
+            };
+        } catch (err) {
+            storageInfo = {
+                initialized: true,
+                kind,
+                ok: false,
+                latencyMs: Math.max(0, Date.now() - start),
+                error: err?.message || String(err),
+            };
+        }
+    }
+
+    const diag = getServerDiagnosticsSnapshot();
+    return {
+        capturedAt: new Date().toISOString(),
+        runtime: {
+            node: process.version,
+            platform: process.platform,
+            arch: process.arch,
+            pid: process.pid,
+            uptimeSec: Math.round(process.uptime() * 1000) / 1000,
+            nodeHeapCaptureRunning: isNodeHeapCaptureRunning(),
+        },
+        memory: readNodeMemoryStats(),
+        storage: storageInfo,
+        http: diag || { inFlightCount: 0, inFlightRequests: [] },
+    };
+}
+
+function readUserStatsSnapshot(ctx) {
+    const raw = getStatsForHandle(ctx.owner.handle);
+    return raw && typeof raw === 'object' ? raw : {};
+}
+
+function readActiveGenerationTasks(ctx) {
+    const tasks = getActivePersistedTasksForHandle(ctx.owner.handle);
+    return {
+        count: tasks.length,
+        tasks,
+    };
+}
+
 export function createRuntimeMount(ctx) {
     const docsDir = ctx.docsDir;
     const publicDir = ctx.publicDir || '';
@@ -681,6 +746,10 @@ export function createRuntimeMount(ctx) {
 
     function readPerfReportCached() {
         return cachedVfsRead(ctx, 'runtime:perf_report', () => readPerfReport(ctx));
+    }
+
+    function readServerPerfCached() {
+        return cachedVfsRead(ctx, 'runtime:perf_server', () => readServerPerfSnapshot(ctx));
     }
 
     return {
@@ -742,7 +811,25 @@ export function createRuntimeMount(ctx) {
                     const report = await readPerfReportCached();
                     return makeFileStat(Buffer.byteLength(formatJson(report), 'utf8'));
                 }
+                if (segs.length === 2 && segs[1] === 'server.json') {
+                    const snap = await readServerPerfCached();
+                    return makeFileStat(Buffer.byteLength(formatJson(snap), 'utf8'));
+                }
                 throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+            }
+
+            if (segs[0] === 'generation') {
+                if (segs.length === 1) return makeDirStat();
+                if (segs.length === 2 && segs[1] === 'active.json') {
+                    const data = readActiveGenerationTasks(ctx);
+                    return makeFileStat(Buffer.byteLength(formatJson(data), 'utf8'));
+                }
+                throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+            }
+
+            if (segs.length === 1 && segs[0] === 'stats.json') {
+                const data = readUserStatsSnapshot(ctx);
+                return makeFileStat(Buffer.byteLength(formatJson(data), 'utf8'));
             }
 
             if (segs[0] === 'docs') {
@@ -813,6 +900,8 @@ export function createRuntimeMount(ctx) {
                     makeDirent('logs', 'directory'),
                     makeDirent('prompt', 'directory'),
                     makeDirent('perf', 'directory'),
+                    makeDirent('generation', 'directory'),
+                    makeDirent('stats.json', 'file'),
                     makeDirent('docs', 'directory'),
                     makeDirent('code', 'directory'),
                 ];
@@ -856,6 +945,12 @@ export function createRuntimeMount(ctx) {
             if (segs.length === 1 && segs[0] === 'perf') {
                 return [
                     makeDirent('report.json', 'file'),
+                    ...(canAccessAdminRuntime(ctx) ? [makeDirent('server.json', 'file')] : []),
+                ];
+            }
+            if (segs.length === 1 && segs[0] === 'generation') {
+                return [
+                    makeDirent('active.json', 'file'),
                 ];
             }
             if (segs[0] === 'docs') {
@@ -945,9 +1040,21 @@ export function createRuntimeMount(ctx) {
                     return await readWorldInfoTraceCached();
                 }
             }
-            if (segs[0] === 'perf' && segs.length === 2 && segs[1] === 'report.json') {
-                const report = await readPerfReportCached();
-                return formatJson(report);
+            if (segs[0] === 'perf' && segs.length === 2) {
+                if (segs[1] === 'report.json') {
+                    const report = await readPerfReportCached();
+                    return formatJson(report);
+                }
+                if (segs[1] === 'server.json') {
+                    const snap = await readServerPerfCached();
+                    return formatJson(snap);
+                }
+            }
+            if (segs[0] === 'generation' && segs.length === 2 && segs[1] === 'active.json') {
+                return formatJson(readActiveGenerationTasks(ctx));
+            }
+            if (segs.length === 1 && segs[0] === 'stats.json') {
+                return formatJson(readUserStatsSnapshot(ctx));
             }
             if (segs[0] === 'docs') {
                 const sub = segs.slice(1);
