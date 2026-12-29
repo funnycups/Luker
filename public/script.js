@@ -483,6 +483,7 @@ import { event_types, eventSource } from './scripts/events.js';
 import { settleMessageDeleted } from './scripts/floor-state.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
+import { morphMessageHtml } from './scripts/lib/message-dom-morph.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
 import { cloneAsJsonWire } from './scripts/util/json-clone.js';
@@ -2232,6 +2233,7 @@ const messageRenderer = createMessageRenderer({
     DOMPurify,
     SVGInject,
     moment,
+    morphMessageHtml,
     get COMMENT_NAME_DEFAULT() { return COMMENT_NAME_DEFAULT; },
     get MessageFormatter() { return MessageFormatter; },
     get ToolManager() { return ToolManager; },
@@ -3227,6 +3229,7 @@ const StreamingProcessor = createStreamingProcessorClass({
     resolveAssistantTokenCount,
     messageFormatting,
     applyStreamFadeIn,
+    morphMessageHtml,
     formatGenerationTimer,
     addCopyToCodeBlocks,
     parseReasoningInSwipes,

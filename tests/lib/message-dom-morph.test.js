@@ -417,6 +417,7 @@ describe('lib/message-dom-morph', () => {
         const StreamingProcessor = createStreamingProcessorClass({
             ReasoningHandler: FakeReasoningHandler,
             applyStreamFadeIn,
+            morphMessageHtml,
             cleanUpMessage: ({ getMessage }) => getMessage,
             countOccurrences: () => 0,
             formatGenerationTimer: () => ({ timerValue: '1.0s', timerTitle: '1.0s' }),

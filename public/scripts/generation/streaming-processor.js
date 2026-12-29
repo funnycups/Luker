@@ -10,7 +10,6 @@ import {
     syncSwipeExtraForStreamingFrame,
 } from '../lib/chat-render-scheduler.js';
 import { applyCodeBlockWrapSafety } from '../lib/code-block-wrap.js';
-import { morphMessageHtml } from '../lib/message-dom-morph.js';
 import { resolveStreamingFinalReturn, resolveStreamingFrameDisplay } from '../lib/streaming-tool-reply.js';
 import { chat, scrollLock, setScrollLock } from '../state/chat-session-store.js';
 import {
@@ -398,8 +397,10 @@ export function createStreamingProcessorClass(host) {
                 if (this.messageTextDom instanceof HTMLElement) {
                     if (powerUser.stream_fade_in) {
                         host.applyStreamFadeIn(this.messageTextDom, formattedText);
+                    } else if (typeof host.morphMessageHtml === 'function') {
+                        host.morphMessageHtml(this.messageTextDom, formattedText);
                     } else {
-                        morphMessageHtml(this.messageTextDom, formattedText);
+                        this.messageTextDom.innerHTML = formattedText;
                     }
                     applyCodeBlockWrapSafety(this.messageTextDom);
                     this.lastRenderedMessageId = messageId;
