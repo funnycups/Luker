@@ -808,6 +808,7 @@ export function createChatPersistenceController(host) {
             if (target?.is_group) {
                 const groupChatId = target.id;
                 refreshSnapshotIntegrityFromActiveLive(target, metadata);
+                const sentMetadata = { ...metadata };
                 const response = await doFetch('/api/chats/group/patch', {
                     method: 'POST',
                     cache: 'no-cache',
@@ -815,8 +816,8 @@ export function createChatPersistenceController(host) {
                     body: JSON.stringify({
                         id: groupChatId,
                         operations: guardedOperations,
-                        chat_metadata: { ...metadata },
-                        integrity: metadata.integrity,
+                        chat_metadata: sentMetadata,
+                        integrity: sentMetadata.integrity,
                         ...patchExpectedCount,
                         ...lukerAckPayload,
                     }),
@@ -829,6 +830,16 @@ export function createChatPersistenceController(host) {
                         return false;
                     }
                     applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
+                    const previousMetadata = chatIntegrityStore.getRawMetadataSnapshot(target);
+                    const acknowledgedIntegrity = typeof payload?.integrity === 'string' && payload.integrity.trim()
+                        ? { integrity: payload.integrity.trim() }
+                        : {};
+                    rememberChatMetadataSnapshot(
+                        target,
+                        previousMetadata && typeof previousMetadata === 'object'
+                            ? { ...previousMetadata, ...sentMetadata, ...acknowledgedIntegrity }
+                            : { ...sentMetadata, ...acknowledgedIntegrity },
+                    );
                     return true;
                 }
                 await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
@@ -849,6 +860,7 @@ export function createChatPersistenceController(host) {
                 return false;
             }
 
+            const sentMetadata = { ...metadata };
             const response = await doFetch('/api/chats/patch', {
                 method: 'POST',
                 cache: 'no-cache',
@@ -858,8 +870,8 @@ export function createChatPersistenceController(host) {
                     file_name: fileName,
                     operations: guardedOperations,
                     avatar_url: avatar,
-                    chat_metadata: { ...metadata },
-                    integrity: metadata.integrity,
+                    chat_metadata: sentMetadata,
+                    integrity: sentMetadata.integrity,
                     ...patchExpectedCount,
                     ...lukerAckPayload,
                 }),
@@ -872,6 +884,16 @@ export function createChatPersistenceController(host) {
                     return false;
                 }
                 applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
+                const previousMetadata = chatIntegrityStore.getRawMetadataSnapshot(target);
+                const acknowledgedIntegrity = typeof payload?.integrity === 'string' && payload.integrity.trim()
+                    ? { integrity: payload.integrity.trim() }
+                    : {};
+                rememberChatMetadataSnapshot(
+                    target,
+                    previousMetadata && typeof previousMetadata === 'object'
+                        ? { ...previousMetadata, ...sentMetadata, ...acknowledgedIntegrity }
+                        : { ...sentMetadata, ...acknowledgedIntegrity },
+                );
                 return true;
             }
             await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
