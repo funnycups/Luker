@@ -249,7 +249,7 @@ luker-cli auth login --url https://luker.example.com \
   -H "CF-Access-Client-Secret: <client-secret>"
 ```
 
-Saved headers are persisted in `~/.config/luker/config.json` (`0600` permissions), sent on every CLI and MCP request (including RFC 8628 discovery and token polling), and isolated to the saved origin so switching `--url` to another server never leaks proxy credentials. For headless or MCP clients, set `LUKER_HEADERS` as a JSON object (precedence: `--header` > `LUKER_HEADERS` > saved config). Luker's own `Authorization: Bearer <token>` and CSRF headers are never overwritten by custom headers, and `auth status` / `mcp print-config` only display header names without exposing secret values.
+Saved headers are persisted in `~/.config/luker/config.json` (`0600` permissions), sent on every CLI and MCP request including RFC 8628 discovery and token polling, and isolated to the saved origin so switching `--url` or following cross-origin redirects never leaks proxy credentials. Pass `--clear-headers` to `auth login` to remove or replace previously saved headers without logging out. For headless or MCP clients, set `LUKER_HEADERS` as a JSON object; it applies only to the current invocation and is never written to `config.json` (precedence: `--header` > `LUKER_HEADERS` > saved config). Luker's own `Authorization: Bearer <token>` and CSRF headers are never overwritten by custom headers, and `auth status` / `mcp print-config` only display header names without exposing secret values.
 
 Token management commands:
 

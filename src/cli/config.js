@@ -9,7 +9,10 @@ export const DEFAULT_LUKER_URL = 'http://127.0.0.1:8000';
 
 // RFC 9110 §5.6.2 HTTP field-name token characters
 const HEADER_NAME_REGEX = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const HEADER_VALUE_UNSAFE_REGEX = /[\r\n\0]/;
+// Disallow ASCII control characters except HTAB (0x09) and reject non-Latin-1 (> 0xFF) ByteString values
+// eslint-disable-next-line no-control-regex
+const HEADER_VALUE_CONTROL_REGEX = /[\x00-\x08\x0A-\x1F\x7F]/;
+const HEADER_VALUE_NON_LATIN1_REGEX = /[^\u0000-\u00FF]/;
 
 function assertValidHeaderEntry(rawName, rawValue, sourceLabel) {
     const name = String(rawName ?? '').trim();
@@ -20,8 +23,11 @@ function assertValidHeaderEntry(rawName, rawValue, sourceLabel) {
         throw new Error(`HTTP header "${name}" in ${sourceLabel} must have a string value`);
     }
     const value = rawValue.trim();
-    if (HEADER_VALUE_UNSAFE_REGEX.test(value)) {
+    if (HEADER_VALUE_CONTROL_REGEX.test(value)) {
         throw new Error(`HTTP header "${name}" in ${sourceLabel} contains invalid control characters`);
+    }
+    if (HEADER_VALUE_NON_LATIN1_REGEX.test(value)) {
+        throw new Error(`HTTP header "${name}" in ${sourceLabel} must contain only Latin-1 characters`);
     }
     return [name, value];
 }
@@ -136,6 +142,27 @@ export function hasHeader(headers, targetName) {
 export function hasSameOrigin(urlA, urlB) {
     try {
         return new URL(urlA).origin === new URL(urlB).origin;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Return true when `targetUrl` shares the origin of `savedUrl` (falling back
+ * to `DEFAULT_LUKER_URL` when `savedUrl` is omitted). Malformed saved URLs
+ * fail closed (`false`) instead of throwing or leaking headers across origins.
+ *
+ * @param {string} targetUrl
+ * @param {string | undefined | null} savedUrl
+ * @returns {boolean}
+ */
+export function isSameSavedOrigin(targetUrl, savedUrl) {
+    const rawSaved = String(savedUrl || '').trim();
+    if (!rawSaved) {
+        return hasSameOrigin(targetUrl, DEFAULT_LUKER_URL);
+    }
+    try {
+        return hasSameOrigin(targetUrl, normalizeBaseUrl(rawSaved));
     } catch {
         return false;
     }
@@ -358,7 +385,7 @@ export function resolveCliConnection(overrides = {}) {
         ?? 'luker-cli',
     ).trim();
 
-    const sameSavedOrigin = !saved.url || hasSameOrigin(url, normalizeBaseUrl(saved.url));
+    const sameSavedOrigin = isSameSavedOrigin(url, saved.url);
     const savedHeaders = (sameSavedOrigin && saved.headers !== undefined)
         ? normalizeHeadersObject(saved.headers, `config "${configPath}" headers`)
         : {};

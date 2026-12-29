@@ -241,7 +241,7 @@ luker-cli auth login --url https://luker.example.com --token lkr_...
 
 ### 反向代理与 Cloudflare Access 自定义请求头
 
-若 Luker 部署在 Cloudflare Access（Service Token）或其他需要额外鉴权头的反向代理之后，可在登录时通过可重复的 `-H` / `--header` 参数传入代理请求头：
+若 Luker 部署在 Cloudflare Access Service Token 或其他需要额外鉴权头的反向代理之后，可在登录时通过可重复的 `-H` / `--header` 参数传入代理请求头：
 
 ```bash
 luker-cli auth login --url https://luker.example.com \
@@ -249,7 +249,7 @@ luker-cli auth login --url https://luker.example.com \
   -H "CF-Access-Client-Secret: <client-secret>"
 ```
 
-自定义请求头会以 `0600` 权限随凭据一起写入 `~/.config/luker/config.json`，自动附加到所有 CLI 与 MCP 请求（含 RFC 8628 设备码发现与轮询阶段），并严格按源隔离——通过 `--url` 切换到其他服务器时不会泄露已保存的代理头。无交互或 MCP 客户端场景也可直接设置 JSON 格式的 `LUKER_HEADERS` 环境变量（优先级：`--header` > `LUKER_HEADERS` > 已保存配置）。自定义头不会覆盖 Luker 自身的 `Authorization: Bearer <token>` 与 CSRF 头，`auth status` 与 `mcp print-config` 仅展示请求头名称而不输出明文密钥。
+通过 `-H` / `--header` 传入的自定义请求头会以 `0600` 权限随凭据写入 `~/.config/luker/config.json`，自动附带至所有 CLI 与 MCP 请求，包含 RFC 8628 设备码发现与轮询阶段，并严格按源隔离；通过 `--url` 切换服务器或遭遇跨源重定向时均不转发已保存的代理头。若需清空或替换已保存的代理头而保留登录状态，可在 `auth login` 中附带 `--clear-headers`。无交互与 MCP 客户端场景可设置 JSON 格式的 `LUKER_HEADERS` 环境变量，其仅在当次运行生效且不落盘，生效优先级依次为 `--header`、`LUKER_HEADERS` 与已保存配置。自定义请求头不会覆盖 Luker 自身的 `Authorization: Bearer <token>` 与 CSRF 请求头，`auth status` 与 `mcp print-config` 仅展示请求头名称而不输出明文密钥。
 
 常用令牌管理命令：
 

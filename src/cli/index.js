@@ -16,8 +16,8 @@ import { createLukerClient, resolveAppCaptureImage } from './client.js';
 import {
     clearPendingAuth,
     getCliConfigPath,
-    hasSameOrigin,
     isLoopbackUrl,
+    isSameSavedOrigin,
     mergeHeaders,
     normalizeBaseUrl,
     normalizeHeadersObject,
@@ -227,21 +227,25 @@ export async function runCli(argv, io = {}) {
             .option('client-name', { type: 'string', describe: 'Human-readable client label shown on the approval screen' })
             .option('label', { type: 'string', describe: 'Suggested Personal Access Token label' })
             .option('scope', { type: 'string', default: 'full', describe: 'OAuth scope string (default "full")' })
-            .option('expires-in-days', { type: 'number', describe: 'Optional expiration days for the issued token' }),
+            .option('expires-in-days', { type: 'number', describe: 'Optional expiration days for the issued token' })
+            .option('clear-headers', { type: 'boolean', default: false, describe: 'Clear saved custom HTTP headers instead of merging with existing saved headers' }),
         async (args) => {
             const configPath = io.configPath || getCliConfigPath();
             const existing = readCliConfig(configPath);
             const envHeaders = parseEnvHeaders(process.env.LUKER_HEADERS);
             const cliHeaders = parseHeaderFlags(args.header, '--header');
-            const resolveLoginHeaders = (targetUrl, pendingHeaders = null) => {
-                const sameOrigin = !existing.url || hasSameOrigin(targetUrl, normalizeBaseUrl(existing.url));
-                const savedHeaders = (sameOrigin && existing.headers !== undefined)
+            const resolveLoginHeaders = (targetUrl, pendingHeaders = null, clearSaved = Boolean(args.clearHeaders)) => {
+                const sameOrigin = isSameSavedOrigin(targetUrl, existing.url);
+                const savedHeaders = (!clearSaved && sameOrigin && existing.headers !== undefined)
                     ? normalizeHeadersObject(existing.headers, `config "${configPath}" headers`)
                     : {};
-                const stagedHeaders = pendingHeaders
+                const stagedHeaders = (!args.clearHeaders && pendingHeaders)
                     ? normalizeHeadersObject(pendingHeaders, 'pending auth headers')
                     : {};
-                return mergeHeaders(savedHeaders, stagedHeaders, envHeaders, cliHeaders);
+                // Never persist process-level LUKER_HEADERS env vars to disk (consistent with LUKER_TOKEN)
+                const persistedHeaders = mergeHeaders(savedHeaders, stagedHeaders, cliHeaders);
+                const requestHeaders = mergeHeaders(persistedHeaders, envHeaders, cliHeaders);
+                return { persistedHeaders, requestHeaders };
             };
             const withSavedHeaders = (cfg, headersMap) => {
                 const next = { ...cfg };
@@ -281,8 +285,9 @@ export async function runCli(argv, io = {}) {
                     throw new Error('No pending device authorization found. Run "luker-cli auth login start --url <URL>" first.');
                 }
                 const targetUrl = normalizeBaseUrl(pending.url);
-                const finishHeaders = resolveLoginHeaders(targetUrl, pending.headers);
-                const deviceClient = createLukerClient({ url: targetUrl, headers: finishHeaders, fetchFn: io.fetchFn });
+                const clearSaved = Boolean(args.clearHeaders || pending.clearHeaders);
+                const { persistedHeaders: finishPersistedHeaders, requestHeaders: finishRequestHeaders } = resolveLoginHeaders(targetUrl, pending.headers, clearSaved);
+                const deviceClient = createLukerClient({ url: targetUrl, headers: finishRequestHeaders, fetchFn: io.fetchFn });
                 let intervalSec = Math.max(1, Number(pending.interval) || 2);
 
                 while (true) {
@@ -293,7 +298,7 @@ export async function runCli(argv, io = {}) {
                         signal,
                     });
                     if (outcome.status === 'approved') {
-                        printOut(outIo, saveApprovedDeviceToken({ targetUrl, outcome, headersMap: finishHeaders }), { json: args.json });
+                        printOut(outIo, saveApprovedDeviceToken({ targetUrl, outcome, headersMap: finishPersistedHeaders }), { json: args.json });
                         return;
                     }
                     if (outcome.status === 'denied' || outcome.status === 'expired') {
@@ -331,17 +336,17 @@ export async function runCli(argv, io = {}) {
             // Explicit token provided: validate and save directly
             if (explicitToken) {
                 const normalizedUrl = normalizeBaseUrl(targetUrl);
-                const loginHeaders = resolveLoginHeaders(normalizedUrl);
+                const { persistedHeaders, requestHeaders } = resolveLoginHeaders(normalizedUrl);
                 const testClient = createLukerClient({
                     url: normalizedUrl,
                     token: explicitToken,
-                    headers: loginHeaders,
+                    headers: requestHeaders,
                     fetchFn: io.fetchFn,
                 });
                 const env = await testClient.getEnv({ signal });
-                writeCliConfig(withSavedHeaders({ ...existing, url: normalizedUrl, token: explicitToken }, loginHeaders), configPath);
+                writeCliConfig(withSavedHeaders({ ...existing, url: normalizedUrl, token: explicitToken }, persistedHeaders), configPath);
                 clearPendingAuth(configPath);
-                const headerNames = Object.keys(loginHeaders);
+                const headerNames = Object.keys(persistedHeaders);
                 printOut(outIo, {
                     ok: true,
                     url: normalizedUrl,
@@ -366,18 +371,18 @@ export async function runCli(argv, io = {}) {
             }
 
             const normalizedUrl = normalizeBaseUrl(targetUrl);
-            const loginHeaders = resolveLoginHeaders(normalizedUrl);
+            const { persistedHeaders, requestHeaders } = resolveLoginHeaders(normalizedUrl);
 
             // Local single-user loopback fast path when not forcing Device Auth
             if (!startMode && !args.web && isLoopbackUrl(normalizedUrl)) {
-                const probeClient = createLukerClient({ url: normalizedUrl, token: '', headers: loginHeaders, fetchFn: io.fetchFn });
+                const probeClient = createLukerClient({ url: normalizedUrl, token: '', headers: requestHeaders, fetchFn: io.fetchFn });
                 try {
                     const env = await probeClient.getEnv({ signal });
-                    const nextConfig = withSavedHeaders({ ...existing, url: normalizedUrl }, loginHeaders);
+                    const nextConfig = withSavedHeaders({ ...existing, url: normalizedUrl }, persistedHeaders);
                     delete nextConfig.token;
                     writeCliConfig(nextConfig, configPath);
                     clearPendingAuth(configPath);
-                    const headerNames = Object.keys(loginHeaders);
+                    const headerNames = Object.keys(persistedHeaders);
                     printOut(outIo, {
                         ok: true,
                         url: normalizedUrl,
@@ -389,7 +394,7 @@ export async function runCli(argv, io = {}) {
                     }, { json: args.json });
                     return;
                 } catch (err) {
-                    if (err?.status !== 401) {
+                    if (err?.status !== 401 || err?.code === 'proxy_auth_required') {
                         throw err;
                     }
                     // Local multi-user server requires login -> continue seamlessly into RFC 8628 Device Auth
@@ -398,7 +403,7 @@ export async function runCli(argv, io = {}) {
 
             // RFC 8628 Device Authorization Grant flow
             const defaultClientName = args.clientName || `luker-cli (${os.hostname()})`;
-            const deviceClient = createLukerClient({ url: normalizedUrl, headers: loginHeaders, fetchFn: io.fetchFn });
+            const deviceClient = createLukerClient({ url: normalizedUrl, headers: requestHeaders, fetchFn: io.fetchFn });
             const started = await deviceClient.startDeviceAuth({
                 clientId: args.clientId || 'luker-cli',
                 clientName: defaultClientName,
@@ -410,7 +415,8 @@ export async function runCli(argv, io = {}) {
 
             writePendingAuth({
                 url: normalizedUrl,
-                ...(Object.keys(loginHeaders).length > 0 ? { headers: loginHeaders } : {}),
+                ...(Object.keys(persistedHeaders).length > 0 ? { headers: persistedHeaders } : {}),
+                ...(args.clearHeaders ? { clearHeaders: true } : {}),
                 clientId: started.client_id,
                 deviceCode: started.device_code,
                 userCode: started.user_code,
@@ -464,7 +470,7 @@ export async function runCli(argv, io = {}) {
                     signal,
                 });
                 if (outcome.status === 'approved') {
-                    printOut(outIo, saveApprovedDeviceToken({ targetUrl: normalizedUrl, outcome, headersMap: loginHeaders }), { json: args.json });
+                    printOut(outIo, saveApprovedDeviceToken({ targetUrl: normalizedUrl, outcome, headersMap: persistedHeaders }), { json: args.json });
                     return;
                 }
                 if (outcome.status === 'denied' || outcome.status === 'expired') {
@@ -1022,7 +1028,7 @@ export async function runCli(argv, io = {}) {
     // ── mcp ──
     parser.command('mcp [subcmd]', 'Run Luker stdio MCP server or print client config (print-config)', (y) => y
         .positional('subcmd', { choices: ['serve', 'print-config'], default: 'serve' })
-        .option('include-env', { type: 'boolean', default: false, describe: 'Include LUKER_URL/LUKER_TOKEN env placeholders in printed config' })
+        .option('include-env', { type: 'boolean', default: false, describe: 'Include LUKER_URL, LUKER_TOKEN, and LUKER_HEADERS env placeholders in printed config' })
         .option('npx', { type: 'boolean', default: false, describe: 'Generate a zero-install npx @funnycups/luker-cli config snippet' }),
     async (args) => {
         const { conn } = makeClientFromArgs(args, io);
