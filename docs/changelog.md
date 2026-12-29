@@ -22,6 +22,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Supported declaring skill directories in frontend extension `manifest.json` files, projecting enabled extension skills read-only into the virtual filesystem skill index for AI Assistant, `luker-cli`, and MCP clients, and bundled extension skills for Multi-Agent Orchestrator and Memory Graph.
 
+### Memory Graph
+
+- Fixed bucketed RAG recall applying per-type quotas before reranking instead of reranking each full bucket first.
+
 ### Platform
 
 - Added per-user Personal Access Token management under Account → API Tokens, RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and standalone `/device-auth` browser approval, and administrator-only restrictions on backend logs, server performance diagnostics, server runtime sources, server configuration, and heap capture endpoints in multi-user mode.

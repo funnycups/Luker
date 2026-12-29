@@ -541,6 +541,85 @@ describe('recall-rag-pipeline', () => {
             });
             expect(rerankDocumentsMock).not.toHaveBeenCalled();
         });
+
+        test('reranks full bucket BEFORE applying per-type quota so lower-ranked vector hits can win slots', async () => {
+            const { runRagRecall } = await retrieverModulePromise;
+            findSimilarNodesMock.mockResolvedValue([
+                { nodeId: 'e1', score: 0.99 },
+                { nodeId: 'e2', score: 0.98 },
+                { nodeId: 'e3', score: 0.97 },
+                { nodeId: 'e4', score: 0.96 },
+                { nodeId: 'e5', score: 0.95 },
+                { nodeId: 'e6', score: 0.94 },
+            ]);
+            // Rerank scores e6 and e5 highest — they must survive the quota=3 trim.
+            rerankDocumentsMock.mockResolvedValueOnce([
+                { index: 5, score: 0.95 }, // e6
+                { index: 4, score: 0.85 }, // e5
+                { index: 1, score: 0.75 }, // e2
+                { index: 0, score: 0.20 }, // e1
+                { index: 2, score: 0.15 }, // e3
+                { index: 3, score: 0.10 }, // e4
+            ]);
+            const { candidates, meta } = await runRagRecall(makeMixedStore(), 'q', 'chat', {}, {
+                perTypeK: { event: 3 },
+                useRerank: true,
+                rerankProfile: { id: 'rk' },
+                maxResults: 15,
+            });
+            expect(rerankDocumentsMock).toHaveBeenCalledTimes(1);
+            // All 6 vector hits in the bucket must be passed to rerank, not pre-sliced to 3.
+            expect(rerankDocumentsMock.mock.calls[0][1]).toHaveLength(6);
+            expect(candidates.map(c => c.nodeId)).toEqual(['e6', 'e5', 'e2']);
+            expect(meta.perBucket.event.vectorHits).toBe(6);
+            expect(meta.perBucket.event.finalCount).toBe(3);
+            expect(meta.perBucket.event.rerankApplied).toBe(true);
+        });
+
+        test('bucket with explicit quota=0 skips rerank API call', async () => {
+            const { runRagRecall } = await retrieverModulePromise;
+            findSimilarNodesMock.mockResolvedValue([
+                { nodeId: 'e1', score: 0.99 },
+                { nodeId: 'e2', score: 0.98 },
+                { nodeId: 'c1', score: 0.70 },
+                { nodeId: 'c2', score: 0.60 },
+            ]);
+            rerankDocumentsMock.mockResolvedValueOnce([
+                { index: 1, score: 0.9 },
+                { index: 0, score: 0.2 },
+            ]);
+            const { candidates, meta } = await runRagRecall(makeMixedStore(), 'q', 'chat', {}, {
+                perTypeK: { event: 0, character_sheet: 1 },
+                useRerank: true,
+                rerankProfile: { id: 'rk' },
+            });
+            expect(rerankDocumentsMock).toHaveBeenCalledTimes(1);
+            expect(rerankDocumentsMock.mock.calls[0][1]).toEqual(['doc:c1', 'doc:c2']);
+            expect(candidates.map(c => c.nodeId)).toEqual(['c2']);
+            expect(meta.perBucket.event.finalCount).toBe(0);
+            expect(meta.perBucket.event.rerankApplied).toBe(false);
+        });
+
+        test('partial rerank response ranks reranked hits ahead of unscored vector hits regardless of score scale', async () => {
+            const { runRagRecall } = await retrieverModulePromise;
+            findSimilarNodesMock.mockResolvedValue([
+                { nodeId: 'e1', score: 0.99 },
+                { nodeId: 'e2', score: 0.95 },
+                { nodeId: 'e3', score: 0.90 },
+                { nodeId: 'e4', score: 0.85 },
+            ]);
+            // Backend returns only top-2 with rerank scores lower than raw vector scores.
+            rerankDocumentsMock.mockResolvedValueOnce([
+                { index: 3, score: 0.30 }, // e4
+                { index: 2, score: 0.12 }, // e3
+            ]);
+            const { candidates } = await runRagRecall(makeMixedStore(), 'q', 'chat', {}, {
+                perTypeK: { event: 2 },
+                useRerank: true,
+                rerankProfile: { id: 'rk' },
+            });
+            expect(candidates.map(c => c.nodeId)).toEqual(['e4', 'e3']);
+        });
     });
 
     describe('runRagRecall abort handling', () => {

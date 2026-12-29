@@ -3,7 +3,7 @@
 //
 // RAG recall pipeline for memory-graph.
 // Orchestrates: [optional LLM-rewritten query] → vector pre-filter → per-type
-// bucketing → [optional per-bucket rerank] → merge → trim.
+// bucketing → [optional per-bucket rerank] → per-bucket quota trim → merge → trim.
 //
 // The LLM query rewrite is performed by the caller (injectMemoryPrompts in main.js)
 // and supplied via options.rewrittenQuery — keeping this module pure and unit-testable
@@ -153,7 +153,12 @@ async function rerankBucket(query, bucket, rerankProfile, settings, store, signa
                 c.finalScore = s;
             }
         }
-        bucket.sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0));
+        bucket.sort((a, b) => {
+            const aScored = a.rerankScore !== null && a.rerankScore !== undefined;
+            const bScored = b.rerankScore !== null && b.rerankScore !== undefined;
+            if (aScored !== bScored) return aScored ? -1 : 1;
+            return (b.finalScore ?? 0) - (a.finalScore ?? 0);
+        });
         bucketMeta.rerankApplied = true;
         return bucket;
     } catch (err) {
@@ -247,6 +252,7 @@ export async function runRagRecall(store, queryText, chatId, settings, options =
     try {
         vectorHits = await findSimilarNodes(effectiveQuery, store, embeddingProfile, chatId, {
             topK: effectiveTopK,
+            threshold: normalizedThreshold,
             includeVectors: false,
             signal,
         });
