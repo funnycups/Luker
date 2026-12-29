@@ -54,6 +54,14 @@ Luker는 [SillyTavern](https://github.com/SillyTavern/SillyTavern)을 기반으�
 
 → [AI Assistant 문서](https://luker.cups.moe/advanced/workbench/ai-assistant)
 
+### CLI & MCP — 외부 AI 에이전트를 실행 중인 서버에 연결
+
+서버 의존성이 없는 경량 독립 패키지 `@funnycups/luker-cli`(`npm i -g @funnycups/luker-cli` 또는 `npx -y @funnycups/luker-cli`)로 설치·실행할 수 있습니다. `luker-cli`와 내장 stdio MCP 서버(`luker-cli mcp`)는 실행 중인 Luker 서버에 직접 연결되어 내장 **AI Assistant**와 동일한 서버 측 가상 파일 시스템, 브라우저 페이지 브리지, 3-way 트랜잭션 **Undo** 기능을 공유합니다. Claude Code, Codex, OpenCode 같은 외부 AI 에이전트 하네스와 모든 MCP 클라이언트가 현재 계정 권한으로 캐릭터 카드, 월드 인포, 프리셋, Memory Graph, 채팅 상태를 직접 읽고 편집하며, 서버 측 샌드박스 검색과 양방향 파일 동기화, 요청 로그 및 성능 지표 진단을 수행할 수 있습니다.
+
+로컬 단일 사용자 모드에서는 루프백 CSRF 핸드셰이크를 자동으로 처리합니다. 원격 및 다중 사용자 배포에서는 표준 RFC 8628 브라우저 디바이스 인가를 지원해 `luker-cli auth login`과 서드파티 클라이언트가 브라우저 확인 페이지에서 원클릭 승인으로 독립적인 수명 주기를 갖는 개인 액세스 토큰을 발급받을 수 있으며, 계정 설정에서 수동 관리도 가능합니다. 서버 로그와 백엔드 성능 진단은 관리자 전용으로 제한됩니다. `luker-cli skill install` 또는 `npx skills add funnycups/Luker`로 하네스 스킬을 설치하고, `luker-cli mcp print-config`로 클라이언트에 바로 붙여 넣을 `mcpServers` 설정 스니펫을 출력할 수 있습니다.
+
+→ [CLI & MCP 문서](https://luker.cups.moe/advanced/workbench/cli-and-mcp)
+
 ### Memory Graph — 캐릭터가 진짜로 기억하는 법
 
 지식 그래프 기반의 장기 기억입니다. 채팅 내용은 유형이 지정된 노드(캐릭터, 장소, 사건, 스토리라인)로 정제되고 서로 연결됩니다. 답변 전에 LLM 또는 RAG 리콜이 그래프를 순회하며 가장 관련성 높은 기억을 주입합니다. 주인공이 이전 장소로 돌아가면 오랫동안 등장하지 않았던 초반 캐릭터와 세부 사항이 정확히 떠오릅니다.

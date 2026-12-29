@@ -54,6 +54,14 @@ Built into **Workbench** and reachable directly from the **AI** button on Charac
 
 → [AI Assistant documentation](https://luker.cups.moe/advanced/workbench/ai-assistant)
 
+### CLI & MCP — connect external AI agents to your live server
+
+Available as the lightweight standalone `@funnycups/luker-cli` package with no server dependencies (`npm i -g @funnycups/luker-cli` or `npx -y @funnycups/luker-cli`), `luker-cli` and its built-in stdio MCP server (`luker-cli mcp`) connect directly to a running Luker server, sharing the same server-side virtual filesystem, browser page bridge, and three-way transactional **Undo** as the built-in **AI Assistant**. External AI agent harnesses such as Claude Code, Codex, and OpenCode — as well as any MCP client — operate under your current account permissions to read and edit character cards, world books, presets, Memory Graph, and chat state, run sandboxed server-side searches and two-way file sync, and inspect request logs and performance metrics.
+
+Local single-user servers handle the loopback CSRF handshake automatically; remote and multi-user deployments support standard RFC 8628 browser device authorization so `luker-cli auth login` and third-party clients obtain personal access tokens with independent lifecycles via one-click browser approval, alongside manual management in account settings, while server logs and backend performance diagnostics remain restricted to administrators. Install the built-in harness skill via `luker-cli skill install` or `npx skills add funnycups/Luker`, and run `luker-cli mcp print-config` for a ready-to-paste `mcpServers` snippet.
+
+→ [CLI & MCP documentation](https://luker.cups.moe/advanced/workbench/cli-and-mcp)
+
 ### Memory Graph — your characters actually remember
 
 A knowledge-graph long-term memory. Chat content distills into typed nodes (characters, locations, events, plotlines) with links between them. Before a reply, LLM or RAG recall walks the graph and injects the most relevant memories — so when the protagonist returns to an earlier place, characters and details from long ago are recalled accurately.

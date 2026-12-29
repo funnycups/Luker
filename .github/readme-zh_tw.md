@@ -54,6 +54,14 @@ Luker 基於 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 深度重
 
 → [AI 問問文件](https://luker.cups.moe/zh-TW/advanced/workbench/ai-assistant)
 
+### CLI 與 MCP —— 將外部 AI agent 接入執行中的伺服器
+
+獨立輕量套件 `@funnycups/luker-cli` 不含伺服器端依賴，支援透過 `npm i -g @funnycups/luker-cli` 全域安裝或直接執行 `npx -y @funnycups/luker-cli`；`luker-cli` 與內建 stdio MCP 服務 `luker-cli mcp` 直接連接執行中的 Luker 伺服器，與內建 AI 問問共用伺服器端虛擬檔案系統、瀏覽器頁面橋接與三路復原事務能力。Claude Code、Codex、OpenCode 等外部 AI agent harness 與任意 MCP 客戶端均以目前帳戶權限直接讀寫角色卡、世界書、預設、記憶圖與聊天狀態，執行伺服器端沙箱檢索與雙向檔案同步，排查請求日誌與效能指標。
+
+本機單使用者模式自動完成迴環 CSRF 交握；遠端與多使用者部署支援標準 RFC 8628 瀏覽器裝置授權，`luker-cli auth login` 與第三方客戶端均經由瀏覽器確認頁一鍵核准並簽發獨立生命週期的個人存取權杖，同時支援在帳戶設定中手動管理；伺服器端日誌與後端效能診斷嚴格限制為管理員專屬。執行 `luker-cli skill install` 或 `npx skills add funnycups/Luker` 安裝 harness 技能，執行 `luker-cli mcp print-config` 輸出客戶端 `mcpServers` 配置片段。
+
+→ [CLI 與 MCP 文件](https://luker.cups.moe/zh-TW/advanced/workbench/cli-and-mcp)
+
 ### 記憶圖 —— 讓角色真的記得住
 
 基於知識圖譜的長期記憶。聊天內容提取為帶類型的關聯節點，涵蓋角色、地點、事件與劇情線。回覆前，透過 LLM 召回或 RAG 召回在圖上游走並注入最相關的記憶——主角返回先前到訪的地點時，長期未登場的早期角色與細節會被準確回憶起來。

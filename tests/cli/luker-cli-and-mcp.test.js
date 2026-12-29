@@ -1,0 +1,689 @@
+import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import cookieSession from 'cookie-session';
+import { csrfSync } from 'csrf-sync';
+import express from 'express';
+import storage from 'node-persist';
+
+import { createAiPageBridgeHub } from '../../src/ai/page-bridge.js';
+import { createAiService } from '../../src/ai/service.js';
+import { createTurnLedgerManager } from '../../src/ai/turn-ledger.js';
+import { createLukerClient } from '../../src/cli/client.js';
+import { copyEndpoint, resolveSafeLocalChild } from '../../src/cli/cp.js';
+import { runCli } from '../../src/cli/index.js';
+import { createLukerMcpServer, MCP_TOOL_DEFINITIONS } from '../../src/cli/mcp-server.js';
+import { createAiRouter } from '../../src/endpoints/ai.js';
+import { createRendererCaptureRouter } from '../../src/endpoints/renderer-capture.js';
+import { router as usersPublicRouter } from '../../src/endpoints/users-public.js';
+import { router as usersPrivateRouter } from '../../src/endpoints/users-private.js';
+import { diskCache } from '../../src/characters/cache.js';
+import { cancelSettingsBackups, saveSettings } from '../../src/settings/service.js';
+import { initStorage } from '../../src/storage/index.js';
+import { createApiToken } from '../../src/users/api-tokens.js';
+import { createAuthMiddleware, requireLoginMiddleware } from '../../src/users/auth-middleware.js';
+import { getPasswordHash, getPasswordSalt, setSessionUser } from '../../src/users/crypto.js';
+import { buildOAuthServerMetadata, defaultDeviceAuthManager } from '../../src/users/device-auth.js';
+import { getUserDirectories } from '../../src/users/directories.js';
+import { toKey } from '../../src/users/storage.js';
+
+function ensureDirs(dirs) {
+    for (const dir of Object.values(dirs)) {
+        if (typeof dir === 'string' && dir) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+    }
+}
+
+function createCaptureIo(stdinText = '') {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    let outStr = '';
+    let errStr = '';
+    stdout.on('data', (c) => { outStr += c.toString('utf8'); });
+    stderr.on('data', (c) => { errStr += c.toString('utf8'); });
+    if (stdinText) {
+        stdin.end(Buffer.from(stdinText, 'utf8'));
+    } else {
+        stdin.end();
+    }
+    return {
+        io: { stdout, stderr, stdin },
+        getOut: () => outStr,
+        getErr: () => errStr,
+    };
+}
+
+async function startRealServer({ tmpRoot, enableAccounts }) {
+    const app = express();
+    app.use(cookieSession({ name: 'cli-test-sess', secret: 'cli-test-secret' }));
+
+    const auth = createAuthMiddleware({
+        enableAccounts,
+        autheliaAuth: false,
+        authentikAuth: false,
+        perUserBasicAuth: false,
+        trustedProxies: [],
+    });
+    app.use(auth.setUserDataMiddleware);
+
+    const csrf = csrfSync({
+        getTokenFromState: (req) => req.session?.csrfToken,
+        getTokenFromRequest: (req) => req.headers['x-csrf-token']?.toString(),
+        storeTokenInState: (req, token) => {
+            if (req.session) req.session.csrfToken = token;
+        },
+        skipCsrfProtection: (req) => req.authMethod === 'bearer' || /^\/api\/users\/device-auth\/(?:authorize|token)$/.test(req.path),
+        size: 32,
+    });
+    app.get('/csrf-token', (req, res) => res.json({ token: csrf.generateToken(req) }));
+    app.get('/.well-known/oauth-authorization-server', (req, res) => {
+        res.json(buildOAuthServerMetadata(`${req.protocol}://${req.get('host')}`));
+    });
+    app.post('/__test/login', express.json(), async (req, res) => {
+        const user = await storage.getItem(toKey(req.body.handle));
+        if (!user) return res.sendStatus(404);
+        setSessionUser(req.session, user);
+        return res.json({ ok: true });
+    });
+    app.use(csrf.csrfSynchronisedProtection);
+    app.use('/api/users', usersPublicRouter);
+    app.use(requireLoginMiddleware);
+    app.use(express.json({ limit: '50mb' }));
+
+    const hub = createAiPageBridgeHub();
+    const ledger = createTurnLedgerManager();
+    const aiService = createAiService({
+        pageBridgeHub: hub,
+        turnLedger: ledger,
+        scratchBaseDir: path.join(tmpRoot, '_scratch'),
+        enableUserAccounts: enableAccounts,
+    });
+
+    app.use('/api/users', usersPrivateRouter);
+    app.use('/api/ai', createAiRouter(aiService));
+    app.use('/api/debug/capture', createRendererCaptureRouter({ isAdmin: auth.isRequestAdmin }));
+
+    // Serve simulated user attachment images for app_capture download tests
+    const testAttachments = new Map();
+    app.get('/user/images/_ai_attachments/:name', (req, res) => {
+        const entry = testAttachments.get(req.params.name);
+        if (!entry) return res.sendStatus(404);
+        res.setHeader('Content-Type', entry.mimeType);
+        return res.send(entry.buffer);
+    });
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    return {
+        baseUrl,
+        aiService,
+        hub,
+        testAttachments,
+        close: async () => {
+            aiService.dispose();
+            hub.dispose();
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(resolve));
+        },
+    };
+}
+
+describe('luker-cli and MCP Server end-to-end', () => {
+    let tmpRoot;
+    let prevDataRoot;
+    let localTmp;
+
+    beforeEach(async () => {
+        tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cli-e2e-'));
+        localTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cli-local-'));
+        prevDataRoot = globalThis.DATA_ROOT;
+        globalThis.DATA_ROOT = tmpRoot;
+
+        await storage.init({
+            dir: path.join(tmpRoot, '_storage'),
+            ttl: false,
+            expiredInterval: 0,
+        });
+
+        const defaultDirs = getUserDirectories('default-user');
+        const adminDirs = getUserDirectories('boss');
+        const userDirs = getUserDirectories('alice');
+        for (const dirs of [defaultDirs, adminDirs, userDirs]) {
+            ensureDirs(dirs);
+        }
+
+        const dirsMap = {
+            'default-user': defaultDirs,
+            boss: adminDirs,
+            alice: userDirs,
+        };
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => dirsMap[h] || getUserDirectories(h),
+        });
+
+        const salt = getPasswordSalt();
+        await storage.setItem(toKey('boss'), {
+            handle: 'boss',
+            name: 'Boss',
+            created: Date.now(),
+            password: getPasswordHash('boss-pw', salt),
+            salt,
+            enabled: true,
+            admin: true,
+        });
+        await storage.setItem(toKey('alice'), {
+            handle: 'alice',
+            name: 'Alice',
+            created: Date.now(),
+            password: getPasswordHash('alice-pw', salt),
+            salt,
+            enabled: true,
+            admin: false,
+        });
+
+        for (const handle of ['default-user', 'boss', 'alice']) {
+            await saveSettings({ handle, directories: getUserDirectories(handle) }, {
+                main_api: 'openai',
+                extension_settings: { variables: { global: { greeting: `hello-${handle}` } } },
+            });
+        }
+    });
+
+    afterEach(async () => {
+        for (const handle of ['default-user', 'boss', 'alice']) {
+            await cancelSettingsBackups(getUserDirectories(handle).root).catch(() => {});
+        }
+        diskCache.dispose();
+        globalThis.DATA_ROOT = prevDataRoot;
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+        fs.rmSync(localTmp, { recursive: true, force: true });
+    });
+
+    test('single-user loopback CLI works via CSRF handshake without PAT across VFS, cp, bash stdin, tx/undo, and refuses remote without token', async () => {
+        const srv = await startRealServer({ tmpRoot, enableAccounts: false });
+        const configPath = path.join(localTmp, 'cli-config.json');
+        try {
+            // Remote server without token fails fast with actionable message
+            const remoteRun = createCaptureIo();
+            const remoteCode = await runCli(['env', '--url', 'https://remote.example.com'], { ...remoteRun.io, configPath });
+            expect(remoteCode).toBe(1);
+            expect(remoteRun.getErr()).toMatch(/requires a Personal Access Token/i);
+
+            // Local single-user loopback: env + tx begin + write/edit/cp/bash + diff + commit + undo
+            const envRun = createCaptureIo();
+            expect(await runCli(['env', '--url', srv.baseUrl, '--json'], { ...envRun.io, configPath })).toBe(0);
+            const envData = JSON.parse(envRun.getOut());
+            expect(envData.isAdmin).toBe(true);
+            expect(envData.storageEngine).toBeDefined();
+
+            const beginRun = createCaptureIo();
+            expect(await runCli(['tx', 'begin', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...beginRun.io, configPath })).toBe(0);
+
+            const editRun = createCaptureIo();
+            expect(await runCli([
+                'edit', '/settings/global_variables.json',
+                '--old', '"greeting": "hello-default-user"',
+                '--new', '"greeting": "edited-by-cli"',
+                '--turn', 'cli_tx_1',
+                '--url', srv.baseUrl,
+                '--json',
+            ], { ...editRun.io, configPath })).toBe(0);
+            expect(JSON.parse(editRun.getOut()).ok).toBe(true);
+
+            // bash reads pipeline from stdin
+            const bashRun = createCaptureIo('jq -r .greeting /settings/global_variables.json\n');
+            expect(await runCli(['bash', '--url', srv.baseUrl], { ...bashRun.io, configPath })).toBe(0);
+            expect(bashRun.getOut().trim()).toBe('edited-by-cli');
+
+            // Recursive directory cp: local -> vfs:/scratch/pkg -> local round-trip (including binary)
+            const srcDir = path.join(localTmp, 'pkg-in');
+            const dstDir = path.join(localTmp, 'pkg-out');
+            fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true });
+            const binBytes = Buffer.from([0x00, 0xff, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+            fs.writeFileSync(path.join(srcDir, 'index.txt'), 'cardapp-code');
+            fs.writeFileSync(path.join(srcDir, 'sub', 'icon.bin'), binBytes);
+
+            const cpUp = createCaptureIo();
+            expect(await runCli(['cp', '-r', srcDir, 'vfs:/scratch/pkg', '--url', srv.baseUrl, '--json'], { ...cpUp.io, configPath })).toBe(0);
+            expect(JSON.parse(cpUp.getOut()).copied).toHaveLength(2);
+
+            const cpDown = createCaptureIo();
+            expect(await runCli(['cp', '-r', 'vfs:/scratch/pkg', dstDir, '--url', srv.baseUrl, '--json'], { ...cpDown.io, configPath })).toBe(0);
+            expect(fs.readFileSync(path.join(dstDir, 'index.txt'), 'utf8')).toBe('cardapp-code');
+            expect(Buffer.compare(fs.readFileSync(path.join(dstDir, 'sub', 'icon.bin')), binBytes)).toBe(0);
+
+            // Commit turn, view diff, and undo
+            const commitRun = createCaptureIo();
+            expect(await runCli(['tx', 'commit', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...commitRun.io, configPath })).toBe(0);
+            expect(JSON.parse(commitRun.getOut()).changes).toHaveLength(1);
+
+            const diffRun = createCaptureIo();
+            expect(await runCli(['tx', 'diff', 'cli_tx_1', '--url', srv.baseUrl], { ...diffRun.io, configPath })).toBe(0);
+            expect(diffRun.getOut()).toContain('-greeting: hello-default-user');
+            expect(diffRun.getOut()).toContain('+greeting: edited-by-cli');
+
+            const undoRun = createCaptureIo();
+            expect(await runCli(['undo', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...undoRun.io, configPath })).toBe(0);
+            expect(JSON.parse(undoRun.getOut()).ok).toBe(true);
+
+            const readBack = createCaptureIo();
+            expect(await runCli(['read', '/settings/global_variables.json', '--raw', '--url', srv.baseUrl], { ...readBack.io, configPath })).toBe(0);
+            expect(JSON.parse(readBack.getOut()).greeting).toBe('hello-default-user');
+
+            // Skill discovery & read across enabled built-in extension skills
+            const skillListRun = createCaptureIo();
+            expect(await runCli(['skill', 'list', '--url', srv.baseUrl, '--json'], { ...skillListRun.io, configPath })).toBe(0);
+            const listedSkills = JSON.parse(skillListRun.getOut()).skills;
+            expect(listedSkills.some((s) => s.name === 'orchestrator' && s.scope === 'extension')).toBe(true);
+            expect(listedSkills.some((s) => s.name === 'memory-graph' && s.scope === 'extension')).toBe(true);
+
+            const skillReadRun = createCaptureIo();
+            expect(await runCli(['skill', 'read', 'orchestrator', '--url', srv.baseUrl], { ...skillReadRun.io, configPath })).toBe(0);
+            expect(skillReadRun.getOut()).toContain('luker_orchestrator_anchors');
+
+            // Server-side pushdown skill search via single rg call
+            const skillSearchRun = createCaptureIo();
+            expect(await runCli(['skill', 'search', 'luker_orchestrator_anchors', '--url', srv.baseUrl, '--json'], { ...skillSearchRun.io, configPath })).toBe(0);
+            const searchHits = JSON.parse(skillSearchRun.getOut()).hits;
+            expect(searchHits.length).toBeGreaterThan(0);
+            expect(searchHits.every((h) => h.path !== '/skills/index.json')).toBe(true);
+
+            // `cat` streams raw bytes directly (valid JSON), `read --limit 1` emits slice header
+            const catRun = createCaptureIo();
+            expect(await runCli(['cat', '/settings/global_variables.json', '--url', srv.baseUrl], { ...catRun.io, configPath })).toBe(0);
+            expect(JSON.parse(catRun.getOut()).greeting).toBe('hello-default-user');
+
+            const slicedReadRun = createCaptureIo();
+            expect(await runCli(['read', '/settings/global_variables.json', '--limit', '1', '--url', srv.baseUrl], { ...slicedReadRun.io, configPath })).toBe(0);
+            expect(slicedReadRun.getOut()).toMatch(/^\[\/settings\/global_variables\.json \| lines 1-1 of \d+\]/);
+
+            // POSIX target-directory cp (local -> vfs:/dir/ and vfs -> existing local dir)
+            const singleSrc = path.join(localTmp, 'posix-test.txt');
+            fs.writeFileSync(singleSrc, 'posix-payload', 'utf8');
+            const posixUp = createCaptureIo();
+            expect(await runCli(['cp', singleSrc, 'vfs:/scratch/posix-dir/', '--url', srv.baseUrl, '--json'], { ...posixUp.io, configPath })).toBe(0);
+            expect(JSON.parse(posixUp.getOut()).copied[0].dest).toBe('vfs:/scratch/posix-dir/posix-test.txt');
+
+            const posixLocalDir = path.join(localTmp, 'posix-down');
+            fs.mkdirSync(posixLocalDir, { recursive: true });
+            const posixDown = createCaptureIo();
+            expect(await runCli(['cp', 'vfs:/scratch/posix-dir/posix-test.txt', posixLocalDir, '--url', srv.baseUrl, '--json'], { ...posixDown.io, configPath })).toBe(0);
+            expect(fs.readFileSync(path.join(posixLocalDir, 'posix-test.txt'), 'utf8')).toBe('posix-payload');
+
+            // cp onto VFS directory symlink (`vfs:/tmp` without trailing slash) and recursive copy from `vfs:/tmp`
+            const symUp = createCaptureIo();
+            expect(await runCli(['cp', singleSrc, 'vfs:/tmp', '--url', srv.baseUrl, '--json'], { ...symUp.io, configPath })).toBe(0);
+            expect(JSON.parse(symUp.getOut()).copied[0].dest).toBe('vfs:/tmp/posix-test.txt');
+
+            const symDownDir = path.join(localTmp, 'sym-down');
+            const symDown = createCaptureIo();
+            expect(await runCli(['cp', '-r', 'vfs:/tmp', symDownDir, '--url', srv.baseUrl, '--json'], { ...symDown.io, configPath })).toBe(0);
+            expect(fs.readFileSync(path.join(symDownDir, 'posix-test.txt'), 'utf8')).toBe('posix-payload');
+
+            // searchSkills reads full output from spilledPath when bash output spills (>400 lines / >32KB) and cleans up
+            const bigSkillLines = ['---', 'name: spill-probe', 'description: Spill probe skill', '---'];
+            for (let i = 1; i <= 500; i += 1) {
+                bigSkillLines.push(`SPILL_NEEDLE_TOKEN line number ${i} padding ${'x'.repeat(40)}`);
+            }
+            const writeBigSkill = createCaptureIo(bigSkillLines.join('\n'));
+            expect(await runCli(['write', '/skills/global/spill-probe/SKILL.md', '--url', srv.baseUrl], { ...writeBigSkill.io, configPath })).toBe(0);
+
+            const spilledHitsRun = createCaptureIo();
+            expect(await runCli(['skill', 'search', 'SPILL_NEEDLE_TOKEN', '--url', srv.baseUrl, '--json'], { ...spilledHitsRun.io, configPath })).toBe(0);
+            const spilledHits = JSON.parse(spilledHitsRun.getOut()).hits;
+            expect(spilledHits).toHaveLength(500);
+            expect(spilledHits[0].line).toBe(5);
+            expect(spilledHits[499].line).toBe(504);
+
+            const toolOutList = createCaptureIo();
+            expect(await runCli(['ls', '/scratch/tool-outputs', '--url', srv.baseUrl, '--json'], { ...toolOutList.io, configPath })).toBe(0);
+            expect(JSON.parse(toolOutList.getOut()).entries).toEqual([]);
+
+            // tx commit/diff/undo inherit --turn without repeating positional turnId
+            const tx2Begin = createCaptureIo();
+            expect(await runCli(['tx', 'begin', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Begin.io, configPath })).toBe(0);
+            const tx2Edit = createCaptureIo();
+            expect(await runCli([
+                'edit', '/settings/global_variables.json',
+                '--old', '"greeting": "hello-default-user"',
+                '--new', '"greeting": "via-env-turn"',
+                '--turn', 'cli_tx_2',
+                '--url', srv.baseUrl,
+            ], { ...tx2Edit.io, configPath })).toBe(0);
+            const tx2Commit = createCaptureIo();
+            expect(await runCli(['tx', 'commit', '--turn', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Commit.io, configPath })).toBe(0);
+            expect(JSON.parse(tx2Commit.getOut()).changes).toHaveLength(1);
+            const tx2Diff = createCaptureIo();
+            expect(await runCli(['tx', 'diff', '--turn', 'cli_tx_2', '--url', srv.baseUrl], { ...tx2Diff.io, configPath })).toBe(0);
+            expect(tx2Diff.getOut()).toContain('+greeting: via-env-turn');
+            const tx2Undo = createCaptureIo();
+            expect(await runCli(['undo', '--turn', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Undo.io, configPath })).toBe(0);
+            expect(JSON.parse(tx2Undo.getOut()).ok).toBe(true);
+
+            // `api -d` fails loudly on invalid JSON instead of silently degrading to raw string
+            const badJsonApi = createCaptureIo();
+            expect(await runCli(['api', 'POST', '/api/ai/vfs/stat', '-d', '{invalid-json', '--url', srv.baseUrl], { ...badJsonApi.io, configPath })).toBe(1);
+            expect(badJsonApi.getErr()).toMatch(/valid JSON/i);
+        } finally {
+            await srv.close();
+        }
+    });
+
+    test('CLI and MCP download real binary JPEG bytes from app_capture attachment.path, propagate page ok:false as exit 1, and block cp/OAuth attacks', async () => {
+        const srv = await startRealServer({ tmpRoot, enableAccounts: false });
+        const configPath = path.join(localTmp, 'capture-config.json');
+        const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+        srv.testAttachments.set('shot-123.jpeg', { mimeType: 'image/jpeg', buffer: jpegBytes });
+
+        // Inject a stub Page Bridge handler onto the real hub
+        const origRequestPageAction = srv.hub.requestPageAction.bind(srv.hub);
+        srv.hub.requestPageAction = async (_handle, { action }) => {
+            if (action === 'app_capture') {
+                return {
+                    ok: true,
+                    width: 1280,
+                    height: 800,
+                    summary: 'Captured 1280x800 JPEG',
+                    attachment: {
+                        path: '/user/images/_ai_attachments/shot-123.jpeg',
+                        mimeType: 'image/jpeg',
+                        name: 'shot-123.jpeg',
+                    },
+                };
+            }
+            if (action === 'app_evaluate') {
+                return { ok: false, code: 'invalid_args', message: 'Missing code' };
+            }
+            return origRequestPageAction(_handle, { action });
+        };
+
+        try {
+            // CLI app_capture --out writes actual binary JPEG bytes (not JSON!)
+            const outJpg = path.join(localTmp, 'captured.jpg');
+            const capRun = createCaptureIo();
+            expect(await runCli(['page', 'app_capture', '--out', outJpg, '--url', srv.baseUrl, '--json'], { ...capRun.io, configPath })).toBe(0);
+            expect(Buffer.compare(fs.readFileSync(outJpg), jpegBytes)).toBe(0);
+            const capMeta = JSON.parse(capRun.getOut());
+            expect(capMeta.bytes).toBe(jpegBytes.length);
+            expect(capMeta.mimeType).toBe('image/jpeg');
+
+            // CLI page action returning { ok: false } exits with code 1
+            const badPageRun = createCaptureIo();
+            expect(await runCli(['page', 'app_evaluate', '--url', srv.baseUrl], { ...badPageRun.io, configPath })).toBe(1);
+            expect(JSON.parse(badPageRun.getOut()).ok).toBe(false);
+
+            // MCP luker_page_action app_capture returns real image content block from attachment.path
+            const lukerClient = createLukerClient({ url: srv.baseUrl });
+            const mcpServer = createLukerMcpServer({ client: lukerClient, version: '1.0.0-test' });
+            const mcpClient = new Client({ name: 'capture-harness', version: '1.0.0' });
+            const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+            await Promise.all([mcpServer.connect(serverTransport), mcpClient.connect(clientTransport)]);
+            try {
+                const mcpCap = await mcpClient.callTool({
+                    name: 'luker_page_action',
+                    arguments: { action: 'app_capture', params: {} },
+                });
+                expect(mcpCap.content[0]).toEqual({
+                    type: 'image',
+                    mimeType: 'image/jpeg',
+                    data: jpegBytes.toString('base64'),
+                });
+            } finally {
+                await mcpClient.close();
+                await mcpServer.close();
+            }
+
+            // Client-side cp path traversal protection blocks .. and out-of-prefix entries
+            const safeRoot = path.join(localTmp, 'safe-dest');
+            fs.mkdirSync(safeRoot, { recursive: true });
+            expect(() => resolveSafeLocalChild(safeRoot, '../escape.txt')).toThrow(/traversal/i);
+            expect(() => resolveSafeLocalChild(safeRoot, 'sub\\..\\escape.txt')).toThrow(/unsafe/i);
+
+            const evilClient = {
+                stat: async () => ({ kind: 'directory' }),
+                list: async () => ({
+                    entries: [{ path: '/scratch/dir/../../escaped.txt', name: '../../escaped.txt', kind: 'file' }],
+                }),
+                readRaw: async () => ({ buffer: Buffer.from('pwned') }),
+            };
+            await expect(copyEndpoint(evilClient, {
+                src: 'vfs:/scratch/dir',
+                dest: safeRoot,
+                recursive: true,
+            })).rejects.toThrow(/traversal|out-of-prefix/i);
+
+            // discoverOAuthServer rejects cross-origin metadata and fails cleanly on 404 (no silent fallback)
+            const crossOriginClient = createLukerClient({
+                url: 'https://luker.example.com',
+                fetchFn: async () => new Response(JSON.stringify({
+                    issuer: 'https://evil.example',
+                    device_authorization_endpoint: 'https://evil.example/authorize',
+                    token_endpoint: 'https://evil.example/token',
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+            });
+            await expect(crossOriginClient.discoverOAuthServer()).rejects.toThrow(/does not match configured Luker server/i);
+
+            const missingDiscoveryClient = createLukerClient({
+                url: 'https://luker.example.com',
+                fetchFn: async () => new Response('Not Found', { status: 404 }),
+            });
+            await expect(missingDiscoveryClient.discoverOAuthServer()).rejects.toThrow(/HTTP 404/);
+        } finally {
+            await srv.close();
+        }
+    });
+
+    test('multi-user PAT CLI enforces strict admin-only gating on backend diagnostics', async () => {
+        const srv = await startRealServer({ tmpRoot, enableAccounts: true });
+        const configPath = path.join(localTmp, 'multi-config.json');
+        try {
+            const adminPat = await createApiToken('boss', { label: 'admin-cli' });
+            const userPat = await createApiToken('alice', { label: 'user-cli' });
+
+            // Regular user: can read own data, but backend diagnostics & storageEngine are strictly blocked
+            const userEnvRun = createCaptureIo();
+            expect(await runCli(['env', '--url', srv.baseUrl, '--token', userPat.token, '--json'], { ...userEnvRun.io, configPath })).toBe(0);
+            const userEnv = JSON.parse(userEnvRun.getOut());
+            expect(userEnv.isAdmin).toBe(false);
+            expect(userEnv.storageEngine).toBeUndefined();
+
+            const userPerfRun = createCaptureIo();
+            expect(await runCli(['perf', 'backend', '--url', srv.baseUrl, '--token', userPat.token], { ...userPerfRun.io, configPath })).toBe(1);
+            expect(userPerfRun.getErr()).toMatch(/403|eacces|administrator/i);
+
+            const userHeapApiRun = createCaptureIo();
+            expect(await runCli(['api', 'GET', '/api/debug/capture/memory', '--url', srv.baseUrl, '--token', userPat.token], { ...userHeapApiRun.io, configPath })).toBe(1);
+            expect(userHeapApiRun.getErr()).toMatch(/403|admin only/i);
+
+            // Admin user: full backend diagnostics accessible
+            const adminPerfRun = createCaptureIo();
+            expect(await runCli(['perf', 'backend', '--url', srv.baseUrl, '--token', adminPat.token], { ...adminPerfRun.io, configPath })).toBe(0);
+            const adminPerf = JSON.parse(adminPerfRun.getOut());
+            expect(adminPerf.storage.ok).toBe(true);
+            expect(typeof adminPerf.runtime.pid).toBe('number');
+        } finally {
+            await srv.close();
+        }
+    });
+
+    test('MCP server exposes 7 primitive tools and resources over JSON-RPC with TurnLedger revert', async () => {
+        const srv = await startRealServer({ tmpRoot, enableAccounts: true });
+        try {
+            const adminPat = await createApiToken('boss', { label: 'mcp-client' });
+            const lukerClient = createLukerClient({
+                url: srv.baseUrl,
+                token: adminPat.token,
+                sessionId: 'mcp-test-session',
+            });
+            const mcpServer = createLukerMcpServer({ client: lukerClient, version: '1.0.0-test' });
+            const mcpClient = new Client({ name: 'test-harness', version: '1.0.0' });
+            const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+            await Promise.all([
+                mcpServer.connect(serverTransport),
+                mcpClient.connect(clientTransport),
+            ]);
+
+            try {
+                const toolsRes = await mcpClient.listTools();
+                expect(toolsRes.tools.map((t) => t.name)).toEqual(MCP_TOOL_DEFINITIONS.map((t) => t.name));
+                expect(toolsRes.tools).toHaveLength(7);
+
+                const resList = await mcpClient.listResources();
+                expect(resList.resources.map((r) => r.uri)).toEqual(['luker://env', 'luker://skills/index']);
+
+                const envRes = await mcpClient.readResource({ uri: 'luker://env' });
+                expect(JSON.parse(envRes.contents[0].text).isAdmin).toBe(true);
+
+                const skillsIdxRes = await mcpClient.readResource({ uri: 'luker://skills/index' });
+                const mcpSkills = JSON.parse(skillsIdxRes.contents[0].text).skills;
+                expect(mcpSkills.some((s) => s.name === 'orchestrator' && s.scope === 'extension')).toBe(true);
+
+                const orchSkillRes = await mcpClient.readResource({ uri: 'luker://skills/extensions/orchestrator/orchestrator/SKILL.md' });
+                expect(orchSkillRes.contents[0].text).toContain('getExtensionApi(\'orchestrator\')');
+
+                // Begin turn -> edit -> bash verify -> finalize -> revert
+                const beginOut = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'begin', turn_id: 'mcp_turn_1' },
+                });
+                expect(beginOut.isError).toBeFalsy();
+
+                const editOut = await mcpClient.callTool({
+                    name: 'luker_vfs_edit',
+                    arguments: {
+                        path: '/settings/global_variables.json',
+                        old_string: '"greeting": "hello-boss"',
+                        new_string: '"greeting": "hello-mcp"',
+                        turn_id: 'mcp_turn_1',
+                    },
+                });
+                expect(JSON.parse(editOut.content[0].text).ok).toBe(true);
+
+                const bashOut = await mcpClient.callTool({
+                    name: 'luker_vfs_bash',
+                    arguments: { command: 'jq -r .greeting /settings/global_variables.json' },
+                });
+                expect(JSON.parse(bashOut.content[0].text).stdout.trim()).toBe('hello-mcp');
+
+                const finOut = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'finalize', turn_id: 'mcp_turn_1' },
+                });
+                expect(JSON.parse(finOut.content[0].text).changes).toHaveLength(1);
+
+                const revOut = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'revert', turn_id: 'mcp_turn_1' },
+                });
+                expect(JSON.parse(revOut.content[0].text).ok).toBe(true);
+
+                const readAfter = await mcpClient.callTool({
+                    name: 'luker_vfs_read',
+                    arguments: { path: '/settings/global_variables.json' },
+                });
+                expect(readAfter.content[0].text).toContain('"greeting": "hello-boss"');
+            } finally {
+                await mcpClient.close();
+                await mcpServer.close();
+            }
+        } finally {
+            await srv.close();
+        }
+    });
+
+    test('luker-cli two-step RFC 8628 auth login keeps secrets out of stdout and skill install writes harness SKILL.md', async () => {
+        defaultDeviceAuthManager.clear();
+        const srv = await startRealServer({ tmpRoot, enableAccounts: true });
+        const configPath = path.join(localTmp, 'device-cli-config.json');
+        const fakeHome = path.join(localTmp, 'fake-home');
+        fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+        try {
+            // Step 1: non-interactive AI starts device authorization
+            const startRun = createCaptureIo();
+            expect(await runCli(['auth', 'login', 'start', '--url', srv.baseUrl, '--json'], { ...startRun.io, configPath })).toBe(0);
+            const startData = JSON.parse(startRun.getOut());
+            expect(startData.status).toBe('pending');
+            expect(startData.userCode).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+            expect(startData.verificationUriComplete).toContain(`/device-auth?user_code=${encodeURIComponent(startData.userCode)}`);
+            // device_code must never leak to stdout
+            expect(startData.deviceCode).toBeUndefined();
+            expect(startData.device_code).toBeUndefined();
+
+            // Step 2: finish before browser approval returns exit code 2 (pending)
+            const earlyFinish = createCaptureIo();
+            expect(await runCli(['auth', 'login', 'finish', '--json'], { ...earlyFinish.io, configPath })).toBe(2);
+            expect(JSON.parse(earlyFinish.getOut()).status).toBe('pending');
+
+            // Step 3: browser user logs in as Boss and approves the user_code
+            const jar = new Map();
+            const absorb = (res) => {
+                for (const raw of res.headers.getSetCookie()) {
+                    const pair = raw.split(';')[0];
+                    const eq = pair.indexOf('=');
+                    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+                }
+            };
+            const jarHeader = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+
+            const csrfRes = await fetch(`${srv.baseUrl}/csrf-token`);
+            const csrfToken = (await csrfRes.json()).token;
+            absorb(csrfRes);
+            const loginRes = await fetch(`${srv.baseUrl}/__test/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Cookie: jarHeader(), 'x-csrf-token': csrfToken },
+                body: JSON.stringify({ handle: 'boss' }),
+            });
+            expect(loginRes.ok).toBe(true);
+            absorb(loginRes);
+
+            const approveRes = await fetch(`${srv.baseUrl}/api/users/device-auth/approve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Cookie: jarHeader(), 'x-csrf-token': csrfToken },
+                body: JSON.stringify({ user_code: startData.userCode, label: 'Agent Harness' }),
+            });
+            expect(approveRes.ok).toBe(true);
+
+            // Step 4: finish claims token silently and saves to 0600 config without printing secret
+            const finishRun = createCaptureIo();
+            expect(await runCli(['auth', 'login', 'finish', '--json'], { ...finishRun.io, configPath })).toBe(0);
+            const finishText = finishRun.getOut();
+            expect(finishText).not.toContain('lkr_');
+            const finishData = JSON.parse(finishText);
+            expect(finishData.ok).toBe(true);
+            expect(finishData.handle).toBe('boss');
+            expect(finishData.isAdmin).toBe(true);
+
+            // Saved config now works transparently with no --token flag
+            const envRun = createCaptureIo();
+            expect(await runCli(['env', '--json'], { ...envRun.io, configPath })).toBe(0);
+            expect(JSON.parse(envRun.getOut()).isAdmin).toBe(true);
+
+            // Skill installer writes to ~/.agents and detected ~/.claude when --target all
+            const installRun = createCaptureIo();
+            expect(await runCli(['skill', 'install', '--target', 'all', '--json'], {
+                ...installRun.io,
+                configPath,
+                homeDir: fakeHome,
+            })).toBe(0);
+            const installData = JSON.parse(installRun.getOut());
+            expect(installData.installed.map((i) => i.target)).toEqual(['agents', 'claude']);
+            const installedSkill = fs.readFileSync(path.join(fakeHome, '.claude', 'skills', 'luker-cli', 'SKILL.md'), 'utf8');
+            expect(installedSkill).toContain('luker-cli auth login start');
+        } finally {
+            await srv.close();
+        }
+    });
+});

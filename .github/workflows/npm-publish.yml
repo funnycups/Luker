@@ -60,7 +60,14 @@ jobs:
       - name: Dry-run package archive
         run: npm pack --dry-run --allow-directory=all
 
-  publish-npm:
+      - name: Stage @funnycups/luker-cli package
+        run: node scripts/stage-cli-package.mjs
+
+      - name: Dry-run @funnycups/luker-cli package archive
+        working-directory: packages/luker-cli
+        run: npm pack --dry-run
+
+  publish-luker:
     if: github.repository == 'funnycups/Luker'
     needs: verify
     runs-on: ubuntu-latest
@@ -84,7 +91,44 @@ jobs:
         run: npm version "${PUBLISH_VERSION}" --no-git-tag-version --allow-same-version
 
       # https://github.com/npm/cli/issues/9755
-      - name: Publish package to npm
+      - name: Publish @funnycups/luker to npm
         env:
           DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
-        run: npm publish --access public --tag "${DIST_TAG}" --allow-directory=all
+          PUBLISH_VERSION: ${{ needs.verify.outputs.publish_version }}
+        run: |
+          if npm view "@funnycups/luker@${PUBLISH_VERSION}" version >/dev/null 2>&1; then
+            echo "@funnycups/luker@${PUBLISH_VERSION} already published; skipping."
+            exit 0
+          fi
+          npm publish --access public --tag "${DIST_TAG}" --allow-directory=all
+
+  publish-luker-cli:
+    if: github.repository == 'funnycups/Luker'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PUBLISH_REF }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Stage @funnycups/luker-cli package
+        env:
+          PUBLISH_VERSION: ${{ needs.verify.outputs.publish_version }}
+        run: node scripts/stage-cli-package.mjs --version "${PUBLISH_VERSION}"
+
+      - name: Publish @funnycups/luker-cli to npm
+        working-directory: packages/luker-cli
+        env:
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          PUBLISH_VERSION: ${{ needs.verify.outputs.publish_version }}
+        run: |
+          if npm view "@funnycups/luker-cli@${PUBLISH_VERSION}" version >/dev/null 2>&1; then
+            echo "@funnycups/luker-cli@${PUBLISH_VERSION} already published; skipping."
+            exit 0
+          fi
+          npm publish --access public --tag "${DIST_TAG}"

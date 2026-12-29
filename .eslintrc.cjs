@@ -136,7 +136,7 @@ module.exports = {
             },
         },
         {
-            files: ['src/**/*.mjs', 'scripts/**/*.mjs'],
+            files: ['src/**/*.mjs', 'scripts/**/*.mjs', 'packages/**/*.mjs'],
             parserOptions: {
                 sourceType: 'module',
             },

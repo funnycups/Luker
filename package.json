@@ -44,6 +44,7 @@
         "@jimp/wasm-png": "^1.6.0",
         "@jimp/wasm-webp": "^1.6.0",
         "@lezer/json": "^1.0.3",
+        "@modelcontextprotocol/sdk": "^1.32.3",
         "@mozilla/readability": "^0.6.0",
         "@npmcli/arborist": "9.9.2",
         "@popperjs/core": "^2.11.8",
@@ -162,6 +163,7 @@
         "index.d.ts",
         "src/",
         "default/",
+        "skills/luker-cli/",
         "public/",
         "!public/scripts/extensions/third-party/**",
         "public/scripts/extensions/third-party/.gitkeep",
@@ -202,7 +204,8 @@
         "native:test": "ctest --test-dir native-core/build --output-on-failure"
     },
     "bin": {
-        "luker": "src/server-global.js"
+        "luker": "src/server-global.js",
+        "luker-cli": "src/cli/index.js"
     },
     "rules": {
         "no-path-concat": "off",

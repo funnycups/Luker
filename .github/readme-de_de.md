@@ -54,6 +54,14 @@ Direkt in der **Workbench** integriert und über die **AI**-Schaltfläche in den
 
 → [AI-Assistant-Dokumentation](https://luker.cups.moe/advanced/workbench/ai-assistant)
 
+### CLI & MCP — externe KI-Agenten mit dem laufenden Server verbinden
+
+Das schlanke eigenständige Paket `@funnycups/luker-cli` kommt ohne Server-Abhängigkeiten aus (`npm i -g @funnycups/luker-cli` oder `npx -y @funnycups/luker-cli`). `luker-cli` und der integrierte stdio-MCP-Server (`luker-cli mcp`) verbinden sich direkt mit einem laufenden Luker-Server und nutzen dasselbe serverseitige virtuelle Dateisystem, dieselbe Browser-Seitenbrücke und dasselbe transaktionale Drei-Wege-Undo wie der integrierte **AI Assistant**. Externe AI-Agent-Harnesses wie Claude Code, Codex und OpenCode sowie beliebige MCP-Clients lesen und bearbeiten damit unter den Rechten deines aktuellen Kontos Charakterkarten, Weltbücher, Presets, Memory Graph und Chat-Status, führen serverseitige Sandbox-Suchen sowie bidirektionale Dateisynchronisierung aus und prüfen Anfrage-Logs sowie Leistungsmetriken.
+
+Im lokalen Einzelbenutzermodus erfolgt der Loopback-CSRF-Handshake automatisch; Remote- und Mehrbenutzer-Bereitstellungen unterstützen die standardisierte RFC-8628-Geräteautorisierung im Browser, sodass `luker-cli auth login` und Drittanbieter-Clients per Ein-Klick-Freigabe auf der Bestätigungsseite persönliche Zugriffstoken mit unabhängigem Lebenszyklus erhalten — zusätzlich zur manuellen Verwaltung in den Kontoeinstellungen, während Server-Logs und Backend-Leistungsdiagnosen strikt Administratoren vorbehalten bleiben. Mit `luker-cli skill install` oder `npx skills add funnycups/Luker` installierst du den Harness-Skill, und `luker-cli mcp print-config` gibt direkt ein fertiges `mcpServers`-Konfigurationssnippet für deinen Client aus.
+
+→ [CLI- und MCP-Dokumentation](https://luker.cups.moe/advanced/workbench/cli-and-mcp)
+
 ### Memory Graph — deine Charaktere erinnern sich wirklich
 
 Ein Langzeitgedächtnis auf Basis eines Wissensgraphen. Chat-Inhalte werden zu typisierten Knoten verdichtet (Charaktere, Orte, Ereignisse, Handlungsstränge), die untereinander verknüpft sind. Vor einer Antwort durchläuft LLM- oder RAG-Recall den Graphen und injiziert die relevantesten Erinnerungen — wenn die Hauptfigur an einen früher besuchten Ort zurückkehrt, werden längst abwesende Figuren und Details präzise erinnert.

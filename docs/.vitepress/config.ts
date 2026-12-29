@@ -209,6 +209,7 @@ const zhCNSidebar = [
         items: [
           { text: '概览与配置', link: '/zh-CN/advanced/workbench/' },
           { text: 'AI 问问', link: '/zh-CN/advanced/workbench/ai-assistant' },
+          { text: 'CLI 与 MCP 服务', link: '/zh-CN/advanced/workbench/cli-and-mcp' },
         ],
       },
       { text: '记忆图', link: '/zh-CN/advanced/memory-graph' },
@@ -309,6 +310,7 @@ const zhCNSidebar = [
     items: [
       { text: '前端插件开发', link: '/zh-CN/development/frontend-plugin' },
       { text: '后端插件开发', link: '/zh-CN/development/server-plugin' },
+      { text: '设备授权与个人访问令牌', link: '/zh-CN/development/device-auth' },
       {
         text: 'Extension API 参考',
         collapsed: true,
@@ -480,6 +482,7 @@ const zhTWSidebar = [
         items: [
           { text: '概覽與設定', link: '/zh-TW/advanced/workbench/' },
           { text: 'AI 問問', link: '/zh-TW/advanced/workbench/ai-assistant' },
+          { text: 'CLI 與 MCP 服務', link: '/zh-TW/advanced/workbench/cli-and-mcp' },
         ],
       },
       { text: '記憶圖', link: '/zh-TW/advanced/memory-graph' },
@@ -580,6 +583,7 @@ const zhTWSidebar = [
     items: [
       { text: '前端外掛開發', link: '/zh-TW/development/frontend-plugin' },
       { text: '後端外掛開發', link: '/zh-TW/development/server-plugin' },
+      { text: '裝置授權與個人存取權杖', link: '/zh-TW/development/device-auth' },
       {
         text: 'Extension API 參考',
         collapsed: true,
@@ -751,6 +755,7 @@ const enSidebar = [
         items: [
           { text: 'Overview & Setup', link: '/advanced/workbench/' },
           { text: 'AI Assistant', link: '/advanced/workbench/ai-assistant' },
+          { text: 'CLI & MCP Server', link: '/advanced/workbench/cli-and-mcp' },
         ],
       },
       { text: 'Memory Graph', link: '/advanced/memory-graph' },
@@ -851,6 +856,7 @@ const enSidebar = [
     items: [
       { text: 'Frontend Plugin Development', link: '/development/frontend-plugin' },
       { text: 'Server Plugin Development', link: '/development/server-plugin' },
+      { text: 'Device Authorization & PAT API', link: '/development/device-auth' },
       {
         text: 'Extension API Reference',
         collapsed: true,

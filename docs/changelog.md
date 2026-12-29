@@ -8,8 +8,23 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+### Documentation
+
+- Added the [CLI & MCP Server](/advanced/workbench/cli-and-mcp) and [Device Authorization & PAT API](/development/device-auth) guides, updated the [AI Assistant](/advanced/workbench/ai-assistant), [Frontend Plugin Development](/development/frontend-plugin), and [Server Plugin Development](/development/server-plugin) documentation, and added CLI and MCP highlights across the localized GitHub READMEs.
+
+### Workbench
+
+- Added the `luker-cli` command-line client, standalone `@funnycups/luker-cli` npm package, built-in stdio MCP server, and harness skill installer reusing the server virtual filesystem, browser Page Bridge, and TurnLedger three-way undo for external AI coding harnesses and MCP clients.
+- Added virtual filesystem endpoints for raw binary transfer, directory listing, move/rename, and turn enumeration alongside runtime stats, active generation tracking, and administrator-only server performance diagnostics.
+- Added the `VFS_MUTATED` frontend event so extensions subscribe to virtual filesystem mutations and refresh live state without reloading.
+
+### Skills
+
+- Supported declaring skill directories in frontend extension `manifest.json` files, projecting enabled extension skills read-only into the virtual filesystem skill index for AI Assistant, `luker-cli`, and MCP clients, and bundled extension skills for Multi-Agent Orchestrator and Memory Graph.
+
 ### Platform
 
+- Added per-user Personal Access Token management under Account → API Tokens, RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and standalone `/device-auth` browser approval, and administrator-only restrictions on backend logs, server performance diagnostics, server runtime sources, server configuration, and heap capture endpoints in multi-user mode.
 - Fixed mobile chat scroll positions jumping upward when dismissing the on-screen keyboard, switching back from the background, or resizing viewports in browsers without scroll anchoring.
 - Fixed an upstream response mismatch on new solo chat reads that caused third-party extensions inspecting chat loads to treat new chats as failed reads and block saving.
 

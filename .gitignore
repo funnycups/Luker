@@ -87,3 +87,9 @@ tests/node_modules
 native-core/build/
 
 recordings/
+
+# Generated staging artifacts for standalone @funnycups/luker-cli package
+packages/luker-cli/src/
+packages/luker-cli/skills/
+packages/luker-cli/LICENSE
+packages/luker-cli/*.tgz

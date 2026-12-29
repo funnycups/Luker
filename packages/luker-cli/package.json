@@ -1,0 +1,44 @@
+{
+    "name": "@funnycups/luker-cli",
+    "version": "2.11.0-beta.2",
+    "description": "Lightweight CLI and stdio MCP server for Luker",
+    "type": "module",
+    "license": "AGPL-3.0",
+    "publishConfig": {
+        "access": "public"
+    },
+    "engines": {
+        "node": ">= 24"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/funnycups/Luker.git",
+        "directory": "packages/luker-cli"
+    },
+    "homepage": "https://luker.cups.moe/advanced/workbench/cli-and-mcp",
+    "bugs": {
+        "url": "https://github.com/funnycups/Luker/issues"
+    },
+    "keywords": [
+        "luker",
+        "cli",
+        "mcp",
+        "model-context-protocol",
+        "roleplay",
+        "ai-agent"
+    ],
+    "bin": {
+        "luker-cli": "bin/luker-cli.mjs"
+    },
+    "files": [
+        "bin/",
+        "src/",
+        "skills/",
+        "README.md",
+        "LICENSE"
+    ],
+    "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.3",
+        "yargs": "^17.7.1"
+    }
+}
