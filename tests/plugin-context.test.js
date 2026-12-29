@@ -1712,7 +1712,7 @@ describe.each([
     test('handle-only owner ({ handle } without directories) enters runGatedWrite and notifies dirtyListener across all 8 domain services', async () => {
         const handleOnlyOwner = { handle };
 
-        const assertGatedAndDirty = async (label, runOp, { expectDirty = true } = {}) => {
+        const assertGatedAndDirty = async (label, runOp, { expectDirty = 1 } = {}) => {
             const dirtyBefore = dirtyEvents.length;
             const releaseWriter = await acquireWriter(directories.root);
             let completedWhileWriterHeld = false;
@@ -1724,7 +1724,8 @@ describe.each([
             expect(completedWhileWriterHeld).toBe(false);
             releaseWriter();
             const result = await pending;
-            expect(dirtyEvents.length).toBe(expectDirty ? dirtyBefore + 1 : dirtyBefore);
+            const expectedDelta = expectDirty === true ? 1 : (expectDirty === false ? 0 : expectDirty);
+            expect(dirtyEvents.length).toBe(dirtyBefore + expectedDelta);
             return result;
         };
 
@@ -1761,13 +1762,14 @@ describe.each([
             context.trash.restoreTrashEntry(handleOnlyOwner, staged.tokenId));
         expect(fs.existsSync(stageFile)).toBe(true);
 
-        // context.ai handle-only owner: persistent write gate + directory reads + turn revert
-        await assertGatedAndDirty('ai.writeFile', () =>
+        // context.ai handle-only owner: persistent write gate (+ implicit turn persist) + directory reads + turn revert
+        const implicitWrite = await assertGatedAndDirty('ai.writeFile', () =>
             context.ai.writeFile(handleOnlyOwner, {
                 sessionId: 'handle-ai-sess',
                 path: '/settings/global_variables.json',
                 content: JSON.stringify({ handle_ai_k: 'v' }),
-            }));
+            }), { expectDirty: 2 });
+        expect(implicitWrite.turnId).toMatch(/^auto_/);
         const handleLs = await context.ai.execBash(handleOnlyOwner, {
             sessionId: 'handle-ai-sess',
             command: 'ls /character/by-avatar',

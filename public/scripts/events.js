@@ -156,6 +156,8 @@ export const event_types = {
     CHAT_WRITE_CONFLICT: 'chat_write_conflict',
     /** Broadcast after `rehydrateMutations` applies one or more server-side VFS mutations. Payload: `{ mutations, applied }`. */
     VFS_MUTATED: 'ai_vfs_mutated',
+    /** Broadcast when server-side TurnLedger records a checkpointed, finalized, or reverted turn. Payload: `{ event, turn, sourceTabId }`. */
+    AI_TURN_UPDATED: 'ai_turn_updated',
 };
 
 export const eventSource = new EventEmitter([event_types.APP_READY, event_types.APP_INITIALIZED]);

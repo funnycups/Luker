@@ -12,6 +12,7 @@ import { getAdminSettings, getEffectiveUserQuotaBytes, getUserTotalStorageBytes 
 import { compare as diffJsonPatch } from '../../public/scripts/util/fast-json-patch.js';
 import { getSettings } from '../settings/service.js';
 import { InvalidArgumentError } from '../storage/errors.js';
+import { isStorageInitialized } from '../storage/index.js';
 import { evictStorageUsageCache } from '../users/quota-middleware.js';
 import { getConfigValue } from '../util.js';
 import { executeVfsBash } from './bash-runner.js';
@@ -611,13 +612,49 @@ export function createAiService({
         };
     }
 
+    function emitTurnUpdated(handle, { event, turn = null, sourceTabId = null } = {}) {
+        if (typeof pageBridgeHub?.broadcastTurnEvent !== 'function') return;
+        pageBridgeHub.broadcastTurnEvent(handle, { event, turn, sourceTabId });
+    }
+
+    async function readLightTurnDescriptor(owner, turnId) {
+        if (!turnId || typeof turnLedger?.getTurnSummary !== 'function') return null;
+        try {
+            const summary = await turnLedger.getTurnSummary(owner, turnId);
+            if (!summary) return null;
+            return {
+                turnId: summary.turnId,
+                sessionId: summary.sessionId,
+                source: summary.source || '',
+                status: summary.status,
+                startedAt: summary.startedAt || null,
+                updatedAt: summary.updatedAt || null,
+                finalizedAt: summary.finalizedAt || null,
+                revertedAt: summary.revertedAt || null,
+                revertedResourceIds: Array.isArray(summary.revertedResourceIds) ? summary.revertedResourceIds : [],
+                changes: Array.isArray(summary.changes)
+                    ? summary.changes.map(c => ({
+                        resourceId: c.resourceId,
+                        path: c.path,
+                        label: c.label,
+                        action: c.action,
+                    }))
+                    : [],
+            };
+        } catch {
+            return null;
+        }
+    }
+
     async function withVfsSession(owner, {
         sessionId = '',
         turnId = null,
         tabId = null,
+        source = '',
         attachments = undefined,
         signal = null,
         trackMutations = true,
+        autoTurn = true,
         enforceQuota = true,
         createScratch = trackMutations,
     } = {}, fn) {
@@ -680,24 +717,48 @@ export function createAiService({
             }
             : null;
 
+        let effectiveTurnId = turnId;
+        let implicitTurnActive = false;
+        if (
+            trackMutations
+            && autoTurn
+            && !effectiveTurnId
+            && isStorageInitialized()
+            && Boolean(resolvedOwner?.directories?.root)
+            && typeof turnLedger?.beginTurn === 'function'
+            && typeof turnLedger?.finalizeTurn === 'function'
+        ) {
+            const autoId = `auto_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+            turnLedger.beginTurn(resolvedOwner, {
+                sessionId,
+                turnId: autoId,
+                tabId: tabId || activeTabContext?.tabId || null,
+                source,
+            });
+            effectiveTurnId = autoId;
+            implicitTurnActive = true;
+        }
+
         let turnOpAdmitted = null;
-        if (trackMutations && turnId) {
+        if (trackMutations && effectiveTurnId) {
             if (typeof turnLedger?.enterTurnOperation === 'function') {
                 const admission = await turnLedger.enterTurnOperation(resolvedOwner, {
                     sessionId,
-                    turnId,
+                    turnId: effectiveTurnId,
                 });
                 turnOpAdmitted = admission.active;
             } else if (typeof turnLedger?.beginTurnOperation === 'function') {
-                turnOpAdmitted = turnLedger.beginTurnOperation(resolvedOwner.handle, turnId) !== false;
+                turnOpAdmitted = turnLedger.beginTurnOperation(resolvedOwner.handle, effectiveTurnId) !== false;
             }
         }
 
+        let fnResult;
+        let fnSucceeded = false;
         try {
             const vfs = createLukerVfs({
                 owner: resolvedOwner,
                 sessionId,
-                turnId,
+                turnId: effectiveTurnId,
                 turnOpAdmitted,
                 activeTabContext,
                 turnLedger,
@@ -711,27 +772,36 @@ export function createAiService({
                     if (event) mutations.push(event);
                 },
             });
-            const result = await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
+            fnResult = await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
             if (trackMutations && enforceQuota && sid && sessionScratches.has(scratchKey(resolvedOwner.handle, sid))) {
                 await enforceUserScratchQuota(resolvedOwner, scratchKey(resolvedOwner.handle, sid), { preScratchBytes });
             }
-            return result;
+            fnSucceeded = true;
         } finally {
             try {
                 if (trackMutations && (mutations.length > 0 || (sid && sessionScratches.has(scratchKey(owner.handle, sid))))) {
                     evictStorageUsageCache(owner.handle);
                 }
                 if (
-                    trackMutations
+                    !implicitTurnActive
+                    && trackMutations
                     && mutations.length > 0
-                    && turnId
+                    && effectiveTurnId
                     && turnOpAdmitted === true
                     && typeof turnLedger?.checkpointTurn === 'function'
-                    && (typeof turnLedger.hasActiveTurn !== 'function' || turnLedger.hasActiveTurn(resolvedOwner, turnId))
-                    && (typeof turnLedger.isTurnFinalizing !== 'function' || !turnLedger.isTurnFinalizing(resolvedOwner, turnId))
+                    && (typeof turnLedger.hasActiveTurn !== 'function' || turnLedger.hasActiveTurn(resolvedOwner, effectiveTurnId))
+                    && (typeof turnLedger.isTurnFinalizing !== 'function' || !turnLedger.isTurnFinalizing(resolvedOwner, effectiveTurnId))
                 ) {
                     try {
-                        await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId });
+                        const cp = await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId: effectiveTurnId });
+                        if (Array.isArray(cp?.changes) && cp.changes.length > 0) {
+                            const desc = await readLightTurnDescriptor(resolvedOwner, effectiveTurnId);
+                            emitTurnUpdated(resolvedOwner.handle, {
+                                event: 'checkpointed',
+                                turn: desc,
+                                sourceTabId: tabId || activeTabContext?.tabId || null,
+                            });
+                        }
                     } catch (cpErr) {
                         console.error('[ai-service] Failed to persist incremental turn checkpoint:', cpErr?.message || cpErr);
                     }
@@ -756,21 +826,47 @@ export function createAiService({
                 }
             } finally {
                 if (turnOpAdmitted === true && typeof turnLedger?.endTurnOperation === 'function') {
-                    turnLedger.endTurnOperation(owner.handle, turnId, {
+                    turnLedger.endTurnOperation(owner.handle, effectiveTurnId, {
                         isTabConnected: (tid) => Boolean(pageBridgeHub.getTabContext(owner.handle, tid)),
                     });
                 }
+                if (implicitTurnActive && effectiveTurnId) {
+                    try {
+                        const fin = await turnLedger.finalizeTurn(resolvedOwner, { sessionId, turnId: effectiveTurnId });
+                        if (Array.isArray(fin?.changes) && fin.changes.length > 0) {
+                            const desc = await readLightTurnDescriptor(resolvedOwner, effectiveTurnId);
+                            emitTurnUpdated(resolvedOwner.handle, {
+                                event: 'finalized',
+                                turn: desc,
+                                sourceTabId: tabId || activeTabContext?.tabId || null,
+                            });
+                            if (
+                                fnSucceeded
+                                && fnResult
+                                && typeof fnResult === 'object'
+                                && !Array.isArray(fnResult)
+                                && !Buffer.isBuffer(fnResult)
+                                && !Object.hasOwn(fnResult, 'turnId')
+                            ) {
+                                fnResult = { ...fnResult, turnId: effectiveTurnId };
+                            }
+                        }
+                    } catch (finErr) {
+                        console.error('[ai-service] Failed to finalize implicit turn:', finErr?.message || finErr);
+                    }
+                }
             }
         }
+        return fnResult;
     }
 
-    function beginTurn(owner, { sessionId = '', turnId, tabId = null, attachments = undefined } = {}) {
+    function beginTurn(owner, { sessionId = '', turnId, tabId = null, source = '', attachments = undefined } = {}) {
         assertOwner(owner);
         const resolvedTabId = (typeof tabId === 'string' && tabId.trim()) ? tabId.trim() : null;
         const mounted = attachments !== undefined
             ? setSessionAttachments(owner, sessionId, attachments)
             : getSessionAttachments(owner.handle, sessionId);
-        const begun = turnLedger.beginTurn(owner, { sessionId, turnId, tabId: resolvedTabId });
+        const begun = turnLedger.beginTurn(owner, { sessionId, turnId, tabId: resolvedTabId, source });
         return {
             ...begun,
             attachments: toPublicAttachmentManifest(mounted),
@@ -779,7 +875,13 @@ export function createAiService({
 
     async function checkpointTurn(owner, { sessionId, turnId } = {}) {
         assertOwner(owner);
-        return await turnLedger.checkpointTurn(normalizeVfsOwner(owner), { sessionId, turnId });
+        const resolvedOwner = normalizeVfsOwner(owner);
+        const result = await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId });
+        if (Array.isArray(result?.changes) && result.changes.length > 0) {
+            const desc = await readLightTurnDescriptor(resolvedOwner, result.turnId);
+            emitTurnUpdated(resolvedOwner.handle, { event: 'checkpointed', turn: desc });
+        }
+        return result;
     }
 
     async function listTurns(owner) {
@@ -794,13 +896,19 @@ export function createAiService({
 
     async function finalizeTurn(owner, { sessionId, turnId } = {}) {
         assertOwner(owner);
-        return await turnLedger.finalizeTurn(normalizeVfsOwner(owner), { sessionId, turnId });
+        const resolvedOwner = normalizeVfsOwner(owner);
+        const result = await turnLedger.finalizeTurn(resolvedOwner, { sessionId, turnId });
+        if (Array.isArray(result?.changes) && result.changes.length > 0) {
+            const desc = await readLightTurnDescriptor(resolvedOwner, result.turnId);
+            emitTurnUpdated(resolvedOwner.handle, { event: 'finalized', turn: desc });
+        }
+        return result;
     }
 
     async function revertTurn(owner, { turnId, resourceIds, tabId = null } = {}) {
         assertOwner(owner);
         const resolvedOwner = normalizeVfsOwner(owner);
-        return await withVfsSession(resolvedOwner, { tabId, enforceQuota: false, createScratch: false }, async (vfs) => {
+        const result = await withVfsSession(resolvedOwner, { tabId, autoTurn: false, enforceQuota: false, createScratch: false }, async (vfs) => {
             return await turnLedger.revertTurn(resolvedOwner, {
                 turnId,
                 resourceIds,
@@ -809,10 +917,19 @@ export function createAiService({
                 applyResourceState: (payload) => vfs.applyResourceState(payload),
             });
         });
+        if (result?.ok) {
+            const desc = await readLightTurnDescriptor(resolvedOwner, turnId);
+            emitTurnUpdated(resolvedOwner.handle, {
+                event: 'reverted',
+                turn: desc,
+                sourceTabId: tabId ?? null,
+            });
+        }
+        return result;
     }
 
-    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, callId, command, cwd = '/', signal = null, executionLimits = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs, scratchFs) => {
+    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, callId, command, cwd = '/', signal = null, executionLimits = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs, scratchFs) => {
             return await executeVfsBash({ vfs, scratchFs, command, cwd, callId, signal, executionLimits });
         });
     }
@@ -823,17 +940,18 @@ export function createAiService({
         });
     }
 
-    async function editFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, old_string, new_string, replace_all = false, edits, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+    async function editFile(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, path, old_string, new_string, replace_all = false, edits, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs) => {
             return await editVfsFile(vfs, { path, old_string, new_string, replace_all, edits });
         });
     }
 
-    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content = '', delete: isDelete = false, recursive = false, force = false, signal = null } = {}) {
+    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, path, content = '', delete: isDelete = false, recursive = false, force = false, signal = null } = {}) {
         return await withVfsSession(owner, {
             sessionId,
             turnId,
             tabId,
+            source,
             attachments,
             signal,
             enforceQuota: !isDelete,
@@ -855,23 +973,24 @@ export function createAiService({
         });
     }
 
-    async function moveFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, src, dest, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+    async function moveFile(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, src, dest, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs) => {
             return await moveVfsPath(vfs, { src, dest });
         });
     }
 
-    async function mkdir(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, recursive = false, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+    async function mkdir(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, path, recursive = false, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs) => {
             return await mkdirVfsPath(vfs, { path, recursive });
         });
     }
 
-    async function removeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, recursive = false, force = false, signal = null } = {}) {
+    async function removeFile(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, path, recursive = false, force = false, signal = null } = {}) {
         return await withVfsSession(owner, {
             sessionId,
             turnId,
             tabId,
+            source,
             attachments,
             signal,
             enforceQuota: false,
@@ -887,8 +1006,8 @@ export function createAiService({
         });
     }
 
-    async function writeBinary(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
+    async function writeBinary(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, path, content, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs) => {
             return await writeVfsBinary(vfs, { path, content });
         });
     }

@@ -93,6 +93,17 @@ function sendAiError(err, res) {
     res.status(500).json({ error: 'ai_error', message: err?.message || String(err) });
 }
 
+function sourceFromRequest(req) {
+    if (typeof req?.body?.source === 'string' && req.body.source.trim()) {
+        return req.body.source.trim();
+    }
+    if (typeof req?.query?.source === 'string' && req.query.source.trim()) {
+        return req.query.source.trim();
+    }
+    const header = typeof req?.get === 'function' ? req.get('x-luker-source') : '';
+    return typeof header === 'string' ? header.trim() : '';
+}
+
 /**
  * Create the Express router mounted at `/api/ai`.
  *
@@ -105,7 +116,8 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments } = req.body || {};
-            const result = aiService.beginTurn(owner, { sessionId, turnId, tabId, attachments });
+            const source = sourceFromRequest(req);
+            const result = aiService.beginTurn(owner, { sessionId, turnId, tabId, source, attachments });
             res.json(result);
         } catch (err) {
             sendAiError(err, res);
@@ -175,10 +187,12 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, callId, command, cwd } = req.body || {};
+            const source = sourceFromRequest(req);
             const result = await aiService.execBash(owner, {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 callId,
                 command,
@@ -221,6 +235,7 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, path, old_string, new_string, replace_all, edits } = req.body || {};
+            const source = sourceFromRequest(req);
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -228,6 +243,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 path,
                 old_string,
@@ -249,6 +265,7 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, path, content, delete: isDelete, recursive, force } = req.body || {};
+            const source = sourceFromRequest(req);
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -256,6 +273,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 path,
                 content,
@@ -320,6 +338,7 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, src, dest } = req.body || {};
+            const source = sourceFromRequest(req);
             if (!isScratchPath(src) || !isScratchPath(dest)) {
                 assertWritable();
             }
@@ -327,6 +346,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 src,
                 dest,
@@ -345,6 +365,7 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, path, recursive = false } = req.body || {};
+            const source = sourceFromRequest(req);
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -352,6 +373,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 path,
                 recursive,
@@ -370,6 +392,7 @@ export function createAiRouter(aiService = defaultAiService) {
         try {
             const owner = ownerFromRequest(req);
             const { sessionId, turnId, tabId, attachments, path, recursive = false, force = false } = req.body || {};
+            const source = sourceFromRequest(req);
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -377,6 +400,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 attachments,
                 path,
                 recursive,
@@ -425,6 +449,7 @@ export function createAiRouter(aiService = defaultAiService) {
             const sessionId = typeof req.query?.sessionId === 'string' ? req.query.sessionId : String(req.get('x-luker-session-id') || '');
             const turnId = typeof req.query?.turnId === 'string' ? req.query.turnId : (req.get('x-luker-turn-id') || null);
             const tabId = typeof req.query?.tabId === 'string' ? req.query.tabId : (req.get('x-luker-tab-id') || null);
+            const source = sourceFromRequest(req);
             if (!isScratchPath(rawPath)) {
                 assertWritable();
             }
@@ -439,6 +464,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                source,
                 path: rawPath,
                 content: req.body,
                 signal,

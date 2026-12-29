@@ -1,4 +1,6 @@
-import { InvalidArgumentError, NotFoundError } from '../storage/errors.js';
+import crypto from 'node:crypto';
+
+import { ConflictError, InvalidArgumentError, NotFoundError } from '../storage/errors.js';
 import { getNamedDocRepo, isStorageInitialized } from '../storage/index.js';
 import { assertSafeRepoName, assertSafeRepoNameShape } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
@@ -17,6 +19,55 @@ const GLOBAL_STATE_BUCKET = 'globalStates';
 const TURN_INDEX_DOC_NAME = `${RESERVED_LEDGER_PREFIX}index`;
 // downstream-limit(storage): SQLite and filesystem globalStates retention ceiling bounding per-user turn snapshot growth and LAN sync pack size
 const DEFAULT_MAX_STORED_TURNS = 100;
+const VALID_TURN_STATUSES = new Set(['in_progress', 'finalized', 'partially_reverted', 'reverted']);
+
+function normalizeTurnStatus(rawStatus, fallback = 'finalized') {
+    const clean = String(rawStatus || '').trim();
+    return VALID_TURN_STATUSES.has(clean) ? clean : fallback;
+}
+
+function normalizeTurnSource(rawSource) {
+    if (typeof rawSource !== 'string') return '';
+    return rawSource.trim();
+}
+
+function turnConflictError(code, message, details = undefined) {
+    const err = new ConflictError(code, details);
+    err.message = message;
+    return err;
+}
+
+function generateAutoTurnId() {
+    return `turn_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function summarizeRecordsForIndex(records) {
+    if (!Array.isArray(records)) return [];
+    const out = [];
+    for (const rec of records) {
+        if (!rec || typeof rec.resourceId !== 'string' || !rec.resourceId) continue;
+        out.push({
+            resourceId: rec.resourceId,
+            path: String(rec.path || ''),
+            label: String(rec.label || rec.path || rec.resourceId),
+            action: rec.action === 'add' || rec.action === 'delete' ? rec.action : 'modify',
+        });
+    }
+    return out;
+}
+
+function normalizeRevertedResourceIds(rawIds) {
+    if (!Array.isArray(rawIds)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const id of rawIds) {
+        const clean = String(id || '').trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+    }
+    return out;
+}
 
 function assertValidOwner(owner, { requireUserRoot = false } = {}) {
     if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
@@ -280,6 +331,7 @@ export function createTurnLedgerManager({
         const hydrated = {
             handle: owner.handle,
             sessionId: persistedSessionId,
+            source: normalizeTurnSource(turnDoc.source),
             turnId: canonicalTurnId,
             tabId: typeof turnDoc.tabId === 'string' && turnDoc.tabId ? turnDoc.tabId : null,
             startedAt: turnDoc.startedAt || new Date().toISOString(),
@@ -289,6 +341,8 @@ export function createTurnLedgerManager({
             finalizing: false,
             drainWaiters: [],
             persistedOnDisk: true,
+            revertedResourceIds: normalizeRevertedResourceIds(turnDoc.revertedResourceIds),
+            revertedAt: turnDoc.revertedAt || null,
             mutations,
         };
         activeTurns.set(key, hydrated);
@@ -380,7 +434,7 @@ export function createTurnLedgerManager({
         const canonicalTurnId = validateTurnId(turnId);
         const entry = activeTurns.get(activeTurnKey(owner.handle, canonicalTurnId));
         if (!entry || (!allowFinalizing && entry.finalizing)) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+            throw turnConflictError('turn_not_active', `turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
         }
     }
 
@@ -443,19 +497,24 @@ export function createTurnLedgerManager({
 
     /**
      * Initialize an in-memory active turn tracker for the given owner and turnId.
+     * Auto-generates a safe turnId when omitted.
      *
      * @param {{ handle: string, directories?: { root?: string } }} owner
-     * @param {{ sessionId?: string, turnId: string, tabId?: string | null }} params
+     * @param {{ sessionId?: string, turnId?: string, tabId?: string | null, source?: string }} params
      */
-    function beginTurn(owner, { sessionId = '', turnId, tabId = null } = {}) {
+    function beginTurn(owner, { sessionId = '', turnId, tabId = null, source = '' } = {}) {
         assertValidOwner(owner);
-        const canonicalTurnId = validateTurnId(turnId);
+        const rawTurnId = (turnId === undefined || turnId === null || (typeof turnId === 'string' && turnId.trim() === ''))
+            ? generateAutoTurnId()
+            : turnId;
+        const canonicalTurnId = validateTurnId(rawTurnId);
         const key = activeTurnKey(owner.handle, canonicalTurnId);
         if (activeTurns.has(key)) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is already active`);
+            throw turnConflictError('turn_already_active', `turn-ledger: turn "${canonicalTurnId}" is already active`);
         }
 
         const normalizedSessionId = String(sessionId ?? '');
+        const normalizedSource = normalizeTurnSource(source);
         if (normalizedSessionId) {
             for (const [staleKey, staleEntry] of activeTurns.entries()) {
                 if (
@@ -476,6 +535,7 @@ export function createTurnLedgerManager({
         const entry = {
             handle: owner.handle,
             sessionId: normalizedSessionId,
+            source: normalizedSource,
             turnId: canonicalTurnId,
             tabId: tabId ?? null,
             startedAt,
@@ -485,12 +545,15 @@ export function createTurnLedgerManager({
             finalizing: false,
             drainWaiters: [],
             persistedOnDisk: false,
+            revertedResourceIds: [],
+            revertedAt: null,
             mutations: new Map(),
         };
         activeTurns.set(key, entry);
 
         return {
             sessionId: entry.sessionId,
+            source: entry.source,
             turnId: entry.turnId,
             tabId: entry.tabId,
             startedAt: entry.startedAt,
@@ -526,7 +589,7 @@ export function createTurnLedgerManager({
         const key = activeTurnKey(owner.handle, canonicalTurnId);
         const activeTurn = activeTurns.get(key);
         if (!activeTurn) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+            throw turnConflictError('turn_not_active', `turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
         }
 
         const existing = activeTurn.mutations.get(resourceId);
@@ -591,15 +654,22 @@ export function createTurnLedgerManager({
 
         const canonicalTurnId = activeTurn.turnId;
         const ts = timestamp || new Date().toISOString();
+        const source = normalizeTurnSource(activeTurn.source);
+        const revertedResourceIds = normalizeRevertedResourceIds(activeTurn.revertedResourceIds);
+        const revertedAt = activeTurn.revertedAt || null;
+        const indexChanges = summarizeRecordsForIndex(persistedRecords);
         const turnDoc = {
             version: 1,
             turnId: canonicalTurnId,
             sessionId: activeTurn.sessionId,
+            source,
             tabId: activeTurn.tabId,
             status,
             startedAt: activeTurn.startedAt,
             updatedAt: ts,
             finalizedAt: status === 'finalized' ? ts : null,
+            revertedAt,
+            revertedResourceIds,
             records: persistedRecords,
         };
 
@@ -618,9 +688,14 @@ export function createTurnLedgerManager({
                     turns.push({
                         turnId: canonicalTurnId,
                         sessionId: activeTurn.sessionId,
+                        source,
                         status,
+                        startedAt: activeTurn.startedAt,
                         updatedAt: ts,
                         finalizedAt: status === 'finalized' ? ts : null,
+                        revertedAt,
+                        revertedResourceIds,
+                        changes: indexChanges,
                     });
 
                     while (turns.length > maxStoredTurns) {
@@ -697,7 +772,7 @@ export function createTurnLedgerManager({
         const key = activeTurnKey(owner.handle, canonicalTurnId);
         const activeTurn = await restoreActiveTurnFromDisk(owner, { sessionId, turnId: canonicalTurnId });
         if (!activeTurn) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+            throw turnConflictError('turn_not_active', `turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
         }
 
         const { changes, persistedRecords } = buildCoalescedTurnPayload(activeTurn);
@@ -739,10 +814,10 @@ export function createTurnLedgerManager({
         const key = activeTurnKey(owner.handle, canonicalTurnId);
         const activeTurn = await restoreActiveTurnFromDisk(owner, { sessionId, turnId: canonicalTurnId });
         if (!activeTurn) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+            throw turnConflictError('turn_not_active', `turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
         }
         if (activeTurn.finalizing) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is already finalizing for handle "${owner.handle}"`);
+            throw turnConflictError('turn_already_finalizing', `turn-ledger: turn "${canonicalTurnId}" is already finalizing for handle "${owner.handle}"`);
         }
 
         activeTurn.finalizing = true;
@@ -751,7 +826,7 @@ export function createTurnLedgerManager({
                 activeTurn.drainWaiters.push(resolve);
             });
             if (activeTurns.get(key) !== activeTurn) {
-                throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+                throw turnConflictError('turn_not_active', `turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
             }
         }
 
@@ -777,20 +852,53 @@ export function createTurnLedgerManager({
 
     async function listTurns(owner) {
         assertValidOwner(owner);
-        /** @type {Map<string, { turnId: string, sessionId: string, status: string, updatedAt: string | null, finalizedAt: string | null }>} */
+        /** @type {Map<string, { turnId: string, sessionId: string, source: string, status: string, startedAt: string | null, updatedAt: string | null, finalizedAt: string | null, revertedAt: string | null, revertedResourceIds: string[], changes: Array<{ resourceId: string, path: string, label: string, action: 'add' | 'modify' | 'delete' }> }>} */
         const merged = new Map();
 
         if (isStorageInitialized()) {
-            const existingIndex = await getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+            const repo = getNamedDocRepo();
+            const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
             if (Array.isArray(existingIndex?.turns)) {
                 for (const entry of existingIndex.turns) {
                     if (!entry || typeof entry.turnId !== 'string' || !entry.turnId) continue;
+                    let summaryChanges = Array.isArray(entry.changes) ? summarizeRecordsForIndex(entry.changes) : null;
+                    let source = normalizeTurnSource(entry.source);
+                    let startedAt = entry.startedAt || null;
+                    let status = normalizeTurnStatus(entry.status, 'finalized');
+                    let updatedAt = entry.updatedAt || entry.finalizedAt || null;
+                    let finalizedAt = entry.finalizedAt || null;
+                    let revertedAt = entry.revertedAt || null;
+                    let revertedResourceIds = normalizeRevertedResourceIds(entry.revertedResourceIds);
+
+                    if (summaryChanges === null) {
+                        const turnDoc = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(entry.turnId));
+                        if (turnDoc && Array.isArray(turnDoc.records)) {
+                            summaryChanges = summarizeRecordsForIndex(turnDoc.records);
+                            if (!source) source = normalizeTurnSource(turnDoc.source);
+                            if (!startedAt) startedAt = turnDoc.startedAt || null;
+                            status = normalizeTurnStatus(turnDoc.status, status);
+                            updatedAt = turnDoc.updatedAt || updatedAt || turnDoc.finalizedAt || null;
+                            finalizedAt = turnDoc.finalizedAt ?? finalizedAt;
+                            revertedAt = turnDoc.revertedAt ?? revertedAt;
+                            if (revertedResourceIds.length === 0) {
+                                revertedResourceIds = normalizeRevertedResourceIds(turnDoc.revertedResourceIds);
+                            }
+                        } else {
+                            summaryChanges = [];
+                        }
+                    }
+
                     merged.set(entry.turnId, {
                         turnId: entry.turnId,
                         sessionId: String(entry.sessionId || ''),
-                        status: String(entry.status || 'finalized'),
-                        updatedAt: entry.updatedAt || entry.finalizedAt || null,
-                        finalizedAt: entry.finalizedAt || null,
+                        source,
+                        status,
+                        startedAt,
+                        updatedAt,
+                        finalizedAt,
+                        revertedAt,
+                        revertedResourceIds,
+                        changes: summaryChanges,
                     });
                 }
             }
@@ -798,18 +906,24 @@ export function createTurnLedgerManager({
 
         for (const entry of activeTurns.values()) {
             if (entry.handle !== owner.handle) continue;
+            const { changes } = buildCoalescedTurnPayload(entry);
             merged.set(entry.turnId, {
                 turnId: entry.turnId,
                 sessionId: String(entry.sessionId || ''),
+                source: normalizeTurnSource(entry.source),
                 status: 'in_progress',
+                startedAt: entry.startedAt || null,
                 updatedAt: entry.startedAt || null,
                 finalizedAt: null,
+                revertedAt: entry.revertedAt || null,
+                revertedResourceIds: normalizeRevertedResourceIds(entry.revertedResourceIds),
+                changes: summarizeRecordsForIndex(changes),
             });
         }
 
         const turns = [...merged.values()].sort((a, b) => {
-            const ta = Date.parse(a.updatedAt || a.finalizedAt || '') || 0;
-            const tb = Date.parse(b.updatedAt || b.finalizedAt || '') || 0;
+            const ta = Date.parse(a.updatedAt || a.finalizedAt || a.startedAt || '') || 0;
+            const tb = Date.parse(b.updatedAt || b.finalizedAt || b.startedAt || '') || 0;
             return tb - ta;
         });
 
@@ -844,10 +958,13 @@ export function createTurnLedgerManager({
             return {
                 turnId: canonicalTurnId,
                 sessionId: activeTurn.sessionId,
+                source: normalizeTurnSource(activeTurn.source),
                 status: 'in_progress',
                 startedAt: activeTurn.startedAt,
                 updatedAt: new Date().toISOString(),
                 finalizedAt: null,
+                revertedAt: activeTurn.revertedAt || null,
+                revertedResourceIds: normalizeRevertedResourceIds(activeTurn.revertedResourceIds),
                 changes,
             };
         }
@@ -855,13 +972,21 @@ export function createTurnLedgerManager({
         if (!turnDoc || !Array.isArray(turnDoc.records)) {
             return null;
         }
+        const status = normalizeTurnStatus(turnDoc.status, 'finalized');
+        const persistedRevertedIds = normalizeRevertedResourceIds(turnDoc.revertedResourceIds);
+        const effectiveRevertedIds = status === 'reverted' && persistedRevertedIds.length === 0
+            ? turnDoc.records.map(r => r.resourceId).filter(Boolean)
+            : persistedRevertedIds;
         return {
             turnId: canonicalTurnId,
             sessionId: String(turnDoc.sessionId || ''),
-            status: turnDoc.status === 'in_progress' ? 'in_progress' : 'finalized',
+            source: normalizeTurnSource(turnDoc.source),
+            status,
             startedAt: turnDoc.startedAt || null,
             updatedAt: turnDoc.updatedAt || turnDoc.finalizedAt || null,
             finalizedAt: turnDoc.finalizedAt || null,
+            revertedAt: turnDoc.revertedAt || null,
+            revertedResourceIds: effectiveRevertedIds,
             changes: turnDoc.records.map(r => ({
                 resourceId: r.resourceId,
                 path: r.path,
@@ -907,14 +1032,31 @@ export function createTurnLedgerManager({
         if (!turnDoc || !Array.isArray(turnDoc.records)) {
             throw new NotFoundError('turn-ledger', { handle: owner.handle, turnId: canonicalTurnId });
         }
-        const turnKey = activeTurnKey(owner.handle, canonicalTurnId);
-        const liveEntry = activeTurns.get(turnKey);
-        if (liveEntry) {
-            activeTurns.delete(turnKey);
-            wakeDrainWaiters(liveEntry);
+
+        const allRecordIds = turnDoc.records.map(r => r.resourceId).filter(Boolean);
+        const recordIdSet = new Set(allRecordIds);
+        let filterSet = null;
+        if (Array.isArray(resourceIds)) {
+            const normalizedFilter = normalizeRevertedResourceIds(resourceIds);
+            if (normalizedFilter.length > 0) {
+                const unknownIds = normalizedFilter.filter(id => !recordIdSet.has(id));
+                if (unknownIds.length > 0) {
+                    throw new InvalidArgumentError(
+                        `turn-ledger: unknown resourceId(s) for turn "${canonicalTurnId}": ${unknownIds.join(', ')}`,
+                    );
+                }
+                filterSet = new Set(normalizedFilter);
+            }
         }
 
-        const filterSet = Array.isArray(resourceIds) ? new Set(resourceIds) : null;
+        const currentStatus = normalizeTurnStatus(turnDoc.status, 'finalized');
+        const persistedRevertedIds = normalizeRevertedResourceIds(turnDoc.revertedResourceIds);
+        const alreadyRevertedSet = new Set(
+            currentStatus === 'reverted' && persistedRevertedIds.length === 0
+                ? allRecordIds
+                : persistedRevertedIds,
+        );
+
         const targetRecords = (filterSet
             ? turnDoc.records.filter(r => filterSet.has(r.resourceId))
             : turnDoc.records
@@ -937,6 +1079,10 @@ export function createTurnLedgerManager({
                     const plannedWrites = new Set();
 
                     for (const record of targetRecords) {
+                        if (alreadyRevertedSet.has(record.resourceId)) {
+                            skippedNoop.push(record.resourceId);
+                            continue;
+                        }
                         const rawCurrent = await readResourceState(record);
                         const currentSnapshot = cloneSnapshot(record.kind, rawCurrent);
                         const outcome = computeThreeWayRevert({
@@ -1025,24 +1171,69 @@ export function createTurnLedgerManager({
                         reverted.push(payload.resourceId);
                     }
 
-                    if (conflicts.length === 0 && turnDoc.status === 'in_progress') {
-                        const revertedAt = new Date().toISOString();
-                        await repo.save(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId), {
-                            ...turnDoc,
-                            status: 'reverted',
-                            updatedAt: revertedAt,
-                        });
-                        const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
-                        if (Array.isArray(existingIndex?.turns)) {
-                            const nextTurns = existingIndex.turns.map(entry => (
-                                entry && entry.turnId === canonicalTurnId
-                                    ? { ...entry, status: 'reverted', updatedAt: revertedAt }
-                                    : entry
-                            ));
-                            await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
-                                version: 1,
-                                turns: nextTurns,
-                            });
+                    if (conflicts.length === 0) {
+                        const nextRevertedSet = new Set(alreadyRevertedSet);
+                        for (const rid of reverted) nextRevertedSet.add(rid);
+                        for (const rid of skippedNoop) nextRevertedSet.add(rid);
+                        const nextRevertedIds = allRecordIds.filter(id => nextRevertedSet.has(id));
+                        const allReverted = allRecordIds.length > 0 && nextRevertedIds.length === allRecordIds.length;
+                        const nextStatus = allReverted
+                            ? 'reverted'
+                            : (currentStatus === 'in_progress'
+                                ? 'in_progress'
+                                : (nextRevertedIds.length > 0 ? 'partially_reverted' : currentStatus));
+
+                        const turnKey = activeTurnKey(owner.handle, canonicalTurnId);
+                        const liveEntry = activeTurns.get(turnKey);
+                        if (liveEntry) {
+                            if (allReverted) {
+                                activeTurns.delete(turnKey);
+                                wakeDrainWaiters(liveEntry);
+                            } else {
+                                for (const rid of reverted) {
+                                    liveEntry.mutations.delete(rid);
+                                }
+                                liveEntry.revertedResourceIds = nextRevertedIds;
+                            }
+                        }
+
+                        const statusChanged = nextStatus !== currentStatus;
+                        const revertedIdsChanged = nextRevertedIds.length !== persistedRevertedIds.length
+                            || nextRevertedIds.some((id, i) => persistedRevertedIds[i] !== id);
+                        if (statusChanged || revertedIdsChanged) {
+                            const revertedAt = new Date().toISOString();
+                            if (liveEntry && !allReverted) {
+                                liveEntry.revertedAt = revertedAt;
+                            }
+                            const nextDoc = {
+                                ...turnDoc,
+                                status: nextStatus,
+                                updatedAt: revertedAt,
+                                revertedAt,
+                                revertedResourceIds: nextRevertedIds,
+                            };
+                            await repo.save(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId), nextDoc);
+                            const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+                            if (Array.isArray(existingIndex?.turns)) {
+                                const nextTurns = existingIndex.turns.map(entry => (
+                                    entry && entry.turnId === canonicalTurnId
+                                        ? {
+                                            ...entry,
+                                            status: nextStatus,
+                                            updatedAt: revertedAt,
+                                            revertedAt,
+                                            revertedResourceIds: nextRevertedIds,
+                                            changes: Array.isArray(entry.changes)
+                                                ? entry.changes
+                                                : summarizeRecordsForIndex(turnDoc.records),
+                                        }
+                                        : entry
+                                ));
+                                await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
+                                    version: 1,
+                                    turns: nextTurns,
+                                });
+                            }
                         }
                     }
                 },

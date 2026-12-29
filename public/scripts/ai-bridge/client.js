@@ -440,6 +440,23 @@ export function createAiBridgeClient(deps = {}) {
             return;
         }
 
+        if (frame.type === 'ai_turn_updated') {
+            const ctx = getCtx();
+            const eventName = ctx?.eventTypes?.AI_TURN_UPDATED || 'ai_turn_updated';
+            if (ctx?.eventSource && typeof ctx.eventSource.emit === 'function') {
+                try {
+                    await ctx.eventSource.emit(eventName, {
+                        event: String(frame.event || ''),
+                        turn: frame.turn ?? null,
+                        sourceTabId: frame.sourceTabId ?? null,
+                    });
+                } catch (err) {
+                    console.error('[ai-bridge] AI_TURN_UPDATED emit failed:', err);
+                }
+            }
+            return;
+        }
+
         if (frame.type === 'rpc_cancel') {
             const callId = String(frame.callId || '');
             const ctrl = inFlightRpcs.get(callId);

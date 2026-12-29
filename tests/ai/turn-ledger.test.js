@@ -646,4 +646,104 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
             { domain: 'settings', target: 'global_variables', action: 'write' },
         ]);
     });
+
+    test('tracks finalized full/partial revert state, prevents double-revert clobbering, and returns accurate status & index summaries', async () => {
+        const ledger = createTurnLedgerManager();
+        const begun = ledger.beginTurn(owner, { sessionId: 'sess-state', source: 'cli' });
+        expect(begun.turnId).toMatch(/^turn_/);
+        expect(begun.source).toBe('cli');
+
+        ledger.recordMutation(owner, {
+            turnId: begun.turnId,
+            resourceId: 'preset:openai:P1',
+            path: '/preset/openai/P1.json',
+            label: 'Preset P1',
+            kind: 'json',
+            readBefore: { existed: true, value: { temperature: 0.5 } },
+            readAfter: { existed: true, value: { temperature: 0.8 } },
+        });
+        ledger.recordMutation(owner, {
+            turnId: begun.turnId,
+            resourceId: 'preset:openai:P2',
+            path: '/preset/openai/P2.json',
+            label: 'Preset P2',
+            kind: 'json',
+            readBefore: { existed: true, value: { temperature: 0.6 } },
+            readAfter: { existed: true, value: { temperature: 0.9 } },
+        });
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-state', turnId: begun.turnId });
+
+        const listedBefore = await ledger.listTurns(owner);
+        const idxBefore = listedBefore.turns.find(t => t.turnId === begun.turnId);
+        expect(idxBefore).toMatchObject({
+            turnId: begun.turnId,
+            source: 'cli',
+            status: 'finalized',
+            revertedResourceIds: [],
+        });
+        expect(idxBefore.changes).toEqual([
+            { resourceId: 'preset:openai:P1', path: '/preset/openai/P1.json', label: 'Preset P1', action: 'modify' },
+            { resourceId: 'preset:openai:P2', path: '/preset/openai/P2.json', label: 'Preset P2', action: 'modify' },
+        ]);
+
+        const liveState = new Map([
+            ['preset:openai:P1', { existed: true, kind: 'json', value: { temperature: 0.8 } }],
+            ['preset:openai:P2', { existed: true, kind: 'json', value: { temperature: 0.9 } }],
+        ]);
+
+        // Rejects unknown resourceIds explicitly
+        await expect(ledger.revertTurn(owner, {
+            turnId: begun.turnId,
+            resourceIds: ['preset:openai:NOPE'],
+            readResourceState: async (rec) => liveState.get(rec.resourceId),
+            applyResourceState: async () => {},
+        })).rejects.toThrow(/unknown resourceId/i);
+
+        // Partial revert transitions status to partially_reverted
+        const partialRes = await ledger.revertTurn(owner, {
+            turnId: begun.turnId,
+            resourceIds: ['preset:openai:P1'],
+            readResourceState: async (rec) => liveState.get(rec.resourceId),
+            applyResourceState: async ({ resourceId, nextValue }) => {
+                liveState.set(resourceId, { existed: true, kind: 'json', value: nextValue });
+            },
+        });
+        expect(partialRes).toEqual({
+            ok: true,
+            reverted: ['preset:openai:P1'],
+            skippedNoop: [],
+            conflicts: [],
+        });
+        const partialSummary = await ledger.getTurnSummary(owner, begun.turnId);
+        expect(partialSummary.status).toBe('partially_reverted');
+        expect(partialSummary.revertedResourceIds).toEqual(['preset:openai:P1']);
+        expect(partialSummary.revertedAt).toBeTruthy();
+
+        // User manually edits P1 back to 0.8 after partial revert -> reverting remaining turn must NOT clobber P1 again
+        liveState.set('preset:openai:P1', { existed: true, kind: 'json', value: { temperature: 0.8 } });
+        const fullRes = await ledger.revertTurn(owner, {
+            turnId: begun.turnId,
+            readResourceState: async (rec) => liveState.get(rec.resourceId),
+            applyResourceState: async ({ resourceId, nextValue }) => {
+                liveState.set(resourceId, { existed: true, kind: 'json', value: nextValue });
+            },
+        });
+        expect(fullRes).toEqual({
+            ok: true,
+            reverted: ['preset:openai:P2'],
+            skippedNoop: ['preset:openai:P1'],
+            conflicts: [],
+        });
+        expect(liveState.get('preset:openai:P1').value).toEqual({ temperature: 0.8 });
+        expect(liveState.get('preset:openai:P2').value).toEqual({ temperature: 0.6 });
+
+        // Both getTurnSummary and listTurns faithfully report status === 'reverted'
+        const finalSummary = await ledger.getTurnSummary(owner, begun.turnId);
+        expect(finalSummary.status).toBe('reverted');
+        expect(finalSummary.revertedResourceIds).toEqual(['preset:openai:P1', 'preset:openai:P2']);
+        const listedAfter = await ledger.listTurns(owner);
+        const idxAfter = listedAfter.turns.find(t => t.turnId === begun.turnId);
+        expect(idxAfter.status).toBe('reverted');
+        expect(idxAfter.revertedResourceIds).toEqual(['preset:openai:P1', 'preset:openai:P2']);
+    });
 });

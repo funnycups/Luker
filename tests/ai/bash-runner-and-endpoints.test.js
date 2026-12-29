@@ -1172,7 +1172,8 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
                 old_string: '"alpha": "after-drop-2"',
                 new_string: '"alpha": "must-not-write"',
             });
-        expect(staleEdit.status).toBe(500);
+        expect(staleEdit.status).toBe(409);
+        expect(staleEdit.body.error).toBe('turn_not_active');
         expect(staleEdit.body.message).toMatch(/is not active/);
 
         const liveSettings = await getSettings(owner);
@@ -1271,7 +1272,48 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             .expect(200);
 
         const turnsRes = await request(app).get('/api/ai/turns').expect(200);
-        expect(turnsRes.body.turns.some((t) => t.turnId === 'turn-prim-1' && t.status === 'finalized')).toBe(true);
+        const primTurn = turnsRes.body.turns.find((t) => t.turnId === 'turn-prim-1');
+        expect(primTurn).toMatchObject({
+            turnId: 'turn-prim-1',
+            status: 'finalized',
+            changes: [
+                expect.objectContaining({ path: '/settings/global_variables.json', action: 'modify' }),
+            ],
+        });
+
+        // Persistent write without explicit turnId auto-records a single-step turn with source and supports revert
+        const implicitRes = await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-implicit',
+                source: 'cli',
+                path: '/settings/global_variables.json',
+                content: JSON.stringify({ alpha: 'implicit-auto' }, null, 2),
+            })
+            .expect(200);
+        expect(typeof implicitRes.body.turnId).toBe('string');
+        expect(implicitRes.body.turnId).toMatch(/^auto_/);
+
+        const turnsAfterImplicit = await request(app).get('/api/ai/turns').expect(200);
+        const autoTurn = turnsAfterImplicit.body.turns.find((t) => t.turnId === implicitRes.body.turnId);
+        expect(autoTurn).toMatchObject({
+            turnId: implicitRes.body.turnId,
+            source: 'cli',
+            status: 'finalized',
+            changes: [
+                expect.objectContaining({ path: '/settings/global_variables.json', action: 'modify' }),
+            ],
+        });
+
+        const revAuto = await request(app)
+            .post('/api/ai/turns/revert')
+            .send({ turnId: implicitRes.body.turnId })
+            .expect(200);
+        expect(revAuto.body.ok).toBe(true);
+        const summaryAfterRev = await request(app)
+            .get(`/api/ai/turns/${encodeURIComponent(implicitRes.body.turnId)}`)
+            .expect(200);
+        expect(summaryAfterRev.body.status).toBe('reverted');
     });
 
     test('gates backend server diagnostics strictly to admin/single-user while keeping user stats and generation views scoped per handle', async () => {

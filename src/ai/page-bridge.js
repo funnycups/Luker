@@ -328,6 +328,33 @@ export function createAiPageBridgeHub() {
     }
 
     /**
+     * Broadcast TurnLedger lifecycle updates (`checkpointed`, `finalized`,
+     * `reverted`) to all connected tabs for `handle`.
+     *
+     * @param {string} handle
+     * @param {{ event: string, turn?: Record<string, any> | null, sourceTabId?: string | null }} payload
+     */
+    function broadcastTurnEvent(handle, { event, turn = null, sourceTabId = null } = {}) {
+        const cleanEvent = String(event || '').trim();
+        if (!cleanEvent) return;
+        const userTabs = tabsByHandle.get(handle);
+        if (!userTabs || userTabs.size === 0) return;
+
+        const frame = {
+            type: 'ai_turn_updated',
+            event: cleanEvent,
+            sourceTabId: sourceTabId ?? null,
+            turn: turn ?? null,
+        };
+        const sentSockets = new Set();
+        for (const entry of userTabs.values()) {
+            if (sentSockets.has(entry.ws)) continue;
+            sentSockets.add(entry.ws);
+            sendJson(entry.ws, frame);
+        }
+    }
+
+    /**
      * Dispatch a cancellable Page RPC to the target browser tab (or the most
      * recently focused tab for `handle`). Never applies a wall-clock timeout.
      *
@@ -420,6 +447,7 @@ export function createAiPageBridgeHub() {
         attachSocket,
         getTabContext,
         broadcastMutations,
+        broadcastTurnEvent,
         requestPageAction,
         disconnectUser,
         addConnectListener,

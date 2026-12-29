@@ -2829,10 +2829,11 @@ export interface ServerPluginGroupsServiceApi {
 export interface ServerPluginAiApi {
     beginTurn(
         owner: PluginUserOwner,
-        params: {
+        params?: {
             sessionId?: string;
-            turnId: string;
+            turnId?: string;
             tabId?: string | null;
+            source?: string;
             attachments?: Array<{
                 path: string;
                 name?: string;
@@ -2841,8 +2842,9 @@ export interface ServerPluginAiApi {
                 kind?: 'image' | 'file';
             }>;
         },
-    ): {
+    ): Promise<{
         sessionId: string;
+        source: string;
         turnId: string;
         tabId: string | null;
         startedAt: string;
@@ -2854,14 +2856,24 @@ export interface ServerPluginAiApi {
             size: number;
             kind: 'image' | 'file';
         }>;
-    };
+    }>;
     listTurns(owner: PluginUserOwner): Promise<{
         turns: Array<{
             turnId: string;
             sessionId: string;
-            status: string;
+            source: string;
+            status: 'in_progress' | 'finalized' | 'partially_reverted' | 'reverted' | string;
+            startedAt: string | null;
             updatedAt: string | null;
             finalizedAt: string | null;
+            revertedAt: string | null;
+            revertedResourceIds: string[];
+            changes: Array<{
+                resourceId: string;
+                path: string;
+                label: string;
+                action: 'add' | 'modify' | 'delete';
+            }>;
         }>;
     }>;
     getTurnSummary(
@@ -2870,10 +2882,13 @@ export interface ServerPluginAiApi {
     ): Promise<{
         turnId: string;
         sessionId: string;
-        status: string;
+        source: string;
+        status: 'in_progress' | 'finalized' | 'partially_reverted' | 'reverted' | string;
         startedAt: string | null;
         updatedAt: string | null;
         finalizedAt: string | null;
+        revertedAt: string | null;
+        revertedResourceIds: string[];
         changes: Array<{
             resourceId: string;
             path: string;
@@ -2916,6 +2931,7 @@ export interface ServerPluginAiApi {
             sessionId?: string;
             turnId?: string | null;
             tabId?: string | null;
+            source?: string;
             callId?: string;
             command: string;
             cwd?: string;
@@ -2928,6 +2944,7 @@ export interface ServerPluginAiApi {
         spilledPath?: string;
         totalBytes: number;
         totalLines: number;
+        turnId?: string;
     }>;
     readFile(
         owner: PluginUserOwner,
@@ -2953,6 +2970,7 @@ export interface ServerPluginAiApi {
             sessionId?: string;
             turnId?: string | null;
             tabId?: string | null;
+            source?: string;
             path: string;
             old_string?: string;
             new_string?: string;

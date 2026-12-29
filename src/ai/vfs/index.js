@@ -9,6 +9,7 @@ import { encodeScopePath } from '../../skills/scope.js';
 import { normalizeExtKeyForMatch } from './extension-skills.js';
 import { getChat, getChatState } from '../../chats/service.js';
 import { getSettings } from '../../settings/service.js';
+import { ConflictError } from '../../storage/errors.js';
 import { getStorageEngine } from '../../storage/index.js';
 import { getTrashEntryStatus, restoreTrashEntry } from '../../trash/service.js';
 import {
@@ -391,7 +392,9 @@ export function createLukerVfs({
         if (!ctx.turnLedger || !ctx.turnId) return;
         if (mountName === 'runtime' || mountName === 'attachments') return;
         if (ctx.turnOpAdmitted === false) {
-            throw new Error(`turn-ledger: turn "${ctx.turnId}" is not active for handle "${ctx.owner.handle}"`);
+            const err = new ConflictError('turn_not_active', { turnId: ctx.turnId });
+            err.message = `turn-ledger: turn "${ctx.turnId}" is not active for handle "${ctx.owner.handle}"`;
+            throw err;
         }
         if (typeof ctx.turnLedger.assertActiveTurn === 'function') {
             ctx.turnLedger.assertActiveTurn(ctx.owner, ctx.turnId, {
