@@ -202,6 +202,7 @@ const TRANSIENT_OR_UNSYNCED_ROUTES = new Set([
 
 // Auth/account metadata and server-wide admin operations (never mutate per-user synced files).
 const ACCOUNT_AND_ADMIN_GLOBAL_ROUTES = new Set([
+    'DELETE /api/users/tokens/:id',
     'POST /api/users/announcements/create',
     'POST /api/users/announcements/delete',
     'POST /api/users/announcements/me/mark-read',
@@ -215,6 +216,8 @@ const ACCOUNT_AND_ADMIN_GLOBAL_ROUTES = new Set([
     'POST /api/users/create',
     'POST /api/users/delete',
     'POST /api/users/demote',
+    'POST /api/users/device-auth/approve',
+    'POST /api/users/device-auth/deny',
     'POST /api/users/disable',
     'POST /api/users/enable',
     'POST /api/users/import/config',
@@ -232,6 +235,7 @@ const ACCOUNT_AND_ADMIN_GLOBAL_ROUTES = new Set([
     'POST /api/users/settings/save',
     'POST /api/users/storage/migrate',
     'POST /api/users/storage/migrate/reset',
+    'POST /api/users/tokens',
     'POST /api/users/update/ring',
     'POST /api/users/update/start',
     'POST /api/users/whats-new/ack',

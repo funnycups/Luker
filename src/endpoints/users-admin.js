@@ -37,6 +37,7 @@ import {
     evictStorageUsageCache,
     ensurePublicDirectoriesExist,
     endAllUserSessions,
+    revokeAllApiTokensForHandle,
 } from '../users.js';
 import { evictMfaCacheForHandle } from './users-public.js';
 import { evictResetCacheForHandle } from './users-private.js';
@@ -1337,6 +1338,7 @@ router.post('/delete', requireAdminMiddleware, async (request, response, next) =
             await purgeUserTrash(trashTarget, targetHandle);
             clearIdempotencyStoreForHandle(targetHandle);
             DataMaidService.clearTokensForHandle(targetHandle);
+            await revokeAllApiTokensForHandle(targetHandle);
 
             await storage.removeItem(toAvatarKey(targetHandle));
             await storage.removeItem(userKey);

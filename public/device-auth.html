@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <base href="/">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, viewport-fit=cover, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="darkreader-lock">
+    <link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">
+    <link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">
+    <script type="module" src="scripts/favicon-theme.js"></script>
+    <link href="webfonts/NotoSans/stylesheet.css" rel="stylesheet">
+    <link href="webfonts/NotoSansMono/stylesheet.css" rel="stylesheet">
+    <title>Authorize External Client — Luker</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --da-font: "Inter", "SF Pro Text", "Noto Sans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            --da-mono: "JetBrains Mono", "SF Mono", "Noto Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+            --da-bg: #f1f3f2;
+            --da-surface: #fcfcfb;
+            --da-surface-2: #f3f4f2;
+            --da-raised: #ffffff;
+            --da-border: rgba(30, 40, 50, 0.1);
+            --da-border-strong: rgba(30, 40, 50, 0.18);
+            --da-text: #22262c;
+            --da-muted: #5c636e;
+            --da-faint: #8f959f;
+            --da-accent: #13a68b;
+            --da-accent-hover: #0f8e77;
+            --da-accent-soft: rgba(19, 166, 139, 0.1);
+            --da-accent-border: rgba(19, 166, 139, 0.34);
+            --da-accent-text: #ffffff;
+            --da-amber-bg: rgba(214, 145, 0, 0.1);
+            --da-amber-border: rgba(199, 131, 0, 0.28);
+            --da-amber-text: #8c5a00;
+            --da-danger: #d4553f;
+            --da-danger-soft: rgba(212, 85, 63, 0.08);
+            --da-ok: #138a67;
+            --da-shadow: 0 24px 60px -20px rgba(20, 25, 40, 0.18), 0 0 0 1px rgba(20, 25, 40, 0.07);
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                color-scheme: dark;
+                --da-bg: #141a26;
+                --da-surface: #1c2433;
+                --da-surface-2: #212a3b;
+                --da-raised: #283245;
+                --da-border: rgba(200, 220, 255, 0.1);
+                --da-border-strong: rgba(200, 220, 255, 0.18);
+                --da-text: #e7ecf4;
+                --da-muted: #a3afc2;
+                --da-faint: #717d92;
+                --da-accent: #4fd1b9;
+                --da-accent-hover: #3dc0a8;
+                --da-accent-soft: rgba(79, 209, 185, 0.13);
+                --da-accent-border: rgba(79, 209, 185, 0.38);
+                --da-accent-text: #07261f;
+                --da-amber-bg: rgba(242, 187, 79, 0.13);
+                --da-amber-border: rgba(242, 187, 79, 0.32);
+                --da-amber-text: #f6cf7a;
+                --da-danger: #f08a7c;
+                --da-danger-soft: rgba(240, 138, 124, 0.12);
+                --da-ok: #5be0b6;
+                --da-shadow: 0 30px 80px -20px rgba(5, 10, 20, 0.65), 0 0 0 1px rgba(200, 220, 255, 0.09);
+            }
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px 16px;
+            background:
+                radial-gradient(circle at 20% 15%, var(--da-accent-soft), transparent 45%),
+                var(--da-bg);
+            color: var(--da-text);
+            font-family: var(--da-font);
+            font-size: 14px;
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .da-card {
+            width: 100%;
+            max-width: 456px;
+            background: var(--da-surface);
+            border-radius: 16px;
+            padding: 26px 26px 24px;
+            box-shadow: var(--da-shadow);
+        }
+
+        .da-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding-bottom: 16px;
+            margin-bottom: 18px;
+            border-bottom: 1px solid var(--da-border);
+        }
+
+        .da-brand img {
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
+            flex-shrink: 0;
+            filter: invert(1);
+        }
+
+        @media (prefers-color-scheme: dark) {
+            .da-brand img {
+                filter: none;
+            }
+        }
+
+        .da-brand-text {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+
+        .da-brand h1 {
+            margin: 0;
+            font-size: 1.05rem;
+            font-weight: 650;
+            letter-spacing: -0.01em;
+            color: var(--da-text);
+        }
+
+        .da-brand-sub {
+            font-size: 0.78rem;
+            color: var(--da-faint);
+            font-family: var(--da-mono);
+        }
+
+        .da-lead {
+            margin: 0 0 14px;
+            color: var(--da-muted);
+            font-size: 0.88rem;
+        }
+
+        .da-code-pill {
+            font-family: var(--da-mono);
+            font-size: 1.75rem;
+            font-weight: 700;
+            letter-spacing: 0.16em;
+            text-align: center;
+            padding: 15px 14px;
+            border-radius: 12px;
+            background: var(--da-accent-soft);
+            border: 1px dashed var(--da-accent-border);
+            color: var(--da-accent);
+            margin: 0 0 18px;
+            user-select: all;
+        }
+
+        .da-meta {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            gap: 9px 16px;
+            font-size: 0.86rem;
+            padding: 13px 15px;
+            border-radius: 11px;
+            background: var(--da-raised);
+            border: 1px solid var(--da-border);
+            margin: 0 0 14px;
+        }
+
+        .da-meta dt {
+            color: var(--da-muted);
+            white-space: nowrap;
+        }
+
+        .da-meta dd {
+            margin: 0;
+            word-break: break-word;
+            font-weight: 550;
+            color: var(--da-text);
+            text-align: right;
+        }
+
+        .da-notice {
+            font-size: 0.82rem;
+            padding: 10px 12px;
+            border-radius: 10px;
+            background: var(--da-amber-bg);
+            border: 1px solid var(--da-amber-border);
+            color: var(--da-amber-text);
+            margin-bottom: 16px;
+        }
+
+        .da-form-grid {
+            display: grid;
+            grid-template-columns: 1fr 180px;
+            gap: 10px;
+            align-items: end;
+        }
+
+        @media (max-width: 480px) {
+            .da-form-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .da-field {
+            margin-bottom: 12px;
+        }
+
+        .da-field label {
+            display: block;
+            font-size: 0.8rem;
+            font-weight: 500;
+            color: var(--da-muted);
+            margin-bottom: 5px;
+        }
+
+        .da-field input {
+            width: 100%;
+            padding: 9px 11px;
+            border-radius: 8px;
+            border: 1px solid var(--da-border-strong);
+            background: var(--da-raised);
+            color: var(--da-text);
+            font-size: 0.9rem;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 160ms ease, box-shadow 160ms ease;
+        }
+
+        .da-field input:focus {
+            border-color: var(--da-accent);
+            box-shadow: 0 0 0 3px var(--da-accent-soft);
+        }
+
+        .da-field input.mono {
+            font-family: var(--da-mono);
+            text-transform: uppercase;
+            letter-spacing: 0.14em;
+            text-align: center;
+            font-size: 1.2rem;
+            padding: 12px;
+        }
+
+        .da-actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 16px;
+        }
+
+        .da-btn {
+            flex: 1;
+            padding: 10px 16px;
+            border-radius: 9px;
+            border: 1px solid var(--da-border-strong);
+            background: var(--da-raised);
+            color: var(--da-text);
+            font-size: 0.9rem;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            text-align: center;
+            text-decoration: none;
+            transition: background 160ms ease, border-color 160ms ease, opacity 160ms ease;
+        }
+
+        .da-btn:hover:not(:disabled) {
+            background: var(--da-surface-2);
+        }
+
+        .da-btn:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .da-btn.primary {
+            background: var(--da-accent);
+            border-color: var(--da-accent);
+            color: var(--da-accent-text);
+        }
+
+        .da-btn.primary:hover:not(:disabled) {
+            background: var(--da-accent-hover);
+            border-color: var(--da-accent-hover);
+        }
+
+        .da-btn.danger:hover:not(:disabled) {
+            background: var(--da-danger-soft);
+            border-color: var(--da-danger);
+            color: var(--da-danger);
+        }
+
+        .da-done-box {
+            padding: 16px 14px;
+            border-radius: 12px;
+            background: var(--da-raised);
+            border: 1px solid var(--da-border);
+            text-align: center;
+            margin-bottom: 14px;
+        }
+
+        .da-status {
+            margin-top: 12px;
+            font-size: 0.88rem;
+            min-height: 1.2em;
+        }
+
+        .da-done-box .da-status {
+            margin-top: 0;
+            margin-bottom: 6px;
+            font-size: 0.98rem;
+            font-weight: 600;
+        }
+
+        .da-status.error { color: var(--da-danger); }
+        .da-status.ok { color: var(--da-ok); }
+        .da-hidden { display: none !important; }
+    </style>
+</head>
+
+<body>
+    <main class="da-card">
+        <header class="da-brand">
+            <img src="img/logo.png" alt="Luker">
+            <div class="da-brand-text">
+                <h1 data-i18n="Authorize External Client">Authorize External Client</h1>
+                <span class="da-brand-sub">RFC 8628 · Device Authorization</span>
+            </div>
+        </header>
+
+        <section id="daCodeEntry" class="da-hidden">
+            <p class="da-lead" data-i18n="Enter the verification code shown by the client requesting access to your Luker account.">
+                Enter the verification code shown by the client requesting access to your Luker account.
+            </p>
+            <form id="daCodeForm">
+                <div class="da-field">
+                    <label for="daCodeInput" data-i18n="Verification code">Verification code</label>
+                    <input id="daCodeInput" class="mono" type="text" placeholder="BCDF-GHJK" autocomplete="off" spellcheck="false" required>
+                </div>
+                <div class="da-actions">
+                    <button id="daLookupBtn" class="da-btn primary" type="submit" data-i18n="Continue">Continue</button>
+                </div>
+            </form>
+        </section>
+
+        <section id="daConfirmView" class="da-hidden">
+            <p class="da-lead" data-i18n="Confirm that the code below matches the code shown in your client before approving.">
+                Confirm that the code below matches the code shown in your client before approving.
+            </p>
+            <div id="daCodeDisplay" class="da-code-pill"></div>
+
+            <dl class="da-meta">
+                <dt data-i18n="Client">Client</dt>
+                <dd id="daClientName"></dd>
+                <dt data-i18n="Account">Account</dt>
+                <dd id="daAccountName"></dd>
+                <dt data-i18n="Request IP">Request IP</dt>
+                <dd id="daRequestIp"></dd>
+                <dt data-i18n="Scope">Scope</dt>
+                <dd id="daScope"></dd>
+            </dl>
+
+            <div class="da-notice" data-i18n="Approving issues a Personal Access Token with the same permissions as your account. You can revoke it anytime under Account -> API Tokens.">
+                Approving issues a Personal Access Token with the same permissions as your account. You can revoke it anytime under Account -> API Tokens.
+            </div>
+
+            <div class="da-form-grid">
+                <div class="da-field">
+                    <label for="daLabelInput" data-i18n="Token label">Token label</label>
+                    <input id="daLabelInput" type="text" autocomplete="off">
+                </div>
+                <div class="da-field">
+                    <label for="daExpiresInput" data-i18n="Expires in days (optional)">Expires in days (optional)</label>
+                    <input id="daExpiresInput" type="number" min="1" step="1" data-i18n="[placeholder]Never expires" placeholder="Never expires">
+                </div>
+            </div>
+
+            <div class="da-actions">
+                <button id="daDenyBtn" class="da-btn danger" type="button" data-i18n="Deny">Deny</button>
+                <button id="daApproveBtn" class="da-btn primary" type="button" data-i18n="Approve">Approve</button>
+            </div>
+        </section>
+
+        <section id="daDoneView" class="da-hidden">
+            <div class="da-done-box">
+                <p id="daDoneMessage" class="da-status ok"></p>
+                <p class="da-lead" style="margin-bottom:0;" data-i18n="You can close this browser tab and return to your client.">
+                    You can close this browser tab and return to your client.
+                </p>
+            </div>
+            <div class="da-actions">
+                <a class="da-btn" href="/" data-i18n="Back to Luker">Back to Luker</a>
+            </div>
+        </section>
+
+        <div id="daStatus" class="da-status" role="status" aria-live="polite"></div>
+    </main>
+
+    <script type="module" src="scripts/device-auth.js"></script>
+</body>
+
+</html>

@@ -229,7 +229,7 @@ async function onUserSelected(user) {
     if (!user.password && Array.isArray(user.oauthProviders) && user.oauthProviders.length > 0) {
         const provider = user.oauthProviders.find(p => p === 'github' || p === 'discord');
         if (provider && $(`#oauth${provider.charAt(0).toUpperCase() + provider.slice(1)}Button`).attr('href')) {
-            return window.location.assign(`/api/users/oauth/start/${provider}`);
+            return window.location.assign(buildOAuthStartUrl(provider));
         }
         return displayError('This account signs in with GitHub or Discord. Use the buttons below.');
     }
@@ -267,12 +267,45 @@ function displayError(message) {
 }
 
 /**
- * Redirects the user to the home page.
+ * Validates a relative same-origin redirect path from the `redirect` query parameter.
+ * @param {string | null} raw
+ * @returns {string | null}
+ */
+function resolveSafeLocalRedirect(raw) {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+        return null;
+    }
+    if (/[\x00-\x1F\x7F]/.test(trimmed)) {
+        return null;
+    }
+    try {
+        const resolved = new URL(trimmed, window.location.origin);
+        if (resolved.origin !== window.location.origin) {
+            return null;
+        }
+        return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Redirects the user to the requested same-origin destination or the home page.
  */
 function redirectToHome() {
     const currentUrl = new URL(window.location.href);
+    const safeRedirect = resolveSafeLocalRedirect(currentUrl.searchParams.get('redirect'));
+    if (safeRedirect) {
+        window.location.href = safeRedirect;
+        return;
+    }
     currentUrl.searchParams.delete('noauto');
     currentUrl.searchParams.delete('error');
+    currentUrl.searchParams.delete('redirect');
     currentUrl.pathname = '/';
     window.location.href = currentUrl.toString();
 }
@@ -296,6 +329,19 @@ function onCancelRecoveryClick() {
 }
 
 /**
+ * Build the OAuth start URL while preserving a validated same-origin `redirect`
+ * query parameter (e.g. returning to `/device-auth?user_code=...` after login).
+ * @param {'github' | 'discord'} provider
+ * @returns {string}
+ */
+function buildOAuthStartUrl(provider) {
+    const currentUrl = new URL(window.location.href);
+    const safeRedirect = resolveSafeLocalRedirect(currentUrl.searchParams.get('redirect'));
+    const base = `/api/users/oauth/start/${provider}`;
+    return safeRedirect ? `${base}?redirect=${encodeURIComponent(safeRedirect)}` : base;
+}
+
+/**
  * Configures OAuth buttons from provider payload.
  * @param {{providers?: {github?: boolean, discord?: boolean}}|null} oauthPayload
  */
@@ -305,8 +351,8 @@ function configureOAuthButtons(oauthPayload) {
     const githubEnabled = Boolean(providers.github);
     const discordEnabled = Boolean(providers.discord);
 
-    $('#oauthGithubButton').attr('href', '/api/users/oauth/start/github').toggle(githubEnabled);
-    $('#oauthDiscordButton').attr('href', '/api/users/oauth/start/discord').toggle(discordEnabled);
+    $('#oauthGithubButton').attr('href', buildOAuthStartUrl('github')).toggle(githubEnabled);
+    $('#oauthDiscordButton').attr('href', buildOAuthStartUrl('discord')).toggle(discordEnabled);
 
     oauthAvailable = githubEnabled || discordEnabled;
     $('#oauthLoginBlock').toggle(oauthAvailable);

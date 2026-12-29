@@ -88,6 +88,26 @@ export {
     QUOTA_ENFORCED_PATH_PREFIXES,
     USER_BACKUP_SELECTION_DEFAULTS,
 } from './users/config.js';
+export {
+    API_TOKEN_PREFIX,
+    createApiToken,
+    extractLukerBearerToken,
+    listApiTokens,
+    resolveUserFromApiToken,
+    revokeAllApiTokensForHandle,
+    revokeApiToken,
+} from './users/api-tokens.js';
+export {
+    buildOAuthServerMetadata,
+    createDeviceAuthManager,
+    DEFAULT_DEVICE_CLIENT_ID,
+    DEFAULT_DEVICE_SCOPE,
+    defaultDeviceAuthManager,
+    DEVICE_GRANT_TYPE,
+    normalizeUserCode,
+    sanitizeDeviceMetadata,
+    sanitizeLocalRedirectPath,
+} from './users/device-auth.js';
 
 export {
     getCookieSecret,

@@ -1,5 +1,6 @@
 import ipaddr from 'ipaddr.js';
 import ipMatching from 'ip-matching';
+import { isHostAllowed } from 'host-validation-middleware';
 import { RateLimiterRes } from 'rate-limiter-flexible';
 import { getConfigValue } from './util/config.js';
 
@@ -190,21 +191,80 @@ export function getIpAddress(request, includeHeaderIp) {
     return forwardedIp ? `${socketIp} (forwarded: ${forwardedIp})` : socketIp;
 }
 
+function firstHeaderToken(raw) {
+    if (typeof raw !== 'string') return '';
+    const commaIdx = raw.indexOf(',');
+    return (commaIdx >= 0 ? raw.slice(0, commaIdx) : raw).trim();
+}
+
+function isValidHostHeader(value) {
+    if (typeof value !== 'string') return false;
+    const trimmed = value.trim();
+    if (!trimmed || /[\s/\\@?#\x00-\x1F\x7F]/.test(trimmed)) {
+        return false;
+    }
+    try {
+        const parsed = new URL(`http://${trimmed}`);
+        return parsed.host.length > 0 && parsed.pathname === '/' && !parsed.username && !parsed.password;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Reconstruct the request's externally-visible base URL (e.g.
  * `https://example.com`) for embedding in responses that hand the client a
- * fully-qualified follow-up URL (OAuth callbacks, LAN-migration links, sync
- * session manifests, etc.).
+ * fully-qualified follow-up URL (OAuth callbacks, RFC 8628 verification URIs,
+ * LAN-migration links, sync session manifests, etc.).
  *
- * Trusts `X-Forwarded-Proto`/`X-Forwarded-Host`; assumes the deployment
- * configured express `trust proxy` upstream or runs on a trusted LAN.
+ * Reads `X-Forwarded-Proto` and `X-Forwarded-Host` only when the immediate peer
+ * satisfies `forwardedHeaders.requireTrustedProxy` / `forwardedHeaders.trustedProxies`,
+ * extracts the first comma-separated entry for multi-hop proxies, restricts
+ * protocols to `http`/`https`, validates host syntax, and enforces
+ * `hostWhitelist.hosts` when `hostWhitelist.enabled` is active.
  * @param {import('express').Request} request Request object
+ * @param {{
+ *   requireTrustedProxy?: boolean,
+ *   trustedProxies?: string[],
+ *   hostWhitelistEnabled?: boolean,
+ *   hostWhitelist?: string[],
+ * }} [overrides] Optional config overrides for deterministic callers/tests
  * @returns {string} Externally-visible base URL, no trailing slash.
  */
-export function getRequestBaseUrl(request) {
-    const forwardedProto = request.get('x-forwarded-proto');
-    const protocol = forwardedProto || request.protocol || 'http';
-    const host = request.get('x-forwarded-host') || request.get('host');
+export function getRequestBaseUrl(request, overrides = {}) {
+    const peerIp = request?.socket ? getIpFromRequest(request) : 'unknown';
+    const options = getForwardedIpOptions(overrides);
+    const trustForwarded = !options.requireTrustedProxy || isTrustedProxy(peerIp, options.trustedProxies);
+
+    let protocol = String(request?.protocol || 'http').trim().toLowerCase();
+    if (trustForwarded) {
+        const forwardedProto = firstHeaderToken(request?.get?.('x-forwarded-proto')).toLowerCase();
+        if (forwardedProto === 'http' || forwardedProto === 'https') {
+            protocol = forwardedProto;
+        }
+    }
+    if (protocol !== 'http' && protocol !== 'https') {
+        protocol = 'http';
+    }
+
+    const rawHost = firstHeaderToken(request?.get?.('host'));
+    let host = isValidHostHeader(rawHost) ? rawHost : '127.0.0.1';
+    if (trustForwarded) {
+        const forwardedHost = firstHeaderToken(request?.get?.('x-forwarded-host'));
+        if (isValidHostHeader(forwardedHost)) {
+            const hostWhitelistEnabled = typeof overrides.hostWhitelistEnabled === 'boolean'
+                ? overrides.hostWhitelistEnabled
+                : !!getConfigValue('hostWhitelist.enabled', false, 'boolean');
+            const configuredHosts = Array.isArray(overrides.hostWhitelist)
+                ? overrides.hostWhitelist
+                : getConfigValue('hostWhitelist.hosts', []);
+            const allowedHosts = Array.isArray(configuredHosts) ? configuredHosts : [];
+            if (!hostWhitelistEnabled || isHostAllowed(forwardedHost, allowedHosts)) {
+                host = forwardedHost;
+            }
+        }
+    }
+
     return `${protocol}://${host}`;
 }
 

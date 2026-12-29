@@ -15,7 +15,7 @@ import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, evictStorageUsageCache, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
+import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, evictStorageUsageCache, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection, createApiToken, listApiTokens, revokeApiToken, revokeAllApiTokensForHandle, defaultDeviceAuthManager } from '../users.js';
 import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
@@ -30,7 +30,7 @@ import {
     readStreamUtf8,
     sanitizeGitEntryContent,
 } from '../git/safe-git-archive.js';
-import { getIpAddress, retryAfter } from '../express-common.js';
+import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.js';
 import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { isPrivateSyncPermitted } from '../sync/net-guard.js';
@@ -40,7 +40,7 @@ import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-n
 import { getStorageEngine } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
-import { RestoreDumpInvalidError, StorageReadOnlyError } from '../storage/errors.js';
+import { InvalidArgumentError, RestoreDumpInvalidError, StorageReadOnlyError } from '../storage/errors.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../storage/engine-backup-entries.js';
 import {
     selectionToEngineCategories,
@@ -188,13 +188,6 @@ function parseScratchCreds(body) {
     if (mysqlUrl) { out.mysqlUrl = mysqlUrl; if (mysqlPoolSize !== undefined) out.mysqlPoolSize = mysqlPoolSize; }
     if (postgresUrl) { out.postgresUrl = postgresUrl; if (postgresPoolSize !== undefined) out.postgresPoolSize = postgresPoolSize; }
     return out;
-}
-
-function getRequestBaseUrl(request) {
-    const forwardedProto = request.get('x-forwarded-proto');
-    const protocol = forwardedProto || request.protocol || 'http';
-    const host = request.get('x-forwarded-host') || request.get('host');
-    return `${protocol}://${host}`;
 }
 
 function isLanMigrationAddress(address) {
@@ -2717,6 +2710,7 @@ router.post('/reset-step2', async (request, response, next) => {
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);
             DataMaidService.clearTokensForHandle(handle);
+            await revokeAllApiTokensForHandle(handle);
 
             await ensurePublicDirectoriesExist();
             await checkForNewContent([request.user.directories]);
@@ -2916,4 +2910,158 @@ router.post('/storage/inspect', async (request, response) => {
         console.error('storage-inspector /inspect error:', err);
         return response.status(500).json({ error: { code: 'E_INTERNAL', message: String(err?.message ?? err) } });
     }
+});
+
+router.get('/tokens', async (request, response) => {
+    try {
+        if (!request.user?.profile?.handle) {
+            return response.sendStatus(403);
+        }
+        const tokens = await listApiTokens(request.user.profile.handle);
+        return response.json({ tokens });
+    } catch (error) {
+        console.error('List API tokens failed:', error);
+        return response.status(500).json({ error: error?.message || 'Failed to list API tokens' });
+    }
+});
+
+router.post('/tokens', async (request, response) => {
+    try {
+        assertWritable();
+        if (!request.user?.profile?.handle) {
+            return response.sendStatus(403);
+        }
+        const label = typeof request.body?.label === 'string' ? request.body.label : '';
+        const expiresInDays = request.body?.expiresInDays ?? null;
+        const created = await createApiToken(request.user.profile.handle, { label, expiresInDays });
+        return response.status(201).json(created);
+    } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
+        if (error instanceof InvalidArgumentError) {
+            return response.status(400).json({ error: error.message });
+        }
+        console.error('Create API token failed:', error);
+        return response.status(500).json({ error: error?.message || 'Failed to create API token' });
+    }
+});
+
+router.delete('/tokens/:id', async (request, response) => {
+    try {
+        assertWritable();
+        if (!request.user?.profile?.handle) {
+            return response.sendStatus(403);
+        }
+        const revoked = await revokeApiToken(request.user.profile.handle, request.params.id);
+        if (!revoked) {
+            return response.status(404).json({ error: 'API token not found' });
+        }
+        return response.sendStatus(204);
+    } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
+        console.error('Revoke API token failed:', error);
+        return response.status(500).json({ error: error?.message || 'Failed to revoke API token' });
+    }
+});
+
+router.get('/device-auth/pending', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    if (!request.user?.profile?.handle) {
+        return response.sendStatus(403);
+    }
+    const rawCode = typeof request.query?.user_code === 'string'
+        ? request.query.user_code
+        : (typeof request.query?.code === 'string' ? request.query.code : '');
+    const pending = defaultDeviceAuthManager.getPendingByUserCode(rawCode);
+    if (!pending) {
+        return response.status(404).json({ error: 'Device authorization request not found or expired' });
+    }
+    return response.json({
+        request: pending,
+        account: {
+            handle: request.user.profile.handle,
+            name: request.user.profile.name || request.user.profile.handle,
+            isAdmin: Boolean(request.user.profile.admin),
+        },
+    });
+});
+
+router.post('/device-auth/approve', async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+        assertWritable();
+        if (!request.user?.profile?.handle) {
+            return response.sendStatus(403);
+        }
+        const rawCode = typeof request.body?.user_code === 'string'
+            ? request.body.user_code
+            : (typeof request.body?.code === 'string' ? request.body.code : '');
+        const pending = defaultDeviceAuthManager.getPendingByUserCode(rawCode);
+        if (!pending) {
+            return response.status(404).json({ error: 'Device authorization request not found or expired' });
+        }
+        if (pending.status !== 'pending') {
+            return response.status(409).json({ error: `Device authorization request is already ${pending.status}` });
+        }
+
+        const customLabel = typeof request.body?.label === 'string' ? request.body.label.trim() : '';
+        const effectiveLabel = customLabel || pending.label || pending.client_name || pending.client_id;
+        const effectiveDays = request.body?.expires_in_days !== undefined
+            ? request.body.expires_in_days
+            : (request.body?.expiresInDays !== undefined ? request.body.expiresInDays : pending.expires_in_days);
+
+        const created = await createApiToken(request.user.profile.handle, {
+            label: effectiveLabel,
+            expiresInDays: effectiveDays,
+        });
+
+        const approved = defaultDeviceAuthManager.approveByUserCode(rawCode, {
+            token: created.token,
+            id: created.id,
+            handle: request.user.profile.handle,
+            isAdmin: Boolean(request.user.profile.admin),
+            expiresAt: created.expiresAt,
+        });
+        if (!approved.ok) {
+            await revokeApiToken(request.user.profile.handle, created.id).catch(() => {});
+            const status = approved.reason === 'already_resolved' ? 409 : 404;
+            return response.status(status).json({ error: `Unable to approve device authorization (${approved.reason})` });
+        }
+
+        return response.json({
+            ok: true,
+            tokenId: created.id,
+            label: created.label,
+            expiresAt: created.expiresAt,
+            clientName: approved.client_name,
+        });
+    } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
+        if (error instanceof InvalidArgumentError) {
+            return response.status(400).json({ error: error.message });
+        }
+        console.error('Approve device authorization failed:', error);
+        return response.status(500).json({ error: error?.message || 'Failed to approve device authorization' });
+    }
+});
+
+router.post('/device-auth/deny', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    if (!request.user?.profile?.handle) {
+        return response.sendStatus(403);
+    }
+    const rawCode = typeof request.body?.user_code === 'string'
+        ? request.body.user_code
+        : (typeof request.body?.code === 'string' ? request.body.code : '');
+    const denied = defaultDeviceAuthManager.denyByUserCode(rawCode);
+    if (!denied.ok) {
+        const status = denied.reason === 'already_resolved' ? 409 : 404;
+        return response.status(status).json({ error: `Unable to deny device authorization (${denied.reason})` });
+    }
+    return response.json({ ok: true });
 });

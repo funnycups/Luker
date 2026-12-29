@@ -19,6 +19,8 @@ import {
 } from './crypto.js';
 import { getUserDirectories } from './directories.js';
 import { getAllUserHandles, toKey } from './storage.js';
+import { resolveUserFromApiToken } from './api-tokens.js';
+import { sanitizeLocalRedirectPath } from './device-auth.js';
 
 const DUMMY_BASIC_AUTH_SALT = getPasswordSalt();
 
@@ -304,6 +306,20 @@ export function createAuthMiddleware(userConfig) {
      * @param {import('express').NextFunction} next Next function
      */
     async function setUserDataMiddleware(request, response, next) {
+        const apiTokenAuth = await resolveUserFromApiToken(request, { enableAccounts });
+        if (apiTokenAuth.matched) {
+            if (!apiTokenAuth.valid) {
+                return response.status(401).json({
+                    error: apiTokenAuth.reason || 'invalid_token',
+                    message: 'Invalid, expired, or disabled API token.',
+                });
+            }
+            request.user = apiTokenAuth.user;
+            request.authMethod = 'bearer';
+            request.apiTokenId = apiTokenAuth.tokenId;
+            return next();
+        }
+
         // If user accounts are disabled, use the default user
         if (!enableAccounts) {
             const handle = DEFAULT_USER.handle;
@@ -390,9 +406,11 @@ export function createAuthMiddleware(userConfig) {
      * @param {import('express').Response} response Response object
      */
     async function loginPageMiddleware(request, response) {
+        const safeRedirect = sanitizeLocalRedirectPath(request?.query?.redirect) || '/';
+
         if (!enableAccounts) {
             console.log('User accounts are disabled. Redirecting to index page.');
-            return response.redirect('/');
+            return response.redirect(safeRedirect);
         }
 
         try {
@@ -400,7 +418,7 @@ export function createAuthMiddleware(userConfig) {
             const autoLogin = await tryAutoLogin(request, basicAuthMode);
 
             if (autoLogin) {
-                return response.redirect('/');
+                return response.redirect(safeRedirect);
             }
         } catch (error) {
             console.error('Error during auto-login:', error);

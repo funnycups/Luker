@@ -5,11 +5,11 @@ import bodyParser from 'body-parser';
 import express from 'express';
 import fetch from 'node-fetch';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
-import { getIpAddress, retryAfter } from '../express-common.js';
+import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.js';
 import { color, Cache, getConfigValue } from '../util.js';
 import { getAdminSettings } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { KEY_PREFIX, getUserAvatar, toKey, toAvatarKey, getPasswordHash, getPasswordSalt, getAccountVersion, endAllUserSessions, setSessionUser, getAllUserHandles, getUserDirectories, ensurePublicDirectoriesExist, createBackupArchive } from '../users.js';
+import { KEY_PREFIX, getUserAvatar, toKey, toAvatarKey, getPasswordHash, getPasswordSalt, getAccountVersion, endAllUserSessions, setSessionUser, getAllUserHandles, getUserDirectories, ensurePublicDirectoriesExist, createBackupArchive, defaultDeviceAuthManager, sanitizeLocalRedirectPath } from '../users.js';
 import { consumeLanMigrationOffer } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { getInitialSeenVersionFields } from '../whats-new.js';
@@ -69,13 +69,16 @@ const registerLimiter = new RateLimiterMemory({
     points: REGISTER_POINTS > 0 ? REGISTER_POINTS : Number.MAX_SAFE_INTEGER,
     duration: 300,
 });
-
-function getBaseUrl(request) {
-    const forwardedProto = request.get('x-forwarded-proto');
-    const protocol = forwardedProto || request.protocol || 'http';
-    const host = request.get('x-forwarded-host') || request.get('host');
-    return `${protocol}://${host}`;
-}
+// downstream-limit(protocol): rate-limit unauthenticated RFC 8628 device authorization requests per IP
+const deviceAuthStartLimiter = new RateLimiterMemory({
+    points: 20,
+    duration: 60,
+});
+// downstream-limit(protocol): rate-limit unauthenticated RFC 8628 token polling requests per IP
+const deviceAuthPollLimiter = new RateLimiterMemory({
+    points: 120,
+    duration: 60,
+});
 
 function getOAuthProviderSettings(provider, settings) {
     if (provider === 'github') {
@@ -501,8 +504,9 @@ router.get('/oauth/start/:provider', async (request, response) => {
         }
 
         const state = crypto.randomBytes(24).toString('hex');
-        OAUTH_STATE_CACHE.set(state, { provider, issuedAt: Date.now() });
-        const callbackUri = `${getBaseUrl(request)}/api/users/oauth/callback/${provider}`;
+        const safeRedirect = sanitizeLocalRedirectPath(request.query.redirect);
+        OAUTH_STATE_CACHE.set(state, { provider, issuedAt: Date.now(), redirect: safeRedirect });
+        const callbackUri = `${getRequestBaseUrl(request)}/api/users/oauth/callback/${provider}`;
 
         if (provider === 'github') {
             const authUrl = new URL('https://github.com/login/oauth/authorize');
@@ -568,7 +572,7 @@ router.get('/oauth/callback/:provider', async (request, response) => {
             return redirectToLoginWithError(response, 'provider_not_configured');
         }
 
-        const callbackUri = `${getBaseUrl(request)}/api/users/oauth/callback/${provider}`;
+        const callbackUri = `${getRequestBaseUrl(request)}/api/users/oauth/callback/${provider}`;
 
         let accessToken = '';
         if (provider === 'github') {
@@ -674,7 +678,7 @@ router.get('/oauth/callback/:provider', async (request, response) => {
         }
 
         setSessionUser(request.session, user);
-        return response.redirect('/');
+        return response.redirect(cachedState.redirect || '/');
     } catch (error) {
         if (isForwardedStorageError(error)) {
             return response.status(503).json({ error: 'storage_read_only', message: error.message });
@@ -897,5 +901,83 @@ router.post('/recover-step2', parseAccountBody, async (request, response) => {
 
         console.error('Recover step 2 failed:', error);
         return response.sendStatus(500);
+    }
+});
+
+/**
+ * RFC 8628 Section 3.1/3.2 — Device Authorization Endpoint.
+ * Accepts both `application/x-www-form-urlencoded` and `application/json`.
+ */
+router.post('/device-auth/authorize', parseAccountBody, async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Pragma', 'no-cache');
+    try {
+        const ip = getIpAddress(request, PREFER_REAL_IP_HEADER);
+        await deviceAuthStartLimiter.consume(ip);
+
+        const body = request.body && typeof request.body === 'object' ? request.body : {};
+        const result = defaultDeviceAuthManager.startAuthorization({
+            baseUrl: getRequestBaseUrl(request),
+            clientId: body.client_id,
+            clientName: body.client_name,
+            scope: body.scope,
+            label: body.label,
+            expiresInDays: body.expires_in_days ?? body.expiresInDays ?? null,
+            requestIp: ip,
+            userAgent: request.get('user-agent') || '',
+        });
+        return response.status(200).json(result);
+    } catch (error) {
+        if (error instanceof RateLimiterRes) {
+            return retryAfter(response, error).status(429).json({
+                error: 'slow_down',
+                error_description: 'Too many device authorization requests from this IP. Try again later.',
+            });
+        }
+        if (error?.oauthError) {
+            const status = Number.isInteger(error.httpStatus) ? error.httpStatus : 400;
+            return response.status(status).json({
+                error: error.oauthError,
+                error_description: error.message,
+            });
+        }
+        console.error('Device authorization start failed:', error);
+        return response.status(500).json({
+            error: 'server_error',
+            error_description: 'Failed to initiate device authorization.',
+        });
+    }
+});
+
+/**
+ * RFC 8628 Section 3.4/3.5 — Device Access Token Endpoint.
+ * Accepts both `application/x-www-form-urlencoded` and `application/json`.
+ */
+router.post('/device-auth/token', parseAccountBody, async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Pragma', 'no-cache');
+    try {
+        const ip = getIpAddress(request, PREFER_REAL_IP_HEADER);
+        await deviceAuthPollLimiter.consume(ip);
+
+        const body = request.body && typeof request.body === 'object' ? request.body : {};
+        const outcome = defaultDeviceAuthManager.pollToken({
+            grantType: body.grant_type,
+            deviceCode: body.device_code,
+            clientId: body.client_id,
+        });
+        return response.status(outcome.httpStatus).json(outcome.body);
+    } catch (error) {
+        if (error instanceof RateLimiterRes) {
+            return retryAfter(response, error).status(429).json({
+                error: 'slow_down',
+                error_description: 'Too many token polling requests from this IP. Slow down.',
+            });
+        }
+        console.error('Device token poll failed:', error);
+        return response.status(500).json({
+            error: 'server_error',
+            error_description: 'Failed to process device token request.',
+        });
     }
 });

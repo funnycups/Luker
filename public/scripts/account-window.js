@@ -17,6 +17,7 @@ import {
 import {
     accountsEnabled,
     currentUser,
+    fetchApiTokens,
     fetchSnapshotContent,
     fetchSnapshots,
     getCurrentUser,
@@ -24,17 +25,21 @@ import {
     requestChangeAvatar,
     requestChangeName,
     requestChangePassword,
+    requestCreateApiToken,
     requestMakeSnapshot,
     requestResetCode,
     requestResetEverything,
     requestResetSettings,
     requestRestoreSnapshot,
+    requestRevokeApiToken,
 } from './user.js';
 
 const accountTitles = () => ({
     profile: t`Profile`,
     rename: t`Change display name`,
     password: t`Change Password`,
+    tokens: t`API Tokens`,
+    createToken: t`Create API Token`,
     snapshots: t`Settings snapshots`,
     storage: t`Storage`,
     reset: t`Reset`,
@@ -49,6 +54,11 @@ const accountHelp = () => ({
     ],
     rename: [t`The display name is what others see. The handle used to sign in stays the same.`],
     password: [t`Leave the new password blank to remove the password.`],
+    tokens: [
+        t`Personal Access Tokens authenticate luker-cli and MCP clients with the same permissions as your account.`,
+        t`Tokens remain active across password changes and session logouts until you revoke them here.`,
+    ],
+    createToken: [t`Copy the generated token immediately. It will not be displayed again.`],
     snapshots: [t`A snapshot records your settings only, not characters or chats.`, t`Restoring a snapshot replaces the current settings and reloads the page.`],
     storage: [t`Server storage shows how much space your data takes on the server.`, t`Browser storage shows what this browser keeps for Luker. Deleting items here only affects this browser.`, t`The data directory is where Luker stores chats, backups, plugins, and extensions on this device.`],
     reset: [t`Reset Settings only restores settings to factory defaults. Reset Everything deletes all your data.`],
@@ -78,12 +88,14 @@ export class AccountWindow extends DataPages {
         this.admin = new AdminPages(this, { reopen: reopenUsers });
         Object.assign(this.stack, {
             profile: [{ view: 'profile' }],
+            tokens: [{ view: 'tokens' }],
             snapshots: [{ view: 'snapshots' }],
             storage: [{ view: 'storage' }],
             users: usersStack?.length ? usersStack : [{ view: 'users' }],
             reset: [{ view: 'reset' }],
         });
         this.snaps = { list: null, loading: false, error: null, busy: false, open: new Set(), content: new Map() };
+        this.tokens = { list: null, loading: false, error: null, busy: false, createdToken: null };
         this.storageKind = 'server';
         this.inspectors = {};
         this.dataDirectory = null;
@@ -117,6 +129,7 @@ export class AccountWindow extends DataPages {
         if (this.otherUser) return data;
         return [
             item('profile', t`Profile`, 'user'),
+            item('tokens', t`API Tokens`, 'key'),
             { sep: true },
             item('sync', t`Sync`, 'sync', { count: this.syncIssues }),
             ...data,
@@ -179,6 +192,9 @@ export class AccountWindow extends DataPages {
         if (this.top.view === 'snapshots') {
             return `<button class="dw-btn primary sm${this.snaps.busy ? ' busy' : ''}" data-act="snap-make">${this.snaps.busy ? ic('sync', 'dw-spin') : ic('camera')}${t`Make a Snapshot`}</button>`;
         }
+        if (this.top.view === 'tokens') {
+            return `<button class="dw-btn primary sm" data-act="token-open-create">${ic('key')}${t`Create API Token`}</button>`;
+        }
         if (this.top.view === 'backup' && !this.otherUser && isAdmin()) {
             return `<button class="dw-btn sm" data-act="backup-settings">${ic('gear')}${t`Backup Settings`}</button>`;
         }
@@ -190,6 +206,8 @@ export class AccountWindow extends DataPages {
             case 'profile': return this.viewProfile();
             case 'rename': return this.viewRename();
             case 'password': return this.viewPassword();
+            case 'tokens': return this.viewTokens();
+            case 'createToken': return this.viewCreateToken();
             case 'snapshots': return this.viewSnapshots();
             case 'storage': return this.viewStorage();
             case 'reset': return this.viewReset();
@@ -428,6 +446,125 @@ export class AccountWindow extends DataPages {
             this.toast(t`Avatar removed`);
         } catch (err) {
             this.toast(err.message || String(err), true);
+        }
+    }
+
+    // ---------- api tokens ----------
+
+    viewTokens() {
+        const s = this.tokens;
+        if (!s.list && !s.loading && !s.error) this.loadTokens();
+        const createdBanner = s.createdToken ? `
+            <div class="dw-banner warning">
+                ${ic('key')}
+                <span>${t`New API token created. Copy it now because it will not be shown again.`}</span>
+                <button class="dw-btn sm" data-act="token-copy-created">${t`Copy`}</button>
+                <button class="dw-btn sm" data-act="token-dismiss-created">${t`Dismiss`}</button>
+            </div>
+            <pre class="dw-snap-pre">${esc(s.createdToken)}</pre>` : '';
+        if (s.error) {
+            return `${createdBanner}<div class="dw-banner error">${ic('x')}<span>${esc(s.error)}</span><button class="dw-btn sm" data-act="token-reload">${t`Retry`}</button></div>`;
+        }
+        if (!s.list) return `${createdBanner}<div class="dw-empty"><span class="dw-card-icon">${ic('sync', 'dw-spin')}</span></div>`;
+        if (!s.list.length) {
+            return `${createdBanner}<div class="dw-empty"><span class="dw-card-icon">${ic('key')}</span><b>${t`No API tokens yet`}</b></div>`;
+        }
+        return `${createdBanner}<div class="dw-cards">${s.list.map(tok => {
+            const meta = [
+                `${t`Prefix`}: ${tok.prefix}`,
+                `${t`Created`}: ${new Date(tok.createdAt).toLocaleString()}`,
+                tok.lastUsedAt ? `${t`Last used`}: ${new Date(tok.lastUsedAt).toLocaleString()}` : t`Never used`,
+                ...(tok.expiresAt ? [`${t`Expires`}: ${new Date(tok.expiresAt).toLocaleString()}`] : []),
+            ];
+            return `
+                <div class="dw-card">
+                    <span class="dw-card-icon">${ic('key')}</span>
+                    <div class="dw-card-main">
+                        <div class="dw-card-title"><span class="dw-card-name" title="${esc(tok.label)}">${esc(tok.label)}</span></div>
+                        <div class="dw-card-meta" style="flex-wrap:wrap;white-space:normal;row-gap:2px;">${meta.map(m => `<span>${esc(m)}</span>`).join('')}</div>
+                    </div>
+                    <div class="dw-card-act">
+                        <button class="dw-btn danger sm" data-act="token-revoke" data-id="${esc(tok.id)}" data-label="${esc(tok.label)}">${ic('trash')}${t`Revoke`}</button>
+                    </div>
+                </div>`;
+        }).join('')}</div>`;
+    }
+
+    viewCreateToken() {
+        const tp = this.top;
+        tp.form ??= { label: '', expiresInDays: '' };
+        return `
+            <label class="dw-field"><span>${t`Token label`}</span><input class="dw-inp" data-model="top.form.label" value="${esc(tp.form.label)}" placeholder="${esc(t`e.g. local CLI`)}" autocomplete="off"></label>
+            <label class="dw-field"><span>${t`Expires in days (optional)`}</span><input class="dw-inp" type="number" min="1" step="1" data-model="top.form.expiresInDays" value="${esc(tp.form.expiresInDays)}" placeholder="${esc(t`Never expires`)}" autocomplete="off"></label>
+            ${this.errorLine()}
+            ${this.foot(`<button class="dw-btn big" data-act="back">${t`Cancel`}</button>
+                <button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="token-create-go">${this.busyIcon('key')}${t`Create API Token`}</button>`)}`;
+    }
+
+    async loadTokens() {
+        const s = this.tokens;
+        s.loading = true;
+        s.error = null;
+        try {
+            s.list = await fetchApiTokens();
+        } catch (err) {
+            s.error = err.message || String(err);
+        } finally {
+            s.loading = false;
+            if (this.top.view === 'tokens') this.rerender();
+        }
+    }
+
+    async createTokenGo() {
+        const f = this.top.form;
+        const label = String(f?.label || '').trim();
+        if (!label) return this.formError(t`Enter a token label`);
+        const rawDays = String(f?.expiresInDays ?? '').trim();
+        let expiresInDays = null;
+        if (rawDays !== '') {
+            const parsed = Number(rawDays);
+            if (!Number.isFinite(parsed) || parsed <= 0) {
+                return this.formError(t`Expiration days must be a positive number`);
+            }
+            expiresInDays = parsed;
+        }
+        await this.runForm(async () => {
+            const created = await requestCreateApiToken({ label, expiresInDays });
+            this.tokens.createdToken = created.token;
+            this.tokens.list = null;
+            this.tokens.error = null;
+            this.pop();
+            this.toast(t`API token created`);
+        });
+    }
+
+    async revokeToken(id, label) {
+        const ok = await this.confirm({
+            title: t`Revoke API token "${label}"?`,
+            text: t`Clients using this token will lose access immediately.`,
+            ok: t`Revoke`,
+            danger: true,
+        });
+        if (!ok) return;
+        try {
+            await requestRevokeApiToken(id);
+            this.toast(t`API token revoked`);
+            this.tokens.list = null;
+            this.tokens.error = null;
+            if (this.top.view === 'tokens') this.rerender();
+        } catch (err) {
+            this.toast(err.message || String(err), true);
+        }
+    }
+
+    async copyCreatedToken() {
+        const token = this.tokens.createdToken;
+        if (!token) return;
+        try {
+            await navigator.clipboard.writeText(token);
+            this.toast(t`Copied to clipboard`);
+        } catch {
+            this.toast(t`Copy failed`, true);
         }
     }
 
@@ -671,6 +808,18 @@ export class AccountWindow extends DataPages {
             case 'password-save': return this.passwordSave();
             case 'avatar-pick': return this.root.querySelector('[data-role="avatar"]')?.click();
             case 'avatar-remove': return this.removeAvatar();
+            case 'token-open-create':
+                this.push({ view: 'createToken' });
+                return;
+            case 'token-create-go': return this.createTokenGo();
+            case 'token-reload':
+                this.tokens.error = null;
+                return this.rerender();
+            case 'token-revoke': return this.revokeToken(el.dataset.id, el.dataset.label || '');
+            case 'token-copy-created': return this.copyCreatedToken();
+            case 'token-dismiss-created':
+                this.tokens.createdToken = null;
+                return this.rerender();
             case 'snap-make': return this.makeSnapshot();
             case 'snap-reload':
                 this.snaps.error = null;
