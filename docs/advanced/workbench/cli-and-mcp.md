@@ -249,7 +249,7 @@ luker-cli auth login --url https://luker.example.com \
   -H "CF-Access-Client-Secret: <client-secret>"
 ```
 
-Saved headers are persisted in `~/.config/luker/config.json` (`0600` permissions), sent on every CLI and MCP request including RFC 8628 discovery and token polling, and isolated to the saved origin so switching `--url` or following cross-origin redirects never leaks proxy credentials. Pass `--clear-headers` to `auth login` to remove or replace previously saved headers without logging out. For headless or MCP clients, set `LUKER_HEADERS` as a JSON object; it applies only to the current invocation and is never written to `config.json` (precedence: `--header` > `LUKER_HEADERS` > saved config). Luker's own `Authorization: Bearer <token>` and CSRF headers are never overwritten by custom headers, and `auth status` / `mcp print-config` only display header names without exposing secret values.
+Saved credentials and headers are persisted in `~/.config/luker/config.json` (`0600` permissions), sent on every CLI and MCP request including RFC 8628 discovery and token polling, and isolated to the saved origin so switching `--url` or following cross-origin redirects never leaks tokens or proxy credentials. Pass `--clear-headers` to `auth login` to remove or replace previously saved headers without logging out. For headless or MCP clients, set `LUKER_HEADERS` as a JSON object; it applies only to the current invocation and is never written to `config.json` (precedence: `--header` > `LUKER_HEADERS` > saved config). Luker's own `Authorization: Bearer <token>` and CSRF headers are never overwritten by custom headers, and `auth status` / `mcp print-config` only display header names without exposing secret values.
 
 Token management commands:
 
@@ -263,7 +263,7 @@ luker-cli auth logout
 
 ## CLI Command Reference
 
-In addition to letting an AI drive the CLI, you can run `luker-cli` directly for manual inspection and scripting. Every command accepts `--url`, `--token`, `-H` / `--header`, `--turn <turnId>`, `--tab <tabId>`, `--session <sessionId>`, and `--json`.
+In addition to letting an AI drive the CLI, you can run `luker-cli` directly for manual inspection and scripting. Every command accepts `--url`, `--token`, `-H` / `--header`, `--tab <tabId>`, `--session <sessionId>`, and `--json`.
 
 ### Environment & Skills
 
@@ -314,26 +314,20 @@ rg -n "Silver Birch" /worldbooks/all/*/entries /character/by-avatar
 EOF
 ```
 
-### Transactions & Undo
+### Change History & Undo
 
-Wrap multi-file or high-impact edits inside a transaction to inspect unified diffs and revert changes cleanly while preserving newer independent edits:
+Every persistent VFS mutation (`edit`, `write`, `cp`, `rm`, `mv`, `mkdir`, or a `bash` pipeline that modifies persistent paths) automatically records an undoable turn and returns its `turnId`. Multiple writes inside a single `luker-cli bash` run or a recursive `luker-cli cp -r` upload are grouped into one atomic turn automatically, and every recorded turn appears live in **Workbench → Change history** with `CLI` or `MCP` filters:
 
 ```bash
-export LUKER_TURN_ID="$(luker-cli tx begin --json | jq -r .turnId)"
+# List recent recorded turns
+luker-cli tx list
 
-luker-cli edit /settings/global_variables.json \
-  --old '"chapter": "1"' \
-  --new '"chapter": "2"'
+# Inspect the unified diff for a specific turnId
+luker-cli tx diff <turnId>
 
-luker-cli tx commit
-luker-cli tx diff
-
-# Revert the entire turn or pass --resource to revert specific items:
-luker-cli undo
-unset LUKER_TURN_ID
+# Revert the entire turn or pass --resource to revert specific items
+luker-cli undo <turnId>
 ```
-
-Run `luker-cli tx list` to list recorded turns; committed turns also appear in **Workbench → Change history**.
 
 ### Live Browser Actions & REST Endpoints
 
@@ -353,8 +347,8 @@ luker-cli page app_evaluate --file ./inspect-graph.js
 For server operations without a file path mapping—such as chat export, merge/split, tokenizers, Trash restore, backups, or generation abort—call `/api/*` directly with `luker-cli api`:
 
 ```bash
-luker-cli api GET /api/stats/get
-luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl"}' -o ./chat.jsonl
+luker-cli api POST /api/stats/get
+luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl","format":"jsonl"}' -o ./chat.jsonl
 ```
 
 ### Diagnostic Shortcuts
@@ -379,7 +373,7 @@ luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"c
 | `luker_vfs_bash` | Run sandboxed server-side search and filtering pipelines |
 | `luker_page_action` | Invoke live browser actions (`app_capture` returns an image content block directly) |
 | `luker_api` | Call `/api/*` endpoints with the authenticated account's permissions |
-| `luker_turn` | Manage transaction lifecycle (`begin`, `list`, `summary`, `finalize`, `revert`) |
+| `luker_turn` | Inspect recorded turns (`list`, `summary`) and revert changes via 3-way undo (`revert`) |
 
 Read-only MCP resources:
 

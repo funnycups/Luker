@@ -190,7 +190,7 @@ luker-cli mcp print-config --url https://luker.example.com --include-env
 }
 ```
 
-重启客户端后，AI 会自动读取当前 Luker 环境与内置技能索引，直接用自然语言提问即可读写角色卡、世界书、预设、记忆图与聊天记录。
+重启客户端后，即可在对话中直接向客户端暴露 Luker 工具与内置技能文档，通过自然语言读写角色卡、世界书、预设、记忆图与聊天记录。
 
 ## 登录与凭据管理
 
@@ -237,7 +237,7 @@ luker-cli auth login --url https://luker.example.com --token lkr_...
 
 ![帐户 API 令牌管理面板，展示现有令牌的名称、前缀、创建时间、过期时间以及创建 API 令牌与吊销按钮](/images/cli-and-mcp/03-account-api-tokens.png)
 
-凭据默认写入 `~/.config/luker/config.json`，也可通过 `LUKER_URL`、`LUKER_TOKEN`、`LUKER_HEADERS` 环境变量或单次参数 `--url`、`--token`、`-H` / `--header` 覆盖。修改浏览器登录密码或注销其他设备会话后，已签发的令牌保持有效；仅在**用户设置 → 帐户 → API 令牌**中点击**吊销**、令牌到期、重置数据或账户停用删除时失效。
+凭据默认写入 `~/.config/luker/config.json`，也可通过 `LUKER_URL`、`LUKER_TOKEN`、`LUKER_HEADERS` 环境变量或单次参数 `--url`、`--token`、`-H` / `--header` 覆盖。修改浏览器登录密码或注销其他设备会话后，已签发的令牌保持有效；仅在**用户设置 → 帐户 → API 令牌**中点击**吊销**、令牌到期、重置数据或帐户停用删除时失效。
 
 ### 反向代理与 Cloudflare Access 自定义请求头
 
@@ -249,7 +249,7 @@ luker-cli auth login --url https://luker.example.com \
   -H "CF-Access-Client-Secret: <client-secret>"
 ```
 
-通过 `-H` / `--header` 传入的自定义请求头会以 `0600` 权限随凭据写入 `~/.config/luker/config.json`，自动附带至所有 CLI 与 MCP 请求，包含 RFC 8628 设备码发现与轮询阶段，并严格按源隔离；通过 `--url` 切换服务器或遭遇跨源重定向时均不转发已保存的代理头。若需清空或替换已保存的代理头而保留登录状态，可在 `auth login` 中附带 `--clear-headers`。无交互与 MCP 客户端场景可设置 JSON 格式的 `LUKER_HEADERS` 环境变量，其仅在当次运行生效且不落盘，生效优先级依次为 `--header`、`LUKER_HEADERS` 与已保存配置。自定义请求头不会覆盖 Luker 自身的 `Authorization: Bearer <token>` 与 CSRF 请求头，`auth status` 与 `mcp print-config` 仅展示请求头名称而不输出明文密钥。
+通过 `-H` / `--header` 传入的自定义请求头与个人访问令牌会以 `0600` 权限写入 `~/.config/luker/config.json`，自动附带至所有 CLI 与 MCP 请求，包含 RFC 8628 设备码发现与轮询阶段，并严格按源隔离；通过 `--url` 切换服务器或遭遇跨源重定向时均不转发其他源的令牌与代理头。若需清空或替换已保存的代理头而保留登录状态，可在 `auth login` 中附带 `--clear-headers`。无交互与 MCP 客户端场景可设置 JSON 格式的 `LUKER_HEADERS` 环境变量，其仅在当次运行生效且不落盘，生效优先级依次为 `--header`、`LUKER_HEADERS` 与已保存配置。自定义请求头不会覆盖 Luker 自身的 `Authorization: Bearer <token>` 与 CSRF 请求头，`auth status` 与 `mcp print-config` 仅展示请求头名称而不输出明文密钥。
 
 常用令牌管理命令：
 
@@ -263,7 +263,7 @@ luker-cli auth logout
 
 ## 常用命令参考
 
-除交由 AI 自动调用外，也可在终端直接使用 `luker-cli` 进行排查与脚本自动化。所有子命令均支持 `--url`、`--token`、`-H` / `--header`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 与 `--json` 参数。
+除交由 AI 自动调用外，也可在终端直接使用 `luker-cli` 进行排查与脚本自动化。所有子命令均支持 `--url`、`--token`、`-H` / `--header`、`--tab <tabId>`、`--session <sessionId>` 与 `--json` 参数。
 
 ### 环境检查与技能查阅
 
@@ -314,26 +314,20 @@ rg -n "银桦林" /worldbooks/all/*/entries /character/by-avatar
 EOF
 ```
 
-### 事务与撤销
+### 改动历史与撤销
 
-批量修改或高影响改动可放入同一事务。提交后可查看完整统一差异，并在需要时按整轮或指定资源撤销，同时保留之后在其他位置做的独立修改：
+所有持久化写入（`edit`、`write`、`cp`、`rm`、`mv`、`mkdir` 以及包含写入操作的 `bash`）都会自动记录一条可撤销事务并在输出中返回 `turnId`。单次 `luker-cli bash` 内的多次写入以及 `luker-cli cp -r` 目录上传会自动合并为同一条原子事务，并实时出现在**工作台 → 改动记录**中支持按 `CLI` / `MCP` 来源筛选：
 
 ```bash
-export LUKER_TURN_ID="$(luker-cli tx begin --json | jq -r .turnId)"
+# 查看已记录的改动事务列表
+luker-cli tx list
 
-luker-cli edit /settings/global_variables.json \
-  --old '"chapter": "1"' \
-  --new '"chapter": "2"'
+# 查看指定事务的统一差异
+luker-cli tx diff <turnId>
 
-luker-cli tx commit
-luker-cli tx diff
-
-# 需要回退整轮改动，或通过 --resource 指定部分资源回退：
-luker-cli undo
-unset LUKER_TURN_ID
+# 按三路合并回退整轮改动，或通过 --resource 指定部分资源回退
+luker-cli undo <turnId>
 ```
-
-执行 `luker-cli tx list` 可查看历史事务列表，提交后的改动也会出现在**工作台 → 改动记录**中。
 
 ### 实时页面操作与 REST 接口
 
@@ -350,11 +344,11 @@ luker-cli page app_capture --out ./shot.jpg
 luker-cli page app_evaluate --file ./inspect-graph.js
 ```
 
-对于聊天导出、合并拆分、分词计数、回收站恢复、备份与中止生成等操作，可通过 `luker-cli api` 以当前账户权限直接调用对应 `/api/*` 接口：
+对于聊天导出、合并拆分、分词计数、回收站恢复、备份与中止生成等操作，可通过 `luker-cli api` 以当前帐户权限直接调用对应 `/api/*` 接口：
 
 ```bash
-luker-cli api GET /api/stats/get
-luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl"}' -o ./chat.jsonl
+luker-cli api POST /api/stats/get
+luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl","format":"jsonl"}' -o ./chat.jsonl
 ```
 
 ### 诊断快捷命令
@@ -378,8 +372,8 @@ luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"c
 | `luker_vfs_write` | 写入文本或 Base64 二进制内容、删除、移动与新建目录 |
 | `luker_vfs_bash` | 在服务端沙箱中执行检索与过滤管道 |
 | `luker_page_action` | 调用实时浏览器页面动作，其中 `app_capture` 直接返回图像内容块 |
-| `luker_api` | 以当前账户权限调用 `/api/*` 接口 |
-| `luker_turn` | 管理事务生命周期，支持开启、列表、差异摘要、提交与撤销 |
+| `luker_api` | 以当前帐户权限调用 `/api/*` 接口 |
+| `luker_turn` | 查看改动历史与差异摘要，并按 `turn_id` 执行三路无损撤销 |
 
 同时提供以下只读 MCP 资源：
 
@@ -387,9 +381,9 @@ luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"c
 - `luker://skills/index` —— 用户技能、工作台技能与已启用扩展技能的目录索引
 - `luker://skills/{path}` —— 读取指定技能正文或参考文档
 
-## 账户权限
+## 帐户权限
 
-`luker-cli` 与 `luker-cli mcp` 使用当前授权账户的身份访问 Luker，可见数据与可操作范围与网页端保持一致。多用户模式下，普通账户仅可读写自己的角色卡、世界书、聊天记录、预设、设置与前端日志；服务端日志、后端性能、堆快照与服务器配置仅对管理员开放。单用户模式下本地唯一账户拥有管理员权限。
+`luker-cli` 与 `luker-cli mcp` 使用当前授权帐户的身份访问 Luker，可见数据与可操作范围与网页端保持一致。多用户模式下，普通帐户仅可读写自己的角色卡、世界书、聊天记录、预设、设置与前端日志；服务端日志、后端性能、堆快照与服务器配置仅对管理员开放。单用户模式下本地唯一帐户拥有管理员权限。
 
 ## 相关页面
 

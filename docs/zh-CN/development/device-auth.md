@@ -158,7 +158,7 @@ Authorization: Bearer lkr_0123456789abcdef.<64位十六进制密钥>
 | `GET` | `/api/ai/vfs/raw?path=...` | 下载原始二进制字节流，如头像 PNG 或字体文件 |
 | `PUT` | `/api/ai/vfs/raw?path=...` | 以原始二进制请求体上传文件 |
 | `POST` | `/api/ai/vfs/bash` | 在服务端沙箱中对虚拟文件系统执行检索命令，请求体 `{ command, cwd? }` |
-| `POST` | `/api/ai/turns/begin` | 开启事务，请求体 `{ turnId? }`，后续写入可传 `turnId` 归入该事务 |
+| `POST` | `/api/ai/turns/begin` | 开启事务以合并多步写入，请求体 `{ turnId?, source? }`；单次持久化写入省略 `turnId` 时自动生成并提交可撤销事务 |
 | `GET` | `/api/ai/turns` | 列出已记录的事务历史 |
 | `GET` | `/api/ai/turns/:turnId` | 获取指定事务的统一差异摘要 |
 | `POST` | `/api/ai/turns/finalize` | 提交并锁定活跃事务，请求体 `{ turnId }` |

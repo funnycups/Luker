@@ -493,12 +493,14 @@ if (myPluginApi) {
 const context = Luker.getContext();
 
 context.eventSource.on(context.eventTypes.VFS_MUTATED, async ({ mutations = [] }) => {
-  const touchedMySettings = mutations.some(
-    (m) => m.kind === 'ext_settings' && m.extId === 'my-plugin',
-  );
-  const touchedMyState = mutations.some(
-    (m) => (m.kind === 'chat_state' || m.kind === 'floor_state') && m.namespace === 'my-plugin',
-  );
+  const touchedMySettings = mutations.some((m) => (
+    (m.domain === 'ext_settings' && (m.target === 'my-plugin' || m.target?.key === 'my-plugin'))
+    || (m.domain === 'settings' && m.settingsDelta?.operations?.some((op) => String(op?.path || '').startsWith('/extension_settings/my-plugin')))
+  ));
+  const touchedMyState = mutations.some((m) => (
+    (m.domain === 'chat_state' || m.domain === 'floor_state')
+    && (m.target === 'my-plugin' || m.target?.namespace === 'my-plugin')
+  ));
   if (touchedMySettings || touchedMyState) {
     await refreshMyPluginUi();
   }

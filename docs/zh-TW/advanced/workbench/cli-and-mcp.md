@@ -190,7 +190,7 @@ luker-cli mcp print-config --url https://luker.example.com --include-env
 }
 ```
 
-重新啟動用戶端後，AI 會自動讀取目前 Luker 環境與內建技能索引，直接以自然語言提問即可讀寫角色卡、世界書、預設、記憶圖與聊天紀錄。
+重新啟動用戶端後，即可於對話中直接向用戶端暴露 Luker 工具與內建技能文件，透過自然語言讀寫角色卡、世界書、預設、記憶圖與聊天紀錄。
 
 ## 登入與憑證管理
 
@@ -249,7 +249,7 @@ luker-cli auth login --url https://luker.example.com \
   -H "CF-Access-Client-Secret: <client-secret>"
 ```
 
-透過 `-H` / `--header` 傳入的自訂標頭會以 `0600` 權限隨憑證寫入 `~/.config/luker/config.json`，自動附帶於所有 CLI 與 MCP 請求，包含 RFC 8628 裝置碼探索與輪詢階段，並嚴格按來源隔離；透過 `--url` 切換伺服器或遭遇跨來源重新導向時均不轉發已儲存的代理標頭。若需清除或替換已儲存的代理標頭而保留登入狀態，可在 `auth login` 中附帶 `--clear-headers`。無互動與 MCP 用戶端環境可設定 JSON 格式的 `LUKER_HEADERS` 環境變數，其僅於當次執行生效且不寫入設定檔，生效優先順序依序為 `--header`、`LUKER_HEADERS` 與已儲存設定。自訂標頭不會覆蓋 Luker 本身的 `Authorization: Bearer <token>` 與 CSRF 標頭，`auth status` 與 `mcp print-config` 僅顯示標頭名稱而不輸出明文金鑰。
+透過 `-H` / `--header` 傳入的自訂標頭與個人存取權杖會以 `0600` 權限寫入 `~/.config/luker/config.json`，自動附帶於所有 CLI 與 MCP 請求，包含 RFC 8628 裝置碼探索與輪詢階段，並嚴格按來源隔離；透過 `--url` 切換伺服器或遭遇跨來源重新導向時均不轉發其他來源的權杖與代理標頭。若需清除或替換已儲存的代理標頭而保留登入狀態，可在 `auth login` 中附帶 `--clear-headers`。無互動與 MCP 用戶端環境可設定 JSON 格式的 `LUKER_HEADERS` 環境變數，其僅於當次執行生效且不寫入設定檔，生效優先順序依序為 `--header`、`LUKER_HEADERS` 與已儲存設定。自訂標頭不會覆蓋 Luker 本身的 `Authorization: Bearer <token>` 與 CSRF 標頭，`auth status` 與 `mcp print-config` 僅顯示標頭名稱而不輸出明文金鑰。
 
 常用權杖管理指令：
 
@@ -263,7 +263,7 @@ luker-cli auth logout
 
 ## 常用指令參考
 
-除交由 AI 自動呼叫外，亦可在終端直接使用 `luker-cli` 進行排查與腳本自動化。所有子指令均支援 `--url`、`--token`、`-H` / `--header`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 與 `--json` 參數。
+除交由 AI 自動呼叫外，亦可在終端直接使用 `luker-cli` 進行排查與腳本自動化。所有子指令均支援 `--url`、`--token`、`-H` / `--header`、`--tab <tabId>`、`--session <sessionId>` 與 `--json` 參數。
 
 ### 環境檢查與技能查閱
 
@@ -314,26 +314,20 @@ rg -n "銀樺林" /worldbooks/all/*/entries /character/by-avatar
 EOF
 ```
 
-### 事務與復原
+### 改動歷史與復原
 
-批次修改或高影響改動可放入同一事務。提交後可檢視完整統一差異，並在需要時依整輪或指定資源復原，同時保留之後在其他位置做的獨立修改：
+所有持久化寫入（`edit`、`write`、`cp`、`rm`、`mv`、`mkdir` 以及包含寫入操作的 `bash`）都會自動記錄一筆可復原事務並在輸出中傳回 `turnId`。單次 `luker-cli bash` 內的多筆寫入以及 `luker-cli cp -r` 目錄上傳會自動合併為同一筆原子事務，並即時出現在**工作台 → 改動記錄**中支援依 `CLI` / `MCP` 來源篩選：
 
 ```bash
-export LUKER_TURN_ID="$(luker-cli tx begin --json | jq -r .turnId)"
+# 檢視已記錄的改動事務清單
+luker-cli tx list
 
-luker-cli edit /settings/global_variables.json \
-  --old '"chapter": "1"' \
-  --new '"chapter": "2"'
+# 檢視指定事務的統一差異
+luker-cli tx diff <turnId>
 
-luker-cli tx commit
-luker-cli tx diff
-
-# 需要回退整輪改動，或透過 --resource 指定部分資源回退：
-luker-cli undo
-unset LUKER_TURN_ID
+# 依三路合併回退整輪改動，或透過 --resource 指定部分資源回退
+luker-cli undo <turnId>
 ```
-
-執行 `luker-cli tx list` 可檢視歷史事務清單，提交後的改動也會出現在**工作台 → 改動記錄**中。
 
 ### 即時頁面操作與 REST 介面
 
@@ -353,8 +347,8 @@ luker-cli page app_evaluate --file ./inspect-graph.js
 對於聊天匯出、合併拆分、分詞計數、資源回收桶復原、備份與中止生成等操作，可透過 `luker-cli api` 以目前帳號權限直接呼叫對應 `/api/*` 介面：
 
 ```bash
-luker-cli api GET /api/stats/get
-luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl"}' -o ./chat.jsonl
+luker-cli api POST /api/stats/get
+luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"chat.jsonl","format":"jsonl"}' -o ./chat.jsonl
 ```
 
 ### 診斷快捷指令
@@ -379,7 +373,7 @@ luker-cli api POST /api/chats/export -d '{"avatar_url":"Seraphina.png","file":"c
 | `luker_vfs_bash` | 在伺服端沙箱中執行檢索與篩選管線 |
 | `luker_page_action` | 呼叫即時瀏覽器頁面動作，其中 `app_capture` 直接回傳圖像內容區塊 |
 | `luker_api` | 以目前帳號權限呼叫 `/api/*` 介面 |
-| `luker_turn` | 管理事務生命週期，支援開啟、清單、差異摘要、提交與復原 |
+| `luker_turn` | 檢視改動歷史與差異摘要，並依 `turn_id` 執行三路無損復原 |
 
 同時提供以下唯讀 MCP 資源：
 

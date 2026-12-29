@@ -158,7 +158,7 @@ For reading and modifying character cards, world books, chats, presets, settings
 | `GET` | `/api/ai/vfs/raw?path=...` | Download raw binary bytes (such as avatar PNGs or fonts) |
 | `PUT` | `/api/ai/vfs/raw?path=...` | Upload a raw binary request body |
 | `POST` | `/api/ai/vfs/bash` | Execute a sandboxed search pipeline on the server; body `{ command, cwd? }` |
-| `POST` | `/api/ai/turns/begin` | Start a transaction (`{ turnId? }`); pass `turnId` on subsequent writes to group edits |
+| `POST` | `/api/ai/turns/begin` | Start a transaction (`{ turnId?, source? }`) to group multiple writes; standalone persistent VFS writes without `turnId` automatically create and finalize a single-step undoable transaction |
 | `GET` | `/api/ai/turns` | List recorded transactions |
 | `GET` | `/api/ai/turns/:turnId` | Fetch unified diff summary for a transaction |
 | `POST` | `/api/ai/turns/finalize` | Finalize an active transaction (`{ turnId }`) |

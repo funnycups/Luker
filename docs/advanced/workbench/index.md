@@ -120,7 +120,7 @@ Available in both **Easy** and **Expert** modes, **AI Assistant** inspects live 
 
 At the top of the page, **Config snapshot backups** lets you save named server-backed configuration snapshots with **Save snapshot**, import sanitized JSON snapshots with **Import backup**, export any snapshot to JSON, or restore a snapshot in place with **Restore** while keeping local API keys, endpoint addresses, and connection profiles intact. Workbench creates automatic pre-change safety snapshots before applying a scenario setup, applying a preset pack, or restoring another snapshot.
 
-Below snapshots, **Change history** lists changes applied from **Quick Setup**, **Feature quick controls**, **AI Assistant**, and suggestion actions, filterable by category (**All**, **Memory graph**, **Image Generation**, **AI Assistant**, **Quick Setup**). Entries support individual **Undo** across page reloads while preserving newer independent edits. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+Below snapshots, **Change history** lists server-backed changes applied from **Quick Setup**, **Feature quick controls**, **AI Assistant**, **CLI**, **MCP**, and suggestion actions, filterable by category (**All**, **Memory graph**, **Image Generation**, **AI Assistant**, **CLI**, **MCP**, **Quick Setup**). Entries update live across browsers and devices and support individual **Undo** while preserving newer independent edits. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
 
 ![Workbench Change history showing snapshot backups and per-change Undo buttons](/images/workbench/04-change-history.png)
 
@@ -152,7 +152,7 @@ Embeds the full Orchestra Lens workspace directly inside Workbench:
 
 - **Flow** — visual workflow graph across **Pipeline** (Spec), **Single assistant** (Single Agent), **Dispatch** (Agenda), **Research loop** (Loop), and **Director team** (Director) modes; select any agent to inspect or edit its role prompt, task template, model, and tools.
 - **Run** — live and recent run trace with step timeline, tool arguments and results, final output, JSON trace export, and one-click AI diagnosis.
-- **History** — past runs recorded in this browser.
+- **History** — past runs saved on the server across browsers and devices.
 - **Stats** — per-agent duration and error breakdown with one-click bottleneck diagnosis.
 - **Setup** — preset library management, global vs. character scope switching, skill management, and custom tools.
 - **Settings** — execution mode, shared runtime limits, and injection position and depth.

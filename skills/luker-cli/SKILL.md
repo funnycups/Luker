@@ -68,18 +68,19 @@ Server-hosted skills under `/skills/workbench/` and `/skills/extensions/` share 
 | `wb_prompt_simulate` / `wb_regex_test` | `luker-cli page prompt_simulate -p '...'` / `luker-cli page regex_test -p '...'` |
 | `wb_perf_report` | `luker-cli perf frontend` |
 
-## Safe Multi-Step Edits (TurnLedger Undo)
+## Reviewing Diffs & Undo (TurnLedger)
 
-Wrap multi-file or high-impact VFS edits in a turn so every mutation produces a unified diff and can be reverted atomically. Always `unset LUKER_TURN_ID` after committing so subsequent writes do not reuse a finalized turn ID:
+Every persistent VFS mutation (`edit`, `write`, `cp`, `rm`, `mv`, `mkdir`, or a `bash` command that modifies persistent files) automatically records an undoable TurnLedger turn and returns its `turnId`. Multiple writes inside a single `luker-cli bash` invocation or a recursive `luker-cli cp -r` directory upload are grouped into one atomic turn automatically, and all turns appear live in **Workbench → Change history**.
 
 ```bash
-export LUKER_TURN_ID="$(luker-cli tx begin --json | jq -r .turnId)"
-# ... run luker-cli write / edit / cp / rm / mv ...
-luker-cli tx commit
-luker-cli tx diff
-# Roll back if needed:
-luker-cli undo
-unset LUKER_TURN_ID
+# List recent recorded turns
+luker-cli tx list
+
+# Inspect the unified diff of a turn returned by a write operation
+luker-cli tx diff <turnId>
+
+# Revert a turn via 3-way merge (or pass --resource to revert specific items)
+luker-cli undo <turnId>
 ```
 
 ## Avoid

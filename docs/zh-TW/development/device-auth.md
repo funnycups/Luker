@@ -158,7 +158,7 @@ Authorization: Bearer lkr_0123456789abcdef.<64位十六進位金鑰>
 | `GET` | `/api/ai/vfs/raw?path=...` | 下載原始二進位位元組流，如頭像 PNG 或字型檔 |
 | `PUT` | `/api/ai/vfs/raw?path=...` | 以原始二進位請求體上傳檔案 |
 | `POST` | `/api/ai/vfs/bash` | 在伺服端沙箱中對虛擬檔案系統執行檢索指令，請求體 `{ command, cwd? }` |
-| `POST` | `/api/ai/turns/begin` | 開啟事務，請求體 `{ turnId? }`，後續寫入可傳 `turnId` 歸入該事務 |
+| `POST` | `/api/ai/turns/begin` | 開啟事務以合併多步寫入，請求體 `{ turnId?, source? }`；單次持久化寫入省略 `turnId` 時自動建立並提交可復原事務 |
 | `GET` | `/api/ai/turns` | 列出已記錄的事務歷史 |
 | `GET` | `/api/ai/turns/:turnId` | 取得指定事務的統一差異摘要 |
 | `POST` | `/api/ai/turns/finalize` | 提交並鎖定作用中事務，請求體 `{ turnId }` |

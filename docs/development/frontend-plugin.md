@@ -489,7 +489,7 @@ Add a `skills` field pointing to one or more subdirectories inside your plugin t
 
 - Paths must be relative to the plugin directory; path traversal (`..`), absolute paths, hidden dot-directories, and symlinks escaping the plugin root are rejected.
 - Only enabled plugins are projected into the virtual filesystem under `/skills/extensions/<extId>/<skillName>/**` (read-only) and summarized in `/skills/index.json`.
-- Document your plugin's persisted state namespaces (for example `/state/chat/<ns>.json`, `/settings/extensions/<id>.json`, or `/state/floor/<ns>.json`) and any browser runtime methods exposed via `registerExtensionApi('<id>', ...)` inside `SKILL.md` so agents can inspect or invoke them accurately.
+- Document your plugin's persisted state namespaces (for example `/chat/state/<ns>.json`, `/settings/extensions/<id>.json`, or `/chat/floor-state/<ns>.json`) and any browser runtime methods exposed via `registerExtensionApi('<id>', ...)` inside `SKILL.md` so agents can inspect or invoke them accurately.
 
 ### Live Rehydration via `VFS_MUTATED`
 
@@ -499,12 +499,14 @@ When **AI Assistant**, `luker-cli`, or an MCP client writes persistent data thro
 const context = Luker.getContext();
 
 context.eventSource.on(context.eventTypes.VFS_MUTATED, async ({ mutations = [] }) => {
-  const touchedMySettings = mutations.some(
-    (m) => m.kind === 'ext_settings' && m.extId === 'my-plugin',
-  );
-  const touchedMyState = mutations.some(
-    (m) => (m.kind === 'chat_state' || m.kind === 'floor_state') && m.namespace === 'my-plugin',
-  );
+  const touchedMySettings = mutations.some((m) => (
+    (m.domain === 'ext_settings' && (m.target === 'my-plugin' || m.target?.key === 'my-plugin'))
+    || (m.domain === 'settings' && m.settingsDelta?.operations?.some((op) => String(op?.path || '').startsWith('/extension_settings/my-plugin')))
+  ));
+  const touchedMyState = mutations.some((m) => (
+    (m.domain === 'chat_state' || m.domain === 'floor_state')
+    && (m.target === 'my-plugin' || m.target?.namespace === 'my-plugin')
+  ));
   if (touchedMySettings || touchedMyState) {
     await refreshMyPluginUi();
   }
