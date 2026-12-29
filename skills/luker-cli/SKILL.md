@@ -10,10 +10,11 @@ Use `luker-cli` to inspect, create, edit, debug, and profile data on a running L
 ## Availability & First-Time Authentication
 
 1. Verify `luker-cli` is installed (`luker-cli --help`). If missing, ask the user to install the lightweight CLI package (`npm i -g @funnycups/luker-cli`) or invoke it directly via `npx -y @funnycups/luker-cli ...`.
-2. Check connectivity, active browser tab pointers, and admin status:
+2. Check connectivity, versions, installed skill status, active browser tab pointers, and admin status:
    ```bash
    luker-cli env --json
    ```
+   If `cliUpdateAvailable` is `true`, ask the user to update (`npm i -g @funnycups/luker-cli`). If `outdatedSkills` is non-empty, refresh the installed harness skill (`luker-cli skill install --target all` or `--target project`).
 3. **If authentication is required** (remote server, multi-user account, or `401` response) — do **not** ask the user to paste a password or manually copy a token into chat. Use the two-step RFC 8628 Device Authorization flow so the user approves with a single browser click and the token never enters LLM context:
    ```bash
    luker-cli auth login start --url <SERVER_URL> --json

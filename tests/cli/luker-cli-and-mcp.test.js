@@ -26,6 +26,7 @@ import {
 import { copyEndpoint, resolveSafeLocalChild } from '../../src/cli/cp.js';
 import { runCli } from '../../src/cli/index.js';
 import { buildMcpConfigSnippet, createLukerMcpServer, MCP_TOOL_DEFINITIONS } from '../../src/cli/mcp-server.js';
+import { compareSemver, formatUpdateNotices, resolveCliInstallCommand } from '../../src/cli/updates.js';
 import { createAiRouter } from '../../src/endpoints/ai.js';
 import { createRendererCaptureRouter } from '../../src/endpoints/renderer-capture.js';
 import { router as usersPublicRouter } from '../../src/endpoints/users-public.js';
@@ -1344,6 +1345,166 @@ describe('luker-cli and MCP Server end-to-end', () => {
         } finally {
             await singleSrv.close();
             await multiSrv.close();
+        }
+    });
+
+    test('CLI and MCP report outdated CLI versions and stale installed harness skills without polluting stdout', async () => {
+        expect(compareSemver('2.10.0', '2.11.0')).toBe(-1);
+        expect(compareSemver('2.11.0-rc.1', '2.11.0-rc.2')).toBe(-1);
+        expect(compareSemver('2.11.0-rc.2', '2.11.0')).toBe(-1);
+        expect(compareSemver('2.11.0-rc.2', '2.11.0-rc.2.dev.20261230.42.g8d9ac4c')).toBe(-1);
+        expect(compareSemver('2.11.0-rc.2.dev.20261230.42.g8d9ac4c', '2.11.0-rc.2.dev.20261230.43.g1234567')).toBe(-1);
+        expect(compareSemver('2.11.0-rc.2.dev.20261230.43.g1234567', '2.11.0-rc.3')).toBe(-1);
+        expect(compareSemver('2.11.0', '2.11.0')).toBe(0);
+        expect(compareSemver('2.12.0', '2.11.0')).toBe(1);
+        expect(compareSemver('not-semver', '2.11.0')).toBeNull();
+
+        expect(resolveCliInstallCommand('2.11.0')).toBe('npm i -g @funnycups/luker-cli');
+        expect(resolveCliInstallCommand('2.11.0-rc.2')).toBe('npm i -g @funnycups/luker-cli@rc');
+        expect(resolveCliInstallCommand('2.11.0-rc.2.dev.20261230.43.g1234567')).toBe('npm i -g @funnycups/luker-cli@dev');
+        expect(resolveCliInstallCommand('2.11.1-0.dev.20261230.43.g1234567')).toBe('npm i -g @funnycups/luker-cli@dev');
+        expect(formatUpdateNotices({
+            cliVersion: '2.11.0-rc.2.dev.20261230.42.g8d9ac4c',
+            serverVersion: '2.11.0-rc.2.dev.20261230.43.g1234567',
+        })[0]).toContain('npm i -g @funnycups/luker-cli@dev');
+
+        const srv = await startRealServer({ tmpRoot, enableAccounts: false });
+        const configPath = path.join(localTmp, 'update-notice-config.json');
+        const fakeHome = path.join(localTmp, 'update-home');
+        const fakeCwd = path.join(localTmp, 'update-project');
+        const staleClaudeSkill = path.join(fakeHome, '.claude', 'skills', 'luker-cli', 'SKILL.md');
+        fs.mkdirSync(path.dirname(staleClaudeSkill), { recursive: true });
+        fs.mkdirSync(fakeCwd, { recursive: true });
+        fs.writeFileSync(staleClaudeSkill, '# outdated old skill\n', 'utf8');
+
+        try {
+            // Older CLI + stale installed skill -> clean JSON stdout + actionable stderr notices
+            const envRun = createCaptureIo();
+            expect(await runCli(['env', '--url', srv.baseUrl, '--json'], {
+                ...envRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: '1.0.0',
+                env: {},
+            })).toBe(0);
+
+            const envOut = JSON.parse(envRun.getOut());
+            expect(typeof envOut.serverVersion).toBe('string');
+            expect(envOut.serverVersion.length).toBeGreaterThan(0);
+            expect(envOut.cliVersion).toBe('1.0.0');
+            expect(envOut.cliUpdateAvailable).toBe(true);
+            expect(envOut.outdatedSkills).toEqual([{ target: 'claude', path: path.resolve(staleClaudeSkill) }]);
+
+            const errText = envRun.getErr();
+            expect(errText).toContain('luker-cli 1.0.0 is older than Luker server');
+            expect(errText).toContain(resolveCliInstallCommand(envOut.serverVersion));
+            expect(errText).toContain('Installed luker-cli skill is outdated');
+            expect(errText).toContain('luker-cli skill install --target claude');
+
+            // Non-env command (ls) also picks up X-Luker-Version header and emits notices to stderr only
+            const lsRun = createCaptureIo();
+            expect(await runCli(['ls', '/', '--url', srv.baseUrl, '--json'], {
+                ...lsRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: '1.0.0',
+                env: {},
+            })).toBe(0);
+            expect(Array.isArray(JSON.parse(lsRun.getOut()).entries)).toBe(true);
+            expect(lsRun.getErr()).toContain('luker-cli 1.0.0 is older than Luker server');
+            expect(lsRun.getErr()).toContain('Installed luker-cli skill is outdated');
+
+            // Failed server call (4xx with X-Luker-Version header) emits Hint notices after Error on stderr
+            const failApiRun = createCaptureIo();
+            expect(await runCli(['read', '/settings/does-not-exist-xyz.json', '--url', srv.baseUrl], {
+                ...failApiRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: '1.0.0',
+                env: {},
+            })).toBe(1);
+            expect(failApiRun.getErr()).toContain('Error:');
+            expect(failApiRun.getErr()).toContain('Hint: luker-cli 1.0.0 is older than Luker server');
+            expect(failApiRun.getErr()).toContain('Hint: Installed luker-cli skill is outdated');
+
+            // Failed local argument parsing (e.g. invoking an invalid subcommand from a stale skill) still hints stale skill
+            const failArgRun = createCaptureIo();
+            expect(await runCli(['tx', 'bogus'], {
+                ...failArgRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: '1.0.0',
+                env: {},
+            })).toBe(1);
+            expect(failArgRun.getErr()).toContain('Error:');
+            expect(failArgRun.getErr()).toContain('Hint: Installed luker-cli skill is outdated');
+
+            // LUKER_NO_UPDATE_NOTICE=1 suppresses stderr notices while keeping env JSON intact
+            const quietRun = createCaptureIo();
+            expect(await runCli(['env', '--url', srv.baseUrl, '--json'], {
+                ...quietRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: '1.0.0',
+                env: { LUKER_NO_UPDATE_NOTICE: '1' },
+            })).toBe(0);
+            expect(JSON.parse(quietRun.getOut()).cliUpdateAvailable).toBe(true);
+            expect(quietRun.getErr()).toBe('');
+
+            // MCP luker://env resource also exposes cliVersion, serverVersion, cliUpdateAvailable, outdatedSkills
+            const lukerClient = createLukerClient({ url: srv.baseUrl });
+            const mcpServer = createLukerMcpServer({
+                client: lukerClient,
+                version: '1.0.0',
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+            });
+            const mcpClient = new Client({ name: 'update-notice-mcp', version: '1.0.0' });
+            const [cTrans, sTrans] = InMemoryTransport.createLinkedPair();
+            await Promise.all([mcpServer.connect(sTrans), mcpClient.connect(cTrans)]);
+            try {
+                const envRes = await mcpClient.readResource({ uri: 'luker://env' });
+                const mcpEnv = JSON.parse(envRes.contents[0].text);
+                expect(mcpEnv.serverVersion).toBe(envOut.serverVersion);
+                expect(mcpEnv.cliVersion).toBe('1.0.0');
+                expect(mcpEnv.cliUpdateAvailable).toBe(true);
+                expect(mcpEnv.outdatedSkills).toEqual([{ target: 'claude', path: path.resolve(staleClaudeSkill) }]);
+            } finally {
+                await mcpClient.close();
+                await mcpServer.close();
+            }
+
+            // Running `skill install --target claude` updates the file and clears the skill notice
+            const installRun = createCaptureIo();
+            expect(await runCli(['skill', 'install', '--target', 'claude', '--json'], {
+                ...installRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                env: {},
+            })).toBe(0);
+            expect(installRun.getErr()).toBe('');
+
+            const afterInstallRun = createCaptureIo();
+            expect(await runCli(['env', '--url', srv.baseUrl, '--json'], {
+                ...afterInstallRun.io,
+                configPath,
+                homeDir: fakeHome,
+                cwd: fakeCwd,
+                cliVersion: envOut.serverVersion,
+                env: {},
+            })).toBe(0);
+            const afterEnv = JSON.parse(afterInstallRun.getOut());
+            expect(afterEnv.cliUpdateAvailable).toBe(false);
+            expect(afterEnv.outdatedSkills).toEqual([]);
+            expect(afterInstallRun.getErr()).toBe('');
+        } finally {
+            await srv.close();
         }
     });
 });

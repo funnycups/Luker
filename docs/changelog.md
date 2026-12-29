@@ -28,6 +28,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Migrated Run Panel and Orchestra Lens run history from browser storage to server Global State for cross-device persistence.
 - Recorded persistent virtual filesystem writes automatically as undoable turns returning `turnId`, grouped recursive directory uploads and multi-edit bash runs automatically, and removed manual transaction begin and commit parameters from `luker-cli` and MCP tool schemas.
 - Fixed virtual filesystem undo coverage for newly created chats, character and chat renames, mixed text and binary CardApp files, and empty Memory Graph edge logs, alongside live browser cache rehydration for Moving UI, character sprites, persona avatars, extension skills, and chat settings deltas.
+- Added automatic `stderr` update notices and `env` version diagnostics in `luker-cli` and MCP when the local CLI is older than the connected server or installed harness skills lag behind the CLI package.
 - Fixed saved PAT origin isolation, loopback multi-user and BasicAuth login fallback, header clearing without re-login, and strict subcommand validation in `luker-cli`.
 
 </details>

@@ -267,11 +267,13 @@ In addition to letting an AI drive the CLI, you can run `luker-cli` directly for
 
 ### Environment & Skills
 
-Inspect server connectivity, connected browser tabs, enabled extensions, and admin status:
+Inspect server connectivity, CLI and server versions, outdated local harness skills, connected browser tabs, enabled extensions, and admin status:
 
 ```bash
 luker-cli env --json
 ```
+
+When the local `luker-cli` SemVer package version is older than the connected Luker server or when an installed `luker-cli` `SKILL.md` file differs from the version bundled with the CLI, `luker-cli` prints an update notice to `stderr` on both successful and failed commands without affecting `stdout` or `--json` output. Set `LUKER_NO_UPDATE_NOTICE=1` to suppress these notices.
 
 List, read, or search built-in workbench skills, user skills, and skills declared by enabled extensions:
 

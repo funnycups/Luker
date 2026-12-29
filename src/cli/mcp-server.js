@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Buffer } from 'node:buffer';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import process from 'node:process';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -16,26 +15,13 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { createLukerClient, resolveAppCaptureImage } from './client.js';
-
-const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-
-function readPackageVersion() {
-    const candidates = [
-        path.resolve(MODULE_DIR, '..', 'package.json'),
-        path.resolve(MODULE_DIR, '..', '..', 'package.json'),
-    ];
-    for (const candidate of candidates) {
-        try {
-            const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-            if (typeof parsed?.version === 'string') {
-                return parsed.version;
-            }
-        } catch {
-            // Try next candidate
-        }
-    }
-    return '0.0.0';
-}
+import {
+    formatUpdateNotices,
+    inspectInstalledSkills,
+    isCliOlderThanServer,
+    isUpdateNoticeDisabled,
+    readCliPackageVersion,
+} from './updates.js';
 
 export const MCP_TOOL_DEFINITIONS = Object.freeze([
     {
@@ -200,9 +186,19 @@ function errorResult(err) {
 /**
  * Create an MCP `Server` instance backed by a shared `createLukerClient` SDK.
  *
- * @param {{ client: ReturnType<typeof createLukerClient>, version?: string }} options
+ * @param {{
+ *   client: ReturnType<typeof createLukerClient>,
+ *   version?: string,
+ *   homeDir?: string,
+ *   cwd?: string,
+ * }} options
  */
-export function createLukerMcpServer({ client, version = readPackageVersion() }) {
+export function createLukerMcpServer({
+    client,
+    version = readCliPackageVersion(),
+    homeDir = os.homedir(),
+    cwd = process.cwd(),
+}) {
     if (!client || typeof client.read !== 'function') {
         throw new TypeError('createLukerMcpServer: valid Luker client is required');
     }
@@ -250,8 +246,19 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
 
         if (uri === 'luker://env') {
             const raw = await client.readRaw('/env.json', { signal });
+            const envData = JSON.parse(raw.buffer.toString('utf8'));
+            const serverVersion = typeof envData?.serverVersion === 'string'
+                ? envData.serverVersion
+                : (typeof client.getObservedServerVersion === 'function' ? client.getObservedServerVersion() : null);
+            const { outdated: outdatedSkills } = inspectInstalledSkills({ homeDir, cwd });
+            const enriched = {
+                ...envData,
+                cliVersion: version,
+                cliUpdateAvailable: isCliOlderThanServer(version, serverVersion),
+                outdatedSkills,
+            };
             return {
-                contents: [{ uri, mimeType: 'application/json', text: raw.buffer.toString('utf8') }],
+                contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(enriched, null, 2) }],
             };
         }
 
@@ -460,15 +467,52 @@ export function buildMcpConfigSnippet({ url = '', includeEnv = false, useNpx = f
 /**
  * Launch the stdio MCP server connected to a Luker server.
  *
- * @param {Parameters<typeof createLukerClient>[0]} clientOptions
+ * @param {Parameters<typeof createLukerClient>[0] & {
+ *   cliVersion?: string,
+ *   homeDir?: string,
+ *   cwd?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   stderr?: NodeJS.WritableStream,
+ * }} clientOptions
  */
 export async function runLukerMcpStdio(clientOptions) {
+    const {
+        cliVersion = readCliPackageVersion(),
+        homeDir = os.homedir(),
+        cwd = process.cwd(),
+        env = process.env,
+        stderr = process.stderr,
+        onServerVersion: userOnServerVersion = null,
+        ...restClientOptions
+    } = clientOptions || {};
+
+    const noticesEnabled = !isUpdateNoticeDisabled(env);
+    let cliNoticeEmitted = false;
     const client = createLukerClient({
         sessionId: 'luker-mcp',
         source: 'mcp',
-        ...clientOptions,
+        ...restClientOptions,
+        onServerVersion: (serverVersion) => {
+            if (typeof userOnServerVersion === 'function') {
+                userOnServerVersion(serverVersion);
+            }
+            if (noticesEnabled && !cliNoticeEmitted && isCliOlderThanServer(cliVersion, serverVersion)) {
+                cliNoticeEmitted = true;
+                for (const line of formatUpdateNotices({ cliVersion, serverVersion })) {
+                    stderr.write(`${line}\n`);
+                }
+            }
+        },
     });
-    const server = createLukerMcpServer({ client });
+
+    if (noticesEnabled) {
+        const { outdated } = inspectInstalledSkills({ homeDir, cwd });
+        for (const line of formatUpdateNotices({ outdatedSkills: outdated })) {
+            stderr.write(`${line}\n`);
+        }
+    }
+
+    const server = createLukerMcpServer({ client, version: cliVersion, homeDir, cwd });
     const transport = new StdioServerTransport();
     await server.connect(transport);
     return server;

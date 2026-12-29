@@ -31,21 +31,15 @@ import {
 } from './config.js';
 import { copyEndpoint } from './cp.js';
 import { buildMcpConfigSnippet, runLukerMcpStdio } from './mcp-server.js';
-
-const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-
-function resolveHarnessSkillPath() {
-    const candidates = [
-        path.resolve(MODULE_DIR, '..', 'skills', 'luker-cli', 'SKILL.md'),
-        path.resolve(MODULE_DIR, '..', '..', 'skills', 'luker-cli', 'SKILL.md'),
-    ];
-    for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
-            return candidate;
-        }
-    }
-    throw new Error(`Built-in luker-cli SKILL.md not found (checked: ${candidates.join(', ')})`);
-}
+import {
+    formatUpdateNotices,
+    inspectInstalledSkills,
+    isCliOlderThanServer,
+    isUpdateNoticeDisabled,
+    readCliPackageVersion,
+    resolveHarnessSkillPath,
+    resolveSkillInstallTargets,
+} from './updates.js';
 
 function sleepWithSignal(ms, signal) {
     if (signal?.aborted) {
@@ -62,41 +56,6 @@ function sleepWithSignal(ms, signal) {
         };
         signal?.addEventListener('abort', onAbort, { once: true });
     });
-}
-
-function resolveSkillInstallTargets({ target = 'agents', customDir = '', homeDir = os.homedir(), cwd = process.cwd() }) {
-    if (customDir) {
-        const resolved = path.resolve(customDir);
-        const destFile = path.basename(resolved) === 'SKILL.md'
-            ? resolved
-            : path.join(resolved, 'luker-cli', 'SKILL.md');
-        return [{ target: 'custom', path: destFile }];
-    }
-    const map = {
-        agents: path.join(homeDir, '.agents', 'skills', 'luker-cli', 'SKILL.md'),
-        claude: path.join(homeDir, '.claude', 'skills', 'luker-cli', 'SKILL.md'),
-        codex: path.join(homeDir, '.codex', 'skills', 'luker-cli', 'SKILL.md'),
-        opencode: path.join(homeDir, '.config', 'opencode', 'skills', 'luker-cli', 'SKILL.md'),
-        project: path.join(cwd, '.agents', 'skills', 'luker-cli', 'SKILL.md'),
-    };
-    if (target === 'all') {
-        const targets = [{ target: 'agents', path: map.agents }];
-        const probeRoots = [
-            { target: 'claude', root: path.join(homeDir, '.claude'), file: map.claude },
-            { target: 'codex', root: path.join(homeDir, '.codex'), file: map.codex },
-            { target: 'opencode', root: path.join(homeDir, '.config', 'opencode'), file: map.opencode },
-        ];
-        for (const item of probeRoots) {
-            if (fs.existsSync(item.root)) {
-                targets.push({ target: item.target, path: item.file });
-            }
-        }
-        return targets;
-    }
-    if (!map[target]) {
-        throw new Error(`Unsupported install target "${target}" (expected agents|claude|codex|opencode|project|all)`);
-    }
-    return [{ target, path: map[target] }];
 }
 
 async function readAllStdin(stdin = process.stdin) {
@@ -149,6 +108,7 @@ function makeClientFromArgs(argv, extra = {}) {
             source: extra.source || 'cli',
             tabId: conn.tabId,
             fetchFn: extra.fetchFn,
+            onServerVersion: extra.onServerVersion,
         }),
     };
 }
@@ -189,12 +149,26 @@ export async function runCli(argv, io = {}) {
     const stderr = io.stderr || process.stderr;
     const stdin = io.stdin || process.stdin;
     const signal = io.signal ?? null;
+    const homeDir = io.homeDir || os.homedir();
+    const cwd = io.cwd || process.cwd();
+    const cliVersion = io.cliVersion || readCliPackageVersion();
+    const procEnv = io.env || process.env;
     const outIo = { stdout, stderr, stdin };
 
     let exitCode = 0;
+    let observedServerVersion = null;
+    let skipUpdateNotice = false;
+    let cachedOutdatedSkills = null;
+    const onServerVersion = (version) => {
+        if (typeof version === 'string' && version.trim()) {
+            observedServerVersion = version.trim();
+        }
+    };
+    const clientIo = { ...io, onServerVersion };
 
     const parser = yargs(argv)
         .scriptName('luker-cli')
+        .version(cliVersion)
         .usage('Usage: $0 <command> [options]')
         .option('url', { type: 'string', describe: 'Luker server base URL (env: LUKER_URL)' })
         .option('token', { type: 'string', describe: 'Personal Access Token lkr_... (env: LUKER_TOKEN)' })
@@ -348,6 +322,7 @@ export async function runCli(argv, io = {}) {
                     token: directToken,
                     headers: requestHeaders,
                     fetchFn: io.fetchFn,
+                    onServerVersion,
                 });
                 const env = await testClient.getEnv({ signal });
                 writeCliConfig(withSavedHeaders({ ...existing, url: normalizedUrl, token: directToken }, persistedHeaders), configPath);
@@ -381,7 +356,7 @@ export async function runCli(argv, io = {}) {
 
             // Local single-user loopback fast path when not forcing Device Auth
             if (!startMode && !args.web && isLoopbackUrl(normalizedUrl)) {
-                const probeClient = createLukerClient({ url: normalizedUrl, token: '', headers: requestHeaders, fetchFn: io.fetchFn });
+                const probeClient = createLukerClient({ url: normalizedUrl, token: '', headers: requestHeaders, fetchFn: io.fetchFn, onServerVersion });
                 try {
                     const env = await probeClient.getEnv({ signal });
                     const nextConfig = withSavedHeaders({ ...existing, url: normalizedUrl }, persistedHeaders);
@@ -492,7 +467,7 @@ export async function runCli(argv, io = {}) {
         });
 
         y.command('status', 'Check current connection and authentication status', {}, async (args) => {
-            const { conn, client } = makeClientFromArgs(args, io);
+            const { conn, client } = makeClientFromArgs(args, clientIo);
             const env = await client.getEnv({ signal });
             const headerNames = Object.keys(conn.headers);
             printOut(outIo, {
@@ -522,7 +497,7 @@ export async function runCli(argv, io = {}) {
             .option('label', { type: 'string', describe: 'Label for create' })
             .option('expires-in-days', { type: 'number', describe: 'Optional expiration days for create' }),
         async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             if (args.op === 'list') {
                 printOut(outIo, await client.listTokens({ signal }), { json: args.json });
             } else if (args.op === 'create') {
@@ -538,9 +513,21 @@ export async function runCli(argv, io = {}) {
 
     // ── env ──
     parser.command('env', 'Inspect Luker runtime environment and active browser tab context', {}, async (args) => {
-        const { client } = makeClientFromArgs(args, io);
-        const env = await client.getEnv({ signal });
-        printOut(outIo, env, { json: args.json });
+        const { client } = makeClientFromArgs(args, clientIo);
+        const envData = await client.getEnv({ signal });
+        const serverVersion = (typeof envData?.serverVersion === 'string' && envData.serverVersion.trim())
+            ? envData.serverVersion.trim()
+            : observedServerVersion;
+        if (serverVersion) {
+            observedServerVersion = serverVersion;
+        }
+        cachedOutdatedSkills = inspectInstalledSkills({ homeDir, cwd }).outdated;
+        printOut(outIo, {
+            ...envData,
+            cliVersion,
+            cliUpdateAvailable: isCliOlderThanServer(cliVersion, serverVersion),
+            outdatedSkills: cachedOutdatedSkills,
+        }, { json: args.json });
     });
 
     // ── VFS primitives ──
@@ -548,7 +535,7 @@ export async function runCli(argv, io = {}) {
         .positional('path', { type: 'string', default: '/' })
         .option('recursive', { alias: 'r', type: 'boolean', default: false }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const res = await client.list(args.path, { recursive: args.recursive, signal });
         if (args.json) {
             printOut(outIo, res, { json: true });
@@ -566,7 +553,7 @@ export async function runCli(argv, io = {}) {
     parser.command('stat <path>', 'Show metadata for a LukerVfs path', (y) => y
         .positional('path', { type: 'string' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         printOut(outIo, await client.stat(args.path, { signal }), { json: args.json });
     });
 
@@ -576,7 +563,7 @@ export async function runCli(argv, io = {}) {
         .option('limit', { type: 'number', describe: 'Max lines to return' })
         .option('raw', { type: 'boolean', default: false, describe: 'Write raw unmodified bytes to stdout' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         if (args.raw) {
             const res = await client.readRaw(args.path, { signal });
             if (args.json) {
@@ -611,7 +598,7 @@ export async function runCli(argv, io = {}) {
     parser.command('cat <path>', 'Stream raw unmodified bytes of a LukerVfs file to stdout (pipe-friendly for jq)', (y) => y
         .positional('path', { type: 'string' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const res = await client.readRaw(args.path, { signal });
         if (args.json) {
             printOut(outIo, {
@@ -633,7 +620,7 @@ export async function runCli(argv, io = {}) {
         .option('recursive', { alias: 'r', type: 'boolean', default: false })
         .option('force', { type: 'boolean', default: false }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         if (args.delete) {
             printOut(outIo, await client.write(args.path, '', {
                 delete: true,
@@ -661,7 +648,7 @@ export async function runCli(argv, io = {}) {
         .option('replace-all', { type: 'boolean', default: false })
         .option('edits-file', { type: 'string', describe: 'JSON file containing an array of { old_string, new_string, replace_all? } edits' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         let edits;
         if (args.editsFile) {
             edits = parseJsonArg(fs.readFileSync(path.resolve(args.editsFile), 'utf8'), '--edits-file');
@@ -684,7 +671,7 @@ export async function runCli(argv, io = {}) {
         .option('recursive', { alias: 'r', type: 'boolean', default: false })
         .option('force', { alias: 'f', type: 'boolean', default: false }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         printOut(outIo, await client.rm(args.path, { recursive: args.recursive, force: args.force, signal }), { json: args.json });
     });
 
@@ -692,7 +679,7 @@ export async function runCli(argv, io = {}) {
         .positional('src', { type: 'string' })
         .positional('dest', { type: 'string' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         printOut(outIo, await client.mv(args.src, args.dest, { signal }), { json: args.json });
     });
 
@@ -700,7 +687,7 @@ export async function runCli(argv, io = {}) {
         .positional('path', { type: 'string' })
         .option('parents', { alias: 'p', type: 'boolean', default: false }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         printOut(outIo, await client.mkdir(args.path, { recursive: args.parents, signal }), { json: args.json });
     });
 
@@ -709,7 +696,7 @@ export async function runCli(argv, io = {}) {
         .positional('dest', { type: 'string' })
         .option('recursive', { alias: 'r', type: 'boolean', default: false }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const res = await copyEndpoint(client, {
             src: args.src,
             dest: args.dest,
@@ -727,7 +714,7 @@ export async function runCli(argv, io = {}) {
         .positional('command', { type: 'string' })
         .option('cwd', { type: 'string', default: '/' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const command = args.command !== undefined ? args.command : await readAllStdin(stdin);
         const res = await client.bash(command, { cwd: args.cwd, signal });
         exitCode = res.exitCode;
@@ -763,7 +750,7 @@ export async function runCli(argv, io = {}) {
         .option('out', { alias: 'o', type: 'string', describe: 'Write screenshot bytes (for app_capture) or result to local file' })
         .epilogue(PAGE_ACTIONS_HELP),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         let params = {};
         if (args.params) {
             params = parseJsonArg(args.params, '--params');
@@ -814,7 +801,7 @@ export async function runCli(argv, io = {}) {
         .option('form', { alias: 'F', type: 'array', describe: 'Multipart form field (key=val or key=@filepath)' })
         .option('out', { alias: 'o', type: 'string', describe: 'Save raw response bytes to local file' }),
     async (args) => {
-        const { conn, client } = makeClientFromArgs(args, io);
+        const { conn, client } = makeClientFromArgs(args, clientIo);
         const explicitCt = Object.entries(conn.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '';
         const isNonJsonCt = Boolean(explicitCt) && !/\bjson\b/i.test(explicitCt);
         let body;
@@ -841,13 +828,13 @@ export async function runCli(argv, io = {}) {
     parser.command('tx', 'Inspect recorded TurnLedger change history (list|diff)', (y) => {
         y.demandCommand(1, 'Specify a tx subcommand (list|diff).').strictCommands();
         y.command('list', 'List recorded TurnLedger turns', {}, async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             printOut(outIo, await client.listTurns({ signal }), { json: args.json });
         });
         y.command('diff <turnId>', 'Show unified diff summary for a recorded turn', (sub) => sub
             .positional('turnId', { type: 'string', describe: 'Turn identifier returned by a write operation or tx list' }),
         async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             const turnId = String(args.turnId || '').trim();
             const summary = await client.getTurnSummary(turnId, { signal });
             if (args.json) {
@@ -863,7 +850,7 @@ export async function runCli(argv, io = {}) {
         .positional('turnId', { type: 'string', describe: 'Turn identifier returned by a write operation or tx list' })
         .option('resource', { type: 'array', describe: 'Optional resourceId(s) to revert selectively' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const turnId = String(args.turnId || '').trim();
         const resourceIds = Array.isArray(args.resource) ? args.resource.map(String) : undefined;
         const res = await client.revertTurn(turnId, { resourceIds, signal });
@@ -877,7 +864,7 @@ export async function runCli(argv, io = {}) {
         y.command('list', 'List available skills across all scopes and enabled extensions', (sub) => sub
             .option('scope', { type: 'string', default: 'all' }),
         async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             const skills = await client.listSkills({ scope: args.scope, signal });
             if (args.json) {
                 printOut(outIo, { skills }, { json: true });
@@ -888,7 +875,7 @@ export async function runCli(argv, io = {}) {
         });
 
         y.command('read <name> [ref]', 'Read a skill SKILL.md or one of its reference files by name', {}, async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             const res = await client.readSkill(args.name, args.ref || '', { signal });
             if (args.json) {
                 printOut(outIo, res, { json: true });
@@ -898,7 +885,7 @@ export async function runCli(argv, io = {}) {
         });
 
         y.command('search <query>', 'Search text across all skill documents', {}, async (args) => {
-            const { client } = makeClientFromArgs(args, io);
+            const { client } = makeClientFromArgs(args, clientIo);
             const hits = await client.searchSkills(args.query, { signal });
             if (args.json) {
                 printOut(outIo, { hits }, { json: true });
@@ -931,8 +918,8 @@ export async function runCli(argv, io = {}) {
             const targets = resolveSkillInstallTargets({
                 target: args.target,
                 customDir: args.dir || '',
-                homeDir: io.homeDir || os.homedir(),
-                cwd: io.cwd || process.cwd(),
+                homeDir,
+                cwd,
             });
             const installed = [];
             for (const dest of targets) {
@@ -940,6 +927,7 @@ export async function runCli(argv, io = {}) {
                 fs.writeFileSync(dest.path, content, 'utf8');
                 installed.push(dest);
             }
+            skipUpdateNotice = true;
             if (args.json) {
                 printOut(outIo, { ok: true, source: sourcePath, installed }, { json: true });
                 return;
@@ -953,7 +941,7 @@ export async function runCli(argv, io = {}) {
         .positional('source', { choices: ['server', 'frontend'], default: 'frontend' })
         .option('tail', { alias: 'n', type: 'number', describe: 'Show only the last N lines' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         const vfsPath = args.source === 'server' ? '/runtime/logs/server.log' : '/runtime/logs/frontend.log';
         const raw = await client.readRaw(vfsPath, { signal });
         let text = raw.buffer.toString('utf8');
@@ -973,7 +961,7 @@ export async function runCli(argv, io = {}) {
         .positional('subcmd', { choices: ['list', 'show', 'messages', 'tools', 'reply'], default: 'list' })
         .positional('requestId', { type: 'string', default: 'latest' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         if (args.subcmd === 'list') {
             const raw = await client.readRaw('/runtime/requests/index.jsonl', { signal });
             const text = raw.buffer.toString('utf8').trim();
@@ -1005,7 +993,7 @@ export async function runCli(argv, io = {}) {
         .option('profile', { type: 'number', describe: 'Run frontend Self-Profiler for duration_ms instead of snapshot' })
         .option('out', { alias: 'o', type: 'string', describe: 'Output file path for target="heap"' }),
     async (args) => {
-        const { client } = makeClientFromArgs(args, io);
+        const { client } = makeClientFromArgs(args, clientIo);
         if (args.target === 'frontend') {
             const params = args.profile ? { mode: 'profile', duration_ms: args.profile } : { mode: 'snapshot' };
             const res = await client.pageAction('perf_report', params, { signal });
@@ -1053,7 +1041,8 @@ export async function runCli(argv, io = {}) {
         .option('include-env', { type: 'boolean', default: false, describe: 'Include LUKER_URL, LUKER_TOKEN, and LUKER_HEADERS env placeholders in printed config' })
         .option('npx', { type: 'boolean', default: false, describe: 'Generate a zero-install npx @funnycups/luker-cli config snippet' }),
     async (args) => {
-        const { conn } = makeClientFromArgs(args, { ...io, defaultSessionId: 'luker-mcp', source: 'mcp' });
+        const { conn } = makeClientFromArgs(args, { ...clientIo, defaultSessionId: 'luker-mcp', source: 'mcp' });
+        skipUpdateNotice = true;
         if (args.subcmd === 'print-config') {
             printOut(outIo, buildMcpConfigSnippet({
                 url: conn.url,
@@ -1071,6 +1060,11 @@ export async function runCli(argv, io = {}) {
             source: 'mcp',
             tabId: conn.tabId,
             fetchFn: io.fetchFn,
+            cliVersion,
+            homeDir,
+            cwd,
+            env: procEnv,
+            stderr,
         });
     });
 
@@ -1079,7 +1073,20 @@ export async function runCli(argv, io = {}) {
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         stderr.write(`Error: ${message}\n`);
-        return 1;
+        exitCode = 1;
+    }
+
+    if (!skipUpdateNotice && !isUpdateNoticeDisabled(procEnv)) {
+        const outdatedSkills = cachedOutdatedSkills ?? inspectInstalledSkills({ homeDir, cwd }).outdated;
+        const notices = formatUpdateNotices({
+            cliVersion,
+            serverVersion: observedServerVersion,
+            outdatedSkills,
+            onError: exitCode !== 0,
+        });
+        for (const line of notices) {
+            stderr.write(`${line}\n`);
+        }
     }
 
     return exitCode;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 
 import { defaultAiService } from '../ai/service.js';
@@ -104,6 +107,18 @@ function sourceFromRequest(req) {
     return typeof header === 'string' ? header.trim() : '';
 }
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+let cachedServerPackageVersion = null;
+
+function readServerPackageVersion() {
+    if (cachedServerPackageVersion !== null) {
+        return cachedServerPackageVersion;
+    }
+    const parsed = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    cachedServerPackageVersion = typeof parsed?.version === 'string' ? parsed.version.trim() : '';
+    return cachedServerPackageVersion;
+}
+
 /**
  * Create the Express router mounted at `/api/ai`.
  *
@@ -111,6 +126,14 @@ function sourceFromRequest(req) {
  */
 export function createAiRouter(aiService = defaultAiService) {
     const router = express.Router();
+    const serverVersion = readServerPackageVersion();
+
+    router.use((_req, res, next) => {
+        if (serverVersion) {
+            res.setHeader('X-Luker-Version', serverVersion);
+        }
+        next();
+    });
 
     router.post('/turns/begin', (req, res) => {
         try {

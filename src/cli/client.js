@@ -146,6 +146,7 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
  *   source?: string,
  *   tabId?: string | null,
  *   fetchFn?: typeof fetch,
+ *   onServerVersion?: ((version: string) => void) | null,
  * }} options
  */
 export function createLukerClient({
@@ -156,6 +157,7 @@ export function createLukerClient({
     source = 'cli',
     tabId = null,
     fetchFn = globalThis.fetch,
+    onServerVersion = null,
 } = {}) {
     const baseUrl = normalizeBaseUrl(url);
     const baseOrigin = new URL(baseUrl).origin;
@@ -171,6 +173,17 @@ export function createLukerClient({
 
     let csrfToken = '';
     let cookieJar = '';
+    let observedServerVersion = null;
+
+    function recordServerVersion(res) {
+        const headerVal = res?.headers?.get?.('x-luker-version');
+        const trimmed = typeof headerVal === 'string' ? headerVal.trim() : '';
+        if (!trimmed) return;
+        observedServerVersion = trimmed;
+        if (typeof onServerVersion === 'function') {
+            onServerVersion(trimmed);
+        }
+    }
 
     function buildRequestHeaders(extraHeaders = {}, { reserved = null, includeCookieJar = false, omitDefaultHeaders = null } = {}) {
         const omitSet = Array.isArray(omitDefaultHeaders) && omitDefaultHeaders.length > 0
@@ -472,6 +485,7 @@ export function createLukerClient({
             ...(body !== undefined ? { body } : {}),
             ...(signal ? { signal } : {}),
         }, { contextLabel: `${upperMethod} ${normalizedPath}`, captureCookies: !cleanToken });
+        recordServerVersion(res);
 
         // Refresh CSRF once if the server rotated the session cookie
         if (needsCsrf && retryCsrf && res.status === 403) {
@@ -1167,5 +1181,6 @@ export function createLukerClient({
         discoverOAuthServer,
         startDeviceAuth,
         pollDeviceAuthOnce,
+        getObservedServerVersion: () => observedServerVersion,
     };
 }

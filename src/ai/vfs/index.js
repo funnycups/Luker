@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -172,6 +173,25 @@ export { withOwnerVfsWriteLock, withVfsPersistentWrite };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, '..', '..', '..');
+const serverVersionCache = new Map();
+
+function readServerVersionForRoot(repoRoot) {
+    const root = repoRoot || DEFAULT_REPO_ROOT;
+    if (serverVersionCache.has(root)) {
+        return serverVersionCache.get(root);
+    }
+    let version = '';
+    try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+        if (typeof parsed?.version === 'string') {
+            version = parsed.version.trim();
+        }
+    } catch {
+        version = '';
+    }
+    serverVersionCache.set(root, version);
+    return version;
+}
 
 // downstream-limit(protocol): POSIX SYMLOOP_MAX bound (40) preventing infinite symlink resolution loops
 const MAX_SYMLINK_HOPS = 40;
@@ -264,9 +284,11 @@ async function buildEnvDoc(ctx) {
     const enabledExtensions = Object.keys(extSettings)
         .filter((key) => !ENV_NON_EXTENSION_KEYS.has(key) && !disabledMatchSet.has(normalizeExtKeyForMatch(key)))
         .sort((a, b) => a.localeCompare(b));
+    const serverVersion = readServerVersionForRoot(ctx.repoRoot);
     return {
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
+        ...(serverVersion ? { serverVersion } : {}),
         activeTabContext: ctx.activeTabContext || null,
         mainApi: settings.main_api || 'openai',
         enabledExtensions,
