@@ -24,10 +24,13 @@ import {
 import { escapeHtml } from './lib/html-escape.js';
 import {
     buildPluginGroupedPresetModel,
+    getConnectionProfileNames,
     getOpenAIPresetNames,
-    renderConnectionProfileOptions,
-    renderPluginOpenAIPresetOptions,
 } from './lens-shared/preset-selectors.js';
+import {
+    createVisibilityRefreshController,
+    isElementInHiddenContainer,
+} from './lens-shared/deferred-ui-refresh.js';
 import {
     destroyGroupedPresetSelect,
     enhanceGroupedPresetSelect,
@@ -541,28 +544,37 @@ export async function runIsolatedImpersonate({
 const mountedForms = new Set();
 let uiInitialized = false;
 
-function refreshFormDropdowns(form, context, powerUser) {
+function buildImpersonateApiSelectModel(context, selectedName) {
+    const selected = String(selectedName || '').trim();
+    const names = getConnectionProfileNames(context, { sort: true });
+    const flatOptions = [
+        { value: '', label: translate('(Current API config)') },
+        ...names.map(name => ({ value: name, label: name })),
+    ];
+    if (selected && !names.includes(selected)) {
+        flatOptions.push({
+            value: selected,
+            label: `${selected} ${translate('(missing)')}`,
+        });
+    }
+    return {
+        pinned: [],
+        ungrouped: flatOptions,
+        groups: [],
+        flatOptions,
+        ancestorGroupIdsByValue: new Map(),
+    };
+}
+
+function refreshFormDropdowns(form, powerUser) {
     const settings = normalizeImpersonateSettings(powerUser?.impersonate);
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
 
     if (form.apiSelect && form.apiSelect !== activeEl && !isLukerSelectActive(form.apiSelect)) {
-        form.apiSelect.innerHTML = renderConnectionProfileOptions(context, settings.api_preset, {
-            emptyLabel: translate('(Current API config)'),
-            missingLabel: translate('(missing)'),
-            sort: true,
-        });
-        form.apiSelect.value = settings.api_preset;
-        syncLukerSelect(form.apiSelect);
+        syncLukerSelect(form.apiSelect, settings.api_preset);
     }
     if (form.llmSelect && form.llmSelect !== activeEl && !isLukerSelectActive(form.llmSelect)) {
-        form.llmSelect.innerHTML = renderPluginOpenAIPresetOptions(context, settings.llm_preset, {
-            mode: 'root',
-            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-            missingLabel: translate('(missing)'),
-            translate,
-        });
-        form.llmSelect.value = settings.llm_preset;
-        syncGroupedPresetSelect(form.llmSelect);
+        syncGroupedPresetSelect(form.llmSelect, settings.llm_preset);
     }
 }
 
@@ -571,7 +583,7 @@ function syncFormValues(form, context, powerUser, { skipElement = null } = {}) {
     if (form.quickCheckbox && form.quickCheckbox !== skipElement) {
         form.quickCheckbox.checked = Boolean(powerUser?.quick_impersonate);
     }
-    refreshFormDropdowns(form, context, powerUser);
+    refreshFormDropdowns(form, powerUser);
     if (form.promptTextarea && form.promptTextarea !== skipElement) {
         form.promptTextarea.value = getEffectiveImpersonationPrompt(settings);
     }
@@ -586,10 +598,23 @@ function syncFormValues(form, context, powerUser, { skipElement = null } = {}) {
 function syncAllMountedForms(context, powerUser, { skipElement = null } = {}) {
     for (const form of mountedForms) {
         if (form.root && !form.root.isConnected) {
+            form.refreshController?.destroy();
             mountedForms.delete(form);
             continue;
         }
-        syncFormValues(form, context, powerUser, { skipElement });
+        if (skipElement) {
+            if (form.refreshController && isElementInHiddenContainer(form.visibilityTarget || form.root)) {
+                form.refreshController.schedule();
+            } else {
+                syncFormValues(form, context, powerUser, { skipElement });
+            }
+            continue;
+        }
+        if (form.refreshController) {
+            form.refreshController.schedule();
+        } else {
+            syncFormValues(form, context, powerUser);
+        }
     }
 }
 
@@ -601,7 +626,7 @@ function ensureImpersonateSettingsObject(powerUser) {
 
 function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDebounced }) {
     const context = getContextFn();
-    syncFormValues(form, context, powerUser);
+    const visibilityTarget = form.visibilityTarget || form.root;
 
     if (form.quickCheckbox) {
         form.quickCheckbox.addEventListener('input', () => {
@@ -620,6 +645,8 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
         if (typeof HTMLSelectElement !== 'undefined' && form.apiSelect instanceof HTMLSelectElement) {
             enhanceLukerSelect(form.apiSelect, {
                 searchable: 'auto',
+                syncBackingOptions: true,
+                resolveModel: (val) => buildImpersonateApiSelectModel(getContextFn(), val),
                 translate,
             });
         }
@@ -634,6 +661,7 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
     if (form.llmSelect) {
         if (typeof HTMLSelectElement !== 'undefined' && form.llmSelect instanceof HTMLSelectElement) {
             enhanceGroupedPresetSelect(form.llmSelect, {
+                syncBackingOptions: true,
                 resolveModel: (val) => buildPluginGroupedPresetModel(getContextFn(), null, {
                     selectedName: val,
                     mode: 'root',
@@ -720,7 +748,21 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
         });
     }
 
+    if (visibilityTarget) {
+        form.refreshController = createVisibilityRefreshController({
+            getTarget: () => visibilityTarget,
+            coalesce: 'microtask',
+            onRefresh: () => syncFormValues(form, getContextFn(), powerUser),
+        });
+    }
+
     mountedForms.add(form);
+
+    if (visibilityTarget?.isConnected && isElementInHiddenContainer(visibilityTarget)) {
+        form.refreshController?.schedule();
+    } else {
+        syncFormValues(form, context, powerUser);
+    }
 }
 
 /**
@@ -788,6 +830,7 @@ export function initImpersonateSettingsUi({
 
     const form = {
         root,
+        visibilityTarget: root.querySelector(':scope > .inline-drawer-content') || root,
         quickCheckbox: document.getElementById('quick_impersonate'),
         apiSelect: document.getElementById('impersonate_api_preset'),
         llmSelect: document.getElementById('impersonate_llm_preset'),
@@ -817,13 +860,6 @@ export function initImpersonateSettingsUi({
         eventTypes?.OAI_PRESET_CHANGED_AFTER,
         eventTypes?.SETTINGS_UPDATED,
     ].filter(Boolean);
-
-    const drawerToggle = root.querySelector('.inline-drawer-toggle');
-    if (drawerToggle) {
-        drawerToggle.addEventListener('click', () => {
-            syncAllMountedForms(resolveContext(), powerUser);
-        });
-    }
 
     if (eventSource && typeof eventSource.on === 'function') {
         const onRefresh = () => {
@@ -887,22 +923,25 @@ export async function openImpersonateSettingsPopup({ context, powerUser, saveSet
     const resolveContext = () => globalThis.Luker?.getContext?.() ?? context;
     bindImpersonateForm(popupForm, { getContextFn: resolveContext, powerUser, saveSettingsDebounced });
 
+    const cleanupPopupForm = () => {
+        popupForm.refreshController?.destroy();
+        destroyLukerSelect(popupForm.apiSelect);
+        destroyGroupedPresetSelect(popupForm.llmSelect);
+        mountedForms.delete(popupForm);
+    };
+
     const popup = new Popup(container, POPUP_TYPE.TEXT, '', {
         okButton: translate('Close'),
         wide: false,
         allowVerticalScrolling: true,
         leftAlign: true,
         onClosing: () => {
-            destroyLukerSelect(popupForm.apiSelect);
-            destroyGroupedPresetSelect(popupForm.llmSelect);
-            mountedForms.delete(popupForm);
+            cleanupPopupForm();
             return true;
         },
     });
     await popup.show();
-    destroyLukerSelect(popupForm.apiSelect);
-    destroyGroupedPresetSelect(popupForm.llmSelect);
-    mountedForms.delete(popupForm);
+    cleanupPopupForm();
 }
 
 export {
