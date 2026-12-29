@@ -3,7 +3,6 @@ import { Readable } from 'node:stream';
 
 import mime from 'mime-types';
 
-import { isFirefox } from '../express-common.js';
 import { tryParse } from './primitives.js';
 
 /**
@@ -138,21 +137,6 @@ export function makeHttp2Request(endpoint, method, body, headers) {
             reject(e);
         }
     });
-}
-
-/**
- * If the file is an image, and the request's user agent matches Firefox, then the response's headers are set to invalidate the cache.
- * Without this, Firefox ignores updated images even after a refresh.
- * https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control
- * @param {string} file File path
- * @param {import('express').Request} request Request object
- * @param {import('express').Response} response Response object
- */
-export function invalidateFirefoxCache(file, request, response) {
-    const mimeType = isFirefox(request) && mime.lookup(file);
-    if (mimeType && mimeType.startsWith('image/')) {
-        response.setHeader('Cache-Control', 'must-understand, no-store');
-    }
 }
 
 /** Types that a browser opens as a document of its own, with scripts. */

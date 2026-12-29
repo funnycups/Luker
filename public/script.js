@@ -1616,6 +1616,7 @@ const characterCatalog = createCharacterCatalogController({
     getCharacterTalkativeness: (...args) => getCharacterTalkativeness(...args),
     getCharacterMesExample: (...args) => getCharacterMesExample(...args),
     getThumbnailUrl: (...args) => getThumbnailUrl(...args),
+    bumpThumbnailVersion: (...args) => bumpThumbnailVersion(...args),
     getPermanentAssistantAvatar,
     filterByTagState,
     isBogusFolder,
@@ -5831,8 +5832,25 @@ export async function saveChat() {
     return await chatPersistenceController.saveChat(...arguments);
 }
 
+const thumbnailCacheBusters = new Map();
+
+export function bumpThumbnailVersion(type, file) {
+    if (!type || !file) return '';
+    const key = `${type}:${file}`;
+    const prev = thumbnailCacheBusters.get(key) ?? 0;
+    const now = Date.now();
+    const version = now > prev ? now : prev + 1;
+    thumbnailCacheBusters.set(key, version);
+    return getThumbnailUrl(type, file);
+}
+
 export function getThumbnailUrl(type, file, t = false) {
-    return `/thumbnail?type=${type}&file=${encodeURIComponent(file)}${t ? `&t=${Date.now()}` : ''}`;
+    const base = `/thumbnail?type=${type}&file=${encodeURIComponent(file)}`;
+    if (t) {
+        return `${base}&t=${Date.now()}`;
+    }
+    const version = thumbnailCacheBusters.get(`${type}:${file}`);
+    return version ? `${base}&t=${version}` : base;
 }
 
 function hasActiveMessageEdit() {
@@ -6686,6 +6704,7 @@ const characterEditor = createCharacterEditorController({
     getCharacterName: (...args) => getCharacterName(...args),
     getBase64Async,
     getThumbnailUrl: (...args) => getThumbnailUrl(...args),
+    bumpThumbnailVersion: (...args) => bumpThumbnailVersion(...args),
     ensureImageFormatSupported,
     getCharaFilename,
     charUpdatePrimaryWorld,

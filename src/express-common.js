@@ -269,16 +269,6 @@ export function getRequestBaseUrl(request, overrides = {}) {
 }
 
 /**
- * Checks if the request is coming from a Firefox browser.
- * @param {import('express').Request} req Request object
- * @returns {boolean} True if the request is from Firefox, false otherwise.
- */
-export function isFirefox(req) {
-    const userAgent = req.headers['user-agent'] || '';
-    return /firefox/i.test(userAgent);
-}
-
-/**
  * Filters and validates IP patterns.
  * @param {string[]} entries - The list of IP patterns to validate
  * @param {(entry: string, message: string) => string} formatLog - The function to format the warning message for invalid entries

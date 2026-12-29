@@ -142,16 +142,16 @@ export function createCharacterEditorController(host) {
             const formData = new FormData($('#form_create').get(0));
             const avatarKey = formData.get('avatar_url').toString();
 
-            const thumbnailUrl = host.getThumbnailUrl('avatar', avatarKey);
-            await globalThis.fetch(thumbnailUrl, { method: 'GET', cache: 'reload' });
+            const baseThumbnailUrl = `/thumbnail?type=avatar&file=${encodeURIComponent(avatarKey)}`;
+            const thumbnailUrl = host.bumpThumbnailVersion?.('avatar', avatarKey)
+                || host.getThumbnailUrl('avatar', avatarKey, true);
+            await globalThis.fetch(baseThumbnailUrl, { method: 'GET', cache: 'reload' });
             await globalThis.fetch(`/characters/${avatarKey}`, { method: 'GET', cache: 'reload' });
 
-            const avatarImages = document.querySelectorAll(`img[src^="${thumbnailUrl}"]`);
+            const avatarImages = document.querySelectorAll(`img[src^="${baseThumbnailUrl}"]`);
             for (const img of avatarImages) {
                 if (img instanceof HTMLImageElement) {
-                    const originalSrc = img.src;
-                    img.src = '';
-                    img.src = originalSrc;
+                    img.src = thumbnailUrl;
                 }
             }
             console.debug(`Refreshed ${avatarImages.length} avatar images for ${avatarKey}`);

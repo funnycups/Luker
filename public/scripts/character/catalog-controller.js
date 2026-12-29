@@ -1310,8 +1310,11 @@ export function createCharacterCatalogController(host) {
                 const avatarFileName = `${data.file_name}.png`;
                 await invalidateCharacterResource(avatarFileName);
 
-                if (exists && this_chid !== undefined) {
-                    await globalThis.fetch(host.getThumbnailUrl('avatar', avatarFileName), { cache: 'reload' });
+                if (exists) {
+                    host.bumpThumbnailVersion?.('avatar', avatarFileName);
+                    if (this_chid !== undefined) {
+                        await globalThis.fetch(`/thumbnail?type=avatar&file=${encodeURIComponent(avatarFileName)}`, { cache: 'reload' });
+                    }
                 }
 
                 $('#character_search_bar').val('').trigger('input');

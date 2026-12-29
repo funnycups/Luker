@@ -11,6 +11,7 @@ import {
     getCharacterDescription,
     getCharacterName,
     getThumbnailUrl,
+    bumpThumbnailVersion,
     groupToEntity,
     menu_type,
     name1,
@@ -65,7 +66,6 @@ import { SlashCommandNamedArgument, ARGUMENT_TYPE, SlashCommandArgument } from '
 import { commonEnumMatchProviders, commonEnumProviders, enumIcons } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandEnumValue.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
-import { isFirefox } from './browser-fixes.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
 import { CharacterWriteError, mergeCharacterAttributes } from './character/api-client.js';
 import { invalidateCharacterResource } from './character/resource-read.js';
@@ -328,11 +328,20 @@ export async function setUserAvatar(imgfile, { toastPersonaNameChange = true, na
     await eventSource.emit(event_types.PERSONA_CHANGED, user_avatar);
 }
 
-function reloadUserAvatar(force = false) {
+function reloadUserAvatar(force = false, updatedAvatarId = '') {
+    const baseUpdatedUrl = updatedAvatarId
+        ? `/thumbnail?type=persona&file=${encodeURIComponent(updatedAvatarId)}`
+        : '';
+    const refreshedUrl = updatedAvatarId ? getThumbnailUrl('persona', updatedAvatarId) : '';
     $('.mes').each(function () {
         const avatarImg = $(this).find('.avatar img');
         if (force) {
-            avatarImg.attr('src', avatarImg.attr('src'));
+            const currentSrc = String(avatarImg.attr('src') || '');
+            if (baseUpdatedUrl && currentSrc.startsWith(baseUpdatedUrl)) {
+                avatarImg.attr('src', refreshedUrl);
+            } else {
+                avatarImg.attr('src', currentSrc);
+            }
         }
 
         if ($(this).attr('is_user') == 'true' && $(this).attr('force_avatar') == 'false') {
@@ -1234,7 +1243,7 @@ function getUserAvatarBlock(avatarId) {
     template.attr('data-avatar-id', avatarId);
     template.find('.avatar').attr('data-avatar-id', avatarId).attr('title', avatarId);
     template.toggleClass('default_persona', avatarId === power_user.default_persona);
-    const avatarUrl = getThumbnailUrl('persona', avatarId, isFirefox());
+    const avatarUrl = getThumbnailUrl('persona', avatarId);
     template.find('img').attr('src', avatarUrl);
 
     // Make sure description block has at least three rows. Otherwise height looks inconsistent. I don't have a better idea for this.
@@ -1528,9 +1537,11 @@ async function changeUserAvatar(e) {
 
         // If the user uploaded a new avatar, we want to make sure it's not cached
         if (overwriteName && dataPath) {
-            await fetch(getUserAvatar(String(dataPath)), { cache: 'reload' });
-            await fetch(getThumbnailUrl('persona', String(dataPath)), { cache: 'reload' });
-            reloadUserAvatar(true);
+            const personaFile = String(dataPath);
+            bumpThumbnailVersion('persona', personaFile);
+            await fetch(getUserAvatar(personaFile), { cache: 'reload' });
+            await fetch(`/thumbnail?type=persona&file=${encodeURIComponent(personaFile)}`, { cache: 'reload' });
+            reloadUserAvatar(true, personaFile);
         }
 
         if (!overwriteName && dataPath) {
@@ -3523,9 +3534,10 @@ async function uploadPersonaAvatar(avatarId, base64Data, { resizePrompt = false 
         invalidateUserAvatarsCache();
 
         // Cache bust for the updated avatar
+        bumpThumbnailVersion('persona', avatarId);
         await fetch(getUserAvatar(avatarId), { cache: 'reload' });
-        await fetch(getThumbnailUrl('persona', avatarId), { cache: 'reload' });
-        reloadUserAvatar(true);
+        await fetch(`/thumbnail?type=persona&file=${encodeURIComponent(avatarId)}`, { cache: 'reload' });
+        reloadUserAvatar(true, avatarId);
         return true;
     } catch (error) {
         console.error('Error uploading persona avatar:', error);

@@ -40,6 +40,7 @@ import {
     getOneCharacter,
     getRequestHeaders,
     getThumbnailUrl,
+    bumpThumbnailVersion,
     isCharacterFavorite,
     is_send_press,
     main_api,
@@ -5446,18 +5447,17 @@ async function uploadCharacterAvatar(avatarKey, base64Data, { resizePrompt = fal
         });
 
         // Bust cache for the avatar thumbnail and character image
-        const thumbnailUrl = getThumbnailUrl('avatar', avatarKey);
-        await fetch(thumbnailUrl, { method: 'GET', cache: 'reload' });
+        const baseThumbnailUrl = `/thumbnail?type=avatar&file=${encodeURIComponent(avatarKey)}`;
+        const thumbnailUrl = bumpThumbnailVersion('avatar', avatarKey);
+        await fetch(baseThumbnailUrl, { method: 'GET', cache: 'reload' });
         await fetch(`/characters/${avatarKey}`, { method: 'GET', cache: 'reload' });
 
         // Refresh all visible avatar images that use this thumbnail URL
         // This handles messages, character list, and any other place using the thumbnail
-        const avatarImages = document.querySelectorAll(`img[src^="${thumbnailUrl}"]`);
+        const avatarImages = document.querySelectorAll(`img[src^="${baseThumbnailUrl}"]`);
         for (const img of avatarImages) {
             if (img instanceof HTMLImageElement) {
-                const originalSrc = img.src;
-                img.src = '';
-                img.src = originalSrc;
+                img.src = thumbnailUrl;
             }
         }
         console.debug(`Refreshed ${avatarImages.length} avatar images for ${avatarKey}`);

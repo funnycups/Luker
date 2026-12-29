@@ -6,7 +6,7 @@ import express from 'express';
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { tryServeImageVariant } from '../media/image-variants.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
-import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
+import { isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
 
 /**
  * Creates a route handler for serving files from a specific directory.
@@ -43,7 +43,7 @@ function createRouteHandler(directoryFn, { imageVariantScope = null } = {}) {
                 }
             }
 
-            invalidateFirefoxCache(filePath, req, res);
+            res.setHeader('Cache-Control', 'private, no-cache');
             setUserFileHeaders(filePath, res);
             return res.sendFile(filePath, { root: directory });
         } catch (error) {
