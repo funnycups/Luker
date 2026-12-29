@@ -134,9 +134,9 @@ function makeClientFromArgs(argv, extra = {}) {
         url: argv.url,
         token: argv.token,
         headers: argv.header,
-        turnId: argv.turn,
         tabId: argv.tab,
         sessionId: argv.session,
+        defaultSessionId: extra.defaultSessionId,
         configPath: extra.configPath,
     });
     return {
@@ -146,7 +146,7 @@ function makeClientFromArgs(argv, extra = {}) {
             token: conn.token,
             headers: conn.headers,
             sessionId: conn.sessionId,
-            turnId: conn.turnId,
+            source: extra.source || 'cli',
             tabId: conn.tabId,
             fetchFn: extra.fetchFn,
         }),
@@ -199,7 +199,6 @@ export async function runCli(argv, io = {}) {
         .option('url', { type: 'string', describe: 'Luker server base URL (env: LUKER_URL)' })
         .option('token', { type: 'string', describe: 'Personal Access Token lkr_... (env: LUKER_TOKEN)' })
         .option('header', { alias: 'H', type: 'array', describe: 'Extra HTTP header ("Name: Value", repeatable; env: LUKER_HEADERS JSON)' })
-        .option('turn', { type: 'string', describe: 'Active TurnLedger turnId (env: LUKER_TURN_ID)' })
         .option('tab', { type: 'string', describe: 'Target browser tabId (env: LUKER_TAB_ID)' })
         .option('session', { type: 'string', describe: 'AI sessionId for /scratch (env: LUKER_SESSION_ID)' })
         .option('json', { type: 'boolean', default: false, describe: 'Format output as JSON' })
@@ -212,7 +211,8 @@ export async function runCli(argv, io = {}) {
         });
 
     // ── auth ──
-    parser.command('auth <subcmd>', 'Manage Luker server URL, Device Auth login, and Personal Access Tokens', (y) => {
+    parser.command('auth', 'Manage Luker server URL, Device Auth login, and Personal Access Tokens', (y) => {
+        y.demandCommand(1, 'Specify an auth subcommand (login|status|logout|token).').strictCommands();
         y.command('login [mode]', 'Authenticate via RFC 8628 browser Device Auth, Personal Access Token, or local single-user mode', (sub) => sub
             .positional('mode', {
                 choices: ['start', 'finish'],
@@ -330,21 +330,27 @@ export async function runCli(argv, io = {}) {
                 }
             }
 
-            let targetUrl = args.saveUrl || args.url || existing.url || 'http://127.0.0.1:8000';
+            let targetUrl = args.saveUrl || args.url || process.env.LUKER_URL || existing.url || 'http://127.0.0.1:8000';
             const explicitToken = args.saveToken || args.token || '';
+            const normalizedForReuse = normalizeBaseUrl(targetUrl);
+            const reusableToken = (!explicitToken && !args.web && args.mode !== 'start' && !args.noWait
+                && Boolean(args.clearHeaders) && isSameSavedOrigin(normalizedForReuse, existing.url) && existing.token)
+                ? String(existing.token).trim()
+                : '';
+            const directToken = explicitToken || reusableToken;
 
-            // Explicit token provided: validate and save directly
-            if (explicitToken) {
+            // Explicit token provided (or reusing same-origin saved token with --clear-headers): validate and save directly
+            if (directToken) {
                 const normalizedUrl = normalizeBaseUrl(targetUrl);
                 const { persistedHeaders, requestHeaders } = resolveLoginHeaders(normalizedUrl);
                 const testClient = createLukerClient({
                     url: normalizedUrl,
-                    token: explicitToken,
+                    token: directToken,
                     headers: requestHeaders,
                     fetchFn: io.fetchFn,
                 });
                 const env = await testClient.getEnv({ signal });
-                writeCliConfig(withSavedHeaders({ ...existing, url: normalizedUrl, token: explicitToken }, persistedHeaders), configPath);
+                writeCliConfig(withSavedHeaders({ ...existing, url: normalizedUrl, token: directToken }, persistedHeaders), configPath);
                 clearPendingAuth(configPath);
                 const headerNames = Object.keys(persistedHeaders);
                 printOut(outIo, {
@@ -394,10 +400,12 @@ export async function runCli(argv, io = {}) {
                     }, { json: args.json });
                     return;
                 } catch (err) {
-                    if (err?.status !== 401 || err?.code === 'proxy_auth_required') {
+                    const isLukerAuthChallenge = (err?.status === 401 || err?.status === 403)
+                        && err?.code !== 'proxy_auth_required';
+                    if (!isLukerAuthChallenge) {
                         throw err;
                     }
-                    // Local multi-user server requires login -> continue seamlessly into RFC 8628 Device Auth
+                    // Local multi-user / BasicAuth server requires login -> continue seamlessly into RFC 8628 Device Auth
                 }
             }
 
@@ -571,6 +579,15 @@ export async function runCli(argv, io = {}) {
         const { client } = makeClientFromArgs(args, io);
         if (args.raw) {
             const res = await client.readRaw(args.path, { signal });
+            if (args.json) {
+                printOut(outIo, {
+                    path: res.path,
+                    mime: res.mime,
+                    bytes: res.buffer.byteLength,
+                    content: res.buffer.toString('utf8'),
+                }, { json: true });
+                return;
+            }
             stdout.write(res.buffer);
             return;
         }
@@ -820,27 +837,18 @@ export async function runCli(argv, io = {}) {
         printOut(outIo, res, { json: args.json });
     });
 
-    function resolveTurnIdArg(args, conn) {
-        const candidate = String(args.turnId || conn.turnId || '').trim();
-        if (!candidate) {
-            throw new Error('Missing turnId (pass <turnId>, --turn <id>, or set LUKER_TURN_ID)');
-        }
-        return candidate;
-    }
-
     // ── tx & undo ──
-    parser.command('tx <subcmd> [turnId]', 'Manage TurnLedger transactions (begin|list|diff|commit)', (y) => {
-        y.command('begin [turnId]', 'Start a new TurnLedger turn', {}, async (args) => {
-            const { client } = makeClientFromArgs(args, io);
-            printOut(outIo, await client.beginTurn(args.turnId, { signal }), { json: args.json });
-        });
+    parser.command('tx', 'Inspect recorded TurnLedger change history (list|diff)', (y) => {
+        y.demandCommand(1, 'Specify a tx subcommand (list|diff).').strictCommands();
         y.command('list', 'List recorded TurnLedger turns', {}, async (args) => {
             const { client } = makeClientFromArgs(args, io);
             printOut(outIo, await client.listTurns({ signal }), { json: args.json });
         });
-        y.command('diff [turnId]', 'Show unified diff summary for a turn (defaults to --turn / LUKER_TURN_ID)', {}, async (args) => {
-            const { conn, client } = makeClientFromArgs(args, io);
-            const turnId = resolveTurnIdArg(args, conn);
+        y.command('diff <turnId>', 'Show unified diff summary for a recorded turn', (sub) => sub
+            .positional('turnId', { type: 'string', describe: 'Turn identifier returned by a write operation or tx list' }),
+        async (args) => {
+            const { client } = makeClientFromArgs(args, io);
+            const turnId = String(args.turnId || '').trim();
             const summary = await client.getTurnSummary(turnId, { signal });
             if (args.json) {
                 printOut(outIo, summary, { json: true });
@@ -849,19 +857,14 @@ export async function runCli(argv, io = {}) {
             const blocks = (summary?.changes || []).map((c) => `# ${c.action.toUpperCase()} ${c.path} (${c.resourceId})\n${c.unifiedDiff || ''}`);
             printOut(outIo, blocks.length ? blocks.join('\n\n') : '(no changes)');
         });
-        y.command('commit [turnId]', 'Finalize an active TurnLedger turn (defaults to --turn / LUKER_TURN_ID)', {}, async (args) => {
-            const { conn, client } = makeClientFromArgs(args, io);
-            const turnId = resolveTurnIdArg(args, conn);
-            printOut(outIo, await client.finalizeTurn(turnId, { signal }), { json: args.json });
-        });
     });
 
-    parser.command('undo [turnId]', 'Revert a TurnLedger turn via 3-way merge (defaults to --turn / LUKER_TURN_ID)', (y) => y
-        .positional('turnId', { type: 'string' })
+    parser.command('undo <turnId>', 'Revert a recorded TurnLedger turn via 3-way merge', (y) => y
+        .positional('turnId', { type: 'string', describe: 'Turn identifier returned by a write operation or tx list' })
         .option('resource', { type: 'array', describe: 'Optional resourceId(s) to revert selectively' }),
     async (args) => {
-        const { conn, client } = makeClientFromArgs(args, io);
-        const turnId = resolveTurnIdArg(args, conn);
+        const { client } = makeClientFromArgs(args, io);
+        const turnId = String(args.turnId || '').trim();
         const resourceIds = Array.isArray(args.resource) ? args.resource.map(String) : undefined;
         const res = await client.revertTurn(turnId, { resourceIds, signal });
         if (!res.ok) exitCode = 1;
@@ -869,7 +872,8 @@ export async function runCli(argv, io = {}) {
     });
 
     // ── Deterministic thin helpers ──
-    parser.command('skill <subcmd>', 'List, read, or search Luker & extension skills', (y) => {
+    parser.command('skill', 'List, read, or search Luker & extension skills', (y) => {
+        y.demandCommand(1, 'Specify a skill subcommand (list|read|search|export-harness|install).').strictCommands();
         y.command('list', 'List available skills across all scopes and enabled extensions', (sub) => sub
             .option('scope', { type: 'string', default: 'all' }),
         async (args) => {
@@ -904,8 +908,14 @@ export async function runCli(argv, io = {}) {
             printOut(outIo, lines.join('\n'));
         });
 
-        y.command('export-harness', 'Print the built-in luker-cli harness SKILL.md', {}, async () => {
-            printOut(outIo, fs.readFileSync(resolveHarnessSkillPath(), 'utf8'));
+        y.command('export-harness', 'Print the built-in luker-cli harness SKILL.md', {}, async (args) => {
+            const skillPath = resolveHarnessSkillPath();
+            const content = fs.readFileSync(skillPath, 'utf8');
+            if (args.json) {
+                printOut(outIo, { path: skillPath, content }, { json: true });
+                return;
+            }
+            printOut(outIo, content);
         });
 
         y.command('install', 'Install the built-in luker-cli SKILL.md into local AI agent harness directories', (sub) => sub
@@ -947,10 +957,14 @@ export async function runCli(argv, io = {}) {
         const vfsPath = args.source === 'server' ? '/runtime/logs/server.log' : '/runtime/logs/frontend.log';
         const raw = await client.readRaw(vfsPath, { signal });
         let text = raw.buffer.toString('utf8');
-        if (Number.isInteger(args.tail) && args.tail > 0) {
-            const normalized = text.endsWith('\n') ? text.slice(0, -1) : text;
-            const lines = normalized ? normalized.split('\n') : [];
-            text = lines.slice(-args.tail).join('\n');
+        if (Number.isInteger(args.tail) && args.tail >= 0) {
+            if (args.tail === 0) {
+                text = '';
+            } else {
+                const normalized = text.endsWith('\n') ? text.slice(0, -1) : text;
+                const lines = normalized ? normalized.split('\n') : [];
+                text = lines.slice(-args.tail).join('\n');
+            }
         }
         printOut(outIo, args.json ? { path: vfsPath, content: text } : text, { json: args.json });
     });
@@ -975,8 +989,12 @@ export async function runCli(argv, io = {}) {
         const target = `/runtime/requests/${args.requestId}/${fileMap[args.subcmd]}`;
         const raw = await client.readRaw(target, { signal });
         const text = raw.buffer.toString('utf8');
-        if (args.json && fileMap[args.subcmd].endsWith('.json')) {
-            printOut(outIo, JSON.parse(text), { json: true });
+        if (args.json) {
+            if (fileMap[args.subcmd].endsWith('.json')) {
+                printOut(outIo, JSON.parse(text), { json: true });
+            } else {
+                printOut(outIo, { path: target, content: text }, { json: true });
+            }
             return;
         }
         printOut(outIo, text);
@@ -990,7 +1008,11 @@ export async function runCli(argv, io = {}) {
         const { client } = makeClientFromArgs(args, io);
         if (args.target === 'frontend') {
             const params = args.profile ? { mode: 'profile', duration_ms: args.profile } : { mode: 'snapshot' };
-            printOut(outIo, await client.pageAction('perf_report', params, { signal }), { json: args.json });
+            const res = await client.pageAction('perf_report', params, { signal });
+            if (res && typeof res === 'object' && res.ok === false) {
+                exitCode = 1;
+            }
+            printOut(outIo, res, { json: args.json });
             return;
         }
         if (args.target === 'backend') {
@@ -1031,7 +1053,7 @@ export async function runCli(argv, io = {}) {
         .option('include-env', { type: 'boolean', default: false, describe: 'Include LUKER_URL, LUKER_TOKEN, and LUKER_HEADERS env placeholders in printed config' })
         .option('npx', { type: 'boolean', default: false, describe: 'Generate a zero-install npx @funnycups/luker-cli config snippet' }),
     async (args) => {
-        const { conn } = makeClientFromArgs(args, io);
+        const { conn } = makeClientFromArgs(args, { ...io, defaultSessionId: 'luker-mcp', source: 'mcp' });
         if (args.subcmd === 'print-config') {
             printOut(outIo, buildMcpConfigSnippet({
                 url: conn.url,
@@ -1046,7 +1068,7 @@ export async function runCli(argv, io = {}) {
             token: conn.token,
             headers: conn.headers,
             sessionId: conn.sessionId,
-            turnId: conn.turnId,
+            source: 'mcp',
             tabId: conn.tabId,
             fetchFn: io.fetchFn,
         });

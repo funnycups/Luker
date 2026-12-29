@@ -358,34 +358,29 @@ export function resolveCliConnection(overrides = {}) {
         ?? saved.url
         ?? DEFAULT_LUKER_URL,
     );
+    const sameSavedOrigin = isSameSavedOrigin(url, saved.url);
     const token = String(
         overrides.token
         ?? process.env.LUKER_TOKEN
-        ?? saved.token
+        ?? (sameSavedOrigin ? saved.token : '')
         ?? '',
     ).trim();
-    const turnId = String(
-        overrides.turnId
-        ?? overrides.turn
-        ?? process.env.LUKER_TURN_ID
-        ?? '',
-    ).trim() || null;
     const tabId = String(
         overrides.tabId
         ?? overrides.tab
         ?? process.env.LUKER_TAB_ID
-        ?? saved.tabId
+        ?? (sameSavedOrigin ? saved.tabId : '')
         ?? '',
     ).trim() || null;
+    const fallbackSessionId = String(overrides.defaultSessionId || 'luker-cli').trim();
     const sessionId = String(
         overrides.sessionId
         ?? overrides.session
         ?? process.env.LUKER_SESSION_ID
-        ?? saved.sessionId
-        ?? 'luker-cli',
+        ?? (sameSavedOrigin ? saved.sessionId : undefined)
+        ?? fallbackSessionId,
     ).trim();
 
-    const sameSavedOrigin = isSameSavedOrigin(url, saved.url);
     const savedHeaders = (sameSavedOrigin && saved.headers !== undefined)
         ? normalizeHeadersObject(saved.headers, `config "${configPath}" headers`)
         : {};
@@ -402,7 +397,6 @@ export function resolveCliConnection(overrides = {}) {
         url,
         token,
         headers,
-        turnId,
         tabId,
         sessionId,
     };

@@ -228,26 +228,24 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(remoteCode).toBe(1);
             expect(remoteRun.getErr()).toMatch(/requires a Personal Access Token/i);
 
-            // Local single-user loopback: env + tx begin + write/edit/cp/bash + diff + commit + undo
+            // Local single-user loopback: env + automatic turn edit/cp/bash + diff + undo
             const envRun = createCaptureIo();
             expect(await runCli(['env', '--url', srv.baseUrl, '--json'], { ...envRun.io, configPath })).toBe(0);
             const envData = JSON.parse(envRun.getOut());
             expect(envData.isAdmin).toBe(true);
             expect(envData.storageEngine).toBeDefined();
 
-            const beginRun = createCaptureIo();
-            expect(await runCli(['tx', 'begin', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...beginRun.io, configPath })).toBe(0);
-
             const editRun = createCaptureIo();
             expect(await runCli([
                 'edit', '/settings/global_variables.json',
                 '--old', '"greeting": "hello-default-user"',
                 '--new', '"greeting": "edited-by-cli"',
-                '--turn', 'cli_tx_1',
                 '--url', srv.baseUrl,
                 '--json',
             ], { ...editRun.io, configPath })).toBe(0);
-            expect(JSON.parse(editRun.getOut()).ok).toBe(true);
+            const editRes = JSON.parse(editRun.getOut());
+            expect(editRes.ok).toBe(true);
+            expect(editRes.turnId).toMatch(/^auto_/);
 
             // bash reads pipeline from stdin
             const bashRun = createCaptureIo('jq -r .greeting /settings/global_variables.json\n');
@@ -271,18 +269,14 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(fs.readFileSync(path.join(dstDir, 'index.txt'), 'utf8')).toBe('cardapp-code');
             expect(Buffer.compare(fs.readFileSync(path.join(dstDir, 'sub', 'icon.bin')), binBytes)).toBe(0);
 
-            // Commit turn, view diff, and undo
-            const commitRun = createCaptureIo();
-            expect(await runCli(['tx', 'commit', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...commitRun.io, configPath })).toBe(0);
-            expect(JSON.parse(commitRun.getOut()).changes).toHaveLength(1);
-
+            // Inspect diff and undo the automatically recorded turn
             const diffRun = createCaptureIo();
-            expect(await runCli(['tx', 'diff', 'cli_tx_1', '--url', srv.baseUrl], { ...diffRun.io, configPath })).toBe(0);
+            expect(await runCli(['tx', 'diff', editRes.turnId, '--url', srv.baseUrl], { ...diffRun.io, configPath })).toBe(0);
             expect(diffRun.getOut()).toContain('-greeting: hello-default-user');
             expect(diffRun.getOut()).toContain('+greeting: edited-by-cli');
 
             const undoRun = createCaptureIo();
-            expect(await runCli(['undo', 'cli_tx_1', '--url', srv.baseUrl, '--json'], { ...undoRun.io, configPath })).toBe(0);
+            expect(await runCli(['undo', editRes.turnId, '--url', srv.baseUrl, '--json'], { ...undoRun.io, configPath })).toBe(0);
             expect(JSON.parse(undoRun.getOut()).ok).toBe(true);
 
             const readBack = createCaptureIo();
@@ -358,26 +352,24 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(await runCli(['ls', '/scratch/tool-outputs', '--url', srv.baseUrl, '--json'], { ...toolOutList.io, configPath })).toBe(0);
             expect(JSON.parse(toolOutList.getOut()).entries).toEqual([]);
 
-            // tx commit/diff/undo inherit --turn without repeating positional turnId
-            const tx2Begin = createCaptureIo();
-            expect(await runCli(['tx', 'begin', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Begin.io, configPath })).toBe(0);
-            const tx2Edit = createCaptureIo();
-            expect(await runCli([
-                'edit', '/settings/global_variables.json',
-                '--old', '"greeting": "hello-default-user"',
-                '--new', '"greeting": "via-env-turn"',
-                '--turn', 'cli_tx_2',
-                '--url', srv.baseUrl,
-            ], { ...tx2Edit.io, configPath })).toBe(0);
-            const tx2Commit = createCaptureIo();
-            expect(await runCli(['tx', 'commit', '--turn', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Commit.io, configPath })).toBe(0);
-            expect(JSON.parse(tx2Commit.getOut()).changes).toHaveLength(1);
-            const tx2Diff = createCaptureIo();
-            expect(await runCli(['tx', 'diff', '--turn', 'cli_tx_2', '--url', srv.baseUrl], { ...tx2Diff.io, configPath })).toBe(0);
-            expect(tx2Diff.getOut()).toContain('+greeting: via-env-turn');
-            const tx2Undo = createCaptureIo();
-            expect(await runCli(['undo', '--turn', 'cli_tx_2', '--url', srv.baseUrl, '--json'], { ...tx2Undo.io, configPath })).toBe(0);
-            expect(JSON.parse(tx2Undo.getOut()).ok).toBe(true);
+            // Recursive cp -r into a persistent VFS directory batches all files into one atomic undoable turn
+            const skillBundleDir = path.join(localTmp, 'cp-skill-bundle');
+            fs.mkdirSync(path.join(skillBundleDir, 'references'), { recursive: true });
+            fs.writeFileSync(path.join(skillBundleDir, 'SKILL.md'), '---\nname: cp-bundle\ndescription: Batched upload\n---\nBody\n', 'utf8');
+            fs.writeFileSync(path.join(skillBundleDir, 'references', 'notes.md'), 'Batch ref notes\n', 'utf8');
+            const cpPersist = createCaptureIo();
+            expect(await runCli(['cp', '-r', skillBundleDir, 'vfs:/skills/global/cp-bundle', '--url', srv.baseUrl, '--json'], { ...cpPersist.io, configPath })).toBe(0);
+            const cpPersistOut = JSON.parse(cpPersist.getOut());
+            expect(cpPersistOut.copied).toHaveLength(2);
+            expect(typeof cpPersistOut.turnId).toBe('string');
+
+            const cpDiffRun = createCaptureIo();
+            expect(await runCli(['tx', 'diff', cpPersistOut.turnId, '--url', srv.baseUrl, '--json'], { ...cpDiffRun.io, configPath })).toBe(0);
+            expect(JSON.parse(cpDiffRun.getOut()).changes).toHaveLength(2);
+
+            const cpUndoRun = createCaptureIo();
+            expect(await runCli(['undo', cpPersistOut.turnId, '--url', srv.baseUrl, '--json'], { ...cpUndoRun.io, configPath })).toBe(0);
+            expect(JSON.parse(cpUndoRun.getOut()).ok).toBe(true);
 
             // `api -d` fails loudly on invalid JSON instead of silently degrading to raw string
             const badJsonApi = createCaptureIo();
@@ -547,6 +539,12 @@ describe('luker-cli and MCP Server end-to-end', () => {
                 const toolsRes = await mcpClient.listTools();
                 expect(toolsRes.tools.map((t) => t.name)).toEqual(MCP_TOOL_DEFINITIONS.map((t) => t.name));
                 expect(toolsRes.tools).toHaveLength(7);
+                for (const toolName of ['luker_vfs_read', 'luker_vfs_edit', 'luker_vfs_write', 'luker_vfs_bash']) {
+                    const def = toolsRes.tools.find((t) => t.name === toolName);
+                    expect(def.inputSchema.properties.turn_id).toBeUndefined();
+                }
+                const turnDef = toolsRes.tools.find((t) => t.name === 'luker_turn');
+                expect(turnDef.inputSchema.properties.op.enum).toEqual(['list', 'summary', 'revert']);
 
                 const resList = await mcpClient.listResources();
                 expect(resList.resources.map((r) => r.uri)).toEqual(['luker://env', 'luker://skills/index']);
@@ -561,23 +559,18 @@ describe('luker-cli and MCP Server end-to-end', () => {
                 const orchSkillRes = await mcpClient.readResource({ uri: 'luker://skills/extensions/orchestrator/orchestrator/SKILL.md' });
                 expect(orchSkillRes.contents[0].text).toContain('getExtensionApi(\'orchestrator\')');
 
-                // Begin turn -> edit -> bash verify -> finalize -> revert
-                const beginOut = await mcpClient.callTool({
-                    name: 'luker_turn',
-                    arguments: { op: 'begin', turn_id: 'mcp_turn_1' },
-                });
-                expect(beginOut.isError).toBeFalsy();
-
+                // Edit automatically records a turn and returns turnId -> verify via bash -> summary -> revert
                 const editOut = await mcpClient.callTool({
                     name: 'luker_vfs_edit',
                     arguments: {
                         path: '/settings/global_variables.json',
                         old_string: '"greeting": "hello-boss"',
                         new_string: '"greeting": "hello-mcp"',
-                        turn_id: 'mcp_turn_1',
                     },
                 });
-                expect(JSON.parse(editOut.content[0].text).ok).toBe(true);
+                const editPayload = JSON.parse(editOut.content[0].text);
+                expect(editPayload.ok).toBe(true);
+                expect(editPayload.turnId).toMatch(/^auto_/);
 
                 const bashOut = await mcpClient.callTool({
                     name: 'luker_vfs_bash',
@@ -585,15 +578,15 @@ describe('luker-cli and MCP Server end-to-end', () => {
                 });
                 expect(JSON.parse(bashOut.content[0].text).stdout.trim()).toBe('hello-mcp');
 
-                const finOut = await mcpClient.callTool({
+                const summaryOut = await mcpClient.callTool({
                     name: 'luker_turn',
-                    arguments: { op: 'finalize', turn_id: 'mcp_turn_1' },
+                    arguments: { op: 'summary', turn_id: editPayload.turnId },
                 });
-                expect(JSON.parse(finOut.content[0].text).changes).toHaveLength(1);
+                expect(JSON.parse(summaryOut.content[0].text).changes).toHaveLength(1);
 
                 const revOut = await mcpClient.callTool({
                     name: 'luker_turn',
-                    arguments: { op: 'revert', turn_id: 'mcp_turn_1' },
+                    arguments: { op: 'revert', turn_id: editPayload.turnId },
                 });
                 expect(JSON.parse(revOut.content[0].text).ok).toBe(true);
 
@@ -745,9 +738,12 @@ describe('luker-cli and MCP Server end-to-end', () => {
             const sameOrigin = resolveCliConnection({ configPath: cfgPath, url: 'https://server-a.example.com' });
             expect(sameOrigin.headers).toEqual({ 'CF-Access-Client-Secret': 'secret-a' });
 
-            // Switching to a different origin must never leak saved proxy headers
+            // Switching to a different origin must never leak saved proxy headers, PAT token, or tabId
             const otherOrigin = resolveCliConnection({ configPath: cfgPath, url: 'https://server-b.example.com' });
             expect(otherOrigin.headers).toEqual({});
+            expect(otherOrigin.token).toBe('');
+            expect(otherOrigin.tabId).toBeNull();
+            expect(sameOrigin.token).toBe('lkr_fake');
 
             // Missing saved.url scopes headers to DEFAULT_LUKER_URL only (fail closed for other origins)
             expect(resolveCliConnection({ configPath: missingUrlCfgPath }).headers).toEqual({
@@ -1172,6 +1168,182 @@ describe('luker-cli and MCP Server end-to-end', () => {
         } finally {
             await new Promise((resolve) => edgeServer.close(resolve));
             await new Promise((resolve) => externalTarget.close(resolve));
+        }
+    });
+
+    test('CLI/MCP auto-record writes with source tags (including multi-file bash), MCP rejects missing turn_id/content, and CLI enforces strict subcommands + loopback multi-user login + --clear-headers reuse', async () => {
+        defaultDeviceAuthManager.clear();
+        const singleSrv = await startRealServer({ tmpRoot, enableAccounts: false });
+        const multiSrv = await startRealServer({ tmpRoot, enableAccounts: true });
+        const configPath = path.join(localTmp, 'block5-config.json');
+
+        try {
+            // 1. Standalone CLI edit auto-creates & finalizes a CLI-tagged undoable turn
+            const autoEditRun = createCaptureIo();
+            expect(await runCli([
+                'edit', '/settings/global_variables.json',
+                '--old', '"greeting": "hello-default-user"',
+                '--new', '"greeting": "auto-cli-edit"',
+                '--url', singleSrv.baseUrl,
+                '--json',
+            ], { ...autoEditRun.io, configPath })).toBe(0);
+            const autoEditOut = JSON.parse(autoEditRun.getOut());
+            expect(autoEditOut.ok).toBe(true);
+            expect(autoEditOut.turnId).toMatch(/^auto_/);
+
+            const listTurnsRun = createCaptureIo();
+            expect(await runCli(['tx', 'list', '--url', singleSrv.baseUrl, '--json'], { ...listTurnsRun.io, configPath })).toBe(0);
+            const listedTurns = JSON.parse(listTurnsRun.getOut()).turns;
+            const autoTurn = listedTurns.find(t => t.turnId === autoEditOut.turnId);
+            expect(autoTurn).toMatchObject({
+                turnId: autoEditOut.turnId,
+                source: 'cli',
+                status: 'finalized',
+            });
+
+            // Undo the auto-recorded turn
+            const undoAutoRun = createCaptureIo();
+            expect(await runCli(['undo', autoEditOut.turnId, '--url', singleSrv.baseUrl, '--json'], { ...undoAutoRun.io, configPath })).toBe(0);
+            expect(JSON.parse(undoAutoRun.getOut()).ok).toBe(true);
+
+            // 2. MCP server: missing turn_id on summary & missing content on write fail explicitly,
+            //    standalone edit and multi-file bash auto-record source="mcp" turns returning turnId
+            const mcpLukerClient = createLukerClient({
+                url: singleSrv.baseUrl,
+                sessionId: 'luker-mcp',
+                source: 'mcp',
+            });
+            const mcpServer = createLukerMcpServer({ client: mcpLukerClient, version: '1.0.0-test' });
+            const mcpClient = new Client({ name: 'block5-mcp-test', version: '1.0.0' });
+            const [cTrans, sTrans] = InMemoryTransport.createLinkedPair();
+            await Promise.all([mcpServer.connect(sTrans), mcpClient.connect(cTrans)]);
+            try {
+                const badSummary = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'summary' },
+                });
+                expect(badSummary.isError).toBe(true);
+                expect(badSummary.content[0].text).toMatch(/turn_id is required/i);
+
+                const badWrite = await mcpClient.callTool({
+                    name: 'luker_vfs_write',
+                    arguments: { op: 'write', path: '/scratch/empty-guard.txt' },
+                });
+                expect(badWrite.isError).toBe(true);
+                expect(badWrite.content[0].text).toMatch(/content/i);
+
+                // Standalone MCP edit -> auto-turn with source='mcp'
+                const mcpAutoEdit = await mcpClient.callTool({
+                    name: 'luker_vfs_edit',
+                    arguments: {
+                        path: '/settings/global_variables.json',
+                        old_string: '"greeting": "hello-default-user"',
+                        new_string: '"greeting": "auto-mcp-edit"',
+                    },
+                });
+                expect(mcpAutoEdit.isError).not.toBe(true);
+                const mcpAutoRes = JSON.parse(mcpAutoEdit.content[0].text);
+                expect(mcpAutoRes.turnId).toMatch(/^auto_/);
+
+                const mcpTurnsAfterAuto = await mcpLukerClient.listTurns();
+                expect(mcpTurnsAfterAuto.turns.find(t => t.turnId === mcpAutoRes.turnId)).toMatchObject({
+                    source: 'mcp',
+                    status: 'finalized',
+                });
+
+                // Single MCP bash mutating multiple persistent files groups them into one atomic turn
+                const mcpBashMulti = await mcpClient.callTool({
+                    name: 'luker_vfs_bash',
+                    arguments: {
+                        command: [
+                            'cat <<\'EOF\' > /scratch/vars.json',
+                            '{"greeting":"bash-multi-mcp"}',
+                            'EOF',
+                            'cat <<\'EOF\' > /scratch/skill.md',
+                            '---',
+                            'name: bash-multi',
+                            'description: Multi',
+                            '---',
+                            'Body',
+                            'EOF',
+                            'cp /scratch/vars.json /settings/global_variables.json && cp /scratch/skill.md /skills/global/bash-multi/SKILL.md',
+                        ].join('\n'),
+                    },
+                });
+                expect(mcpBashMulti.isError ? mcpBashMulti.content[0]?.text : null).toBeNull();
+                const bashMultiRes = JSON.parse(mcpBashMulti.content[0].text);
+                expect(bashMultiRes.turnId).toMatch(/^auto_/);
+
+                const multiSummary = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'summary', turn_id: bashMultiRes.turnId },
+                });
+                expect(multiSummary.isError).not.toBe(true);
+                expect(JSON.parse(multiSummary.content[0].text).changes).toHaveLength(2);
+
+                const multiRevert = await mcpClient.callTool({
+                    name: 'luker_turn',
+                    arguments: { op: 'revert', turn_id: bashMultiRes.turnId },
+                });
+                expect(JSON.parse(multiRevert.content[0].text).ok).toBe(true);
+            } finally {
+                await mcpClient.close();
+                await mcpServer.close();
+            }
+
+            // 3. Unknown subcommands exit 1 instead of silently succeeding
+            for (const badArgv of [['tx', 'bogus'], ['auth', 'bogus'], ['skill', 'bogus']]) {
+                const run = createCaptureIo();
+                expect(await runCli(badArgv, { ...run.io, configPath })).toBe(1);
+            }
+
+            // 4. perf frontend exits 1 on { ok: false } and logs -n 0 outputs empty content
+            const origPageAction = singleSrv.hub.requestPageAction.bind(singleSrv.hub);
+            singleSrv.hub.requestPageAction = async (_h, { action }) => {
+                if (action === 'perf_report') return { ok: false, error: 'no_page' };
+                return origPageAction(_h, { action });
+            };
+            const perfFailRun = createCaptureIo();
+            expect(await runCli(['perf', 'frontend', '--url', singleSrv.baseUrl, '--json'], { ...perfFailRun.io, configPath })).toBe(1);
+
+            const zeroLogsRun = createCaptureIo();
+            expect(await runCli(['logs', 'server', '-n', '0', '--url', singleSrv.baseUrl, '--json'], { ...zeroLogsRun.io, configPath })).toBe(0);
+            expect(JSON.parse(zeroLogsRun.getOut()).content).toBe('');
+
+            // 5. Loopback multi-user server (returns 403 without token) seamlessly falls back to RFC 8628 Device Auth
+            const multiCfg = path.join(localTmp, 'multi-loopback-config.json');
+            const multiStartController = new AbortController();
+            const multiLoginRun = createCaptureIo();
+            // Abort immediately after device auth link is printed to stderr (proving it reached Device Auth instead of failing on 403!)
+            multiLoginRun.io.stderr.on('data', (chunk) => {
+                if (chunk.toString('utf8').includes('Waiting for approval')) {
+                    multiStartController.abort();
+                }
+            });
+            const multiCode = await runCli(['auth', 'login', '--url', multiSrv.baseUrl], {
+                ...multiLoginRun.io,
+                configPath: multiCfg,
+                signal: multiStartController.signal,
+            });
+            expect(multiCode).toBe(1); // aborted after entering device auth
+            expect(multiLoginRun.getErr()).toContain('Open this link in your browser');
+
+            // 6. `--clear-headers` reuses saved same-origin PAT without requiring `--token` or re-login
+            const bossPat = await createApiToken('boss', { label: 'clear-headers-reuse' });
+            const reuseCfg = path.join(localTmp, 'reuse-clear-headers.json');
+            fs.writeFileSync(reuseCfg, JSON.stringify({
+                url: multiSrv.baseUrl,
+                token: bossPat.token,
+                headers: { 'X-Old-Proxy': 'stale' },
+            }), 'utf8');
+            const clearReuseRun = createCaptureIo();
+            expect(await runCli(['auth', 'login', '--clear-headers', '--json'], { ...clearReuseRun.io, configPath: reuseCfg })).toBe(0);
+            const clearedDisk = JSON.parse(fs.readFileSync(reuseCfg, 'utf8'));
+            expect(clearedDisk.token).toBe(bossPat.token);
+            expect(clearedDisk.headers).toBeUndefined();
+        } finally {
+            await singleSrv.close();
+            await multiSrv.close();
         }
     });
 });

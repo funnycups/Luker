@@ -124,10 +124,21 @@ async function readStreamToBuffer(stream) {
     return Buffer.concat(chunks);
 }
 
+function compareCopyOrder(aName, aIsDir, bName, bIsDir) {
+    if (aIsDir !== bIsDir) return aIsDir ? 1 : -1;
+    if (!aIsDir) {
+        if (aName === 'SKILL.md' && bName !== 'SKILL.md') return -1;
+        if (bName === 'SKILL.md' && aName !== 'SKILL.md') return 1;
+    }
+    return aName.localeCompare(bName);
+}
+
 function collectLocalFiles(localRoot) {
     const out = [];
     function walk(dir, relPrefix) {
-        const dirents = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        const dirents = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+            compareCopyOrder(a.name, a.isDirectory(), b.name, b.isDirectory()),
+        );
         for (const dirent of dirents) {
             if (dirent.name === '.git') continue;
             const abs = path.join(dir, dirent.name);
@@ -142,6 +153,40 @@ function collectLocalFiles(localRoot) {
     }
     walk(localRoot, '');
     return out;
+}
+
+function isPersistentVfsTarget(vfsPath) {
+    const clean = String(vfsPath || '').replace(/\/+$/, '');
+    return clean !== '/scratch'
+        && !clean.startsWith('/scratch/')
+        && clean !== '/tmp'
+        && !clean.startsWith('/tmp/');
+}
+
+async function runWithBatchCopyTurn(client, destPath, signal, fn) {
+    const useBatchTurn = isPersistentVfsTarget(destPath)
+        && typeof client?.beginTurn === 'function'
+        && typeof client?.finalizeTurn === 'function';
+    if (!useBatchTurn) {
+        const copied = await fn(undefined);
+        return { copied };
+    }
+    const begun = await client.beginTurn(undefined, { signal });
+    const turnId = begun?.turnId;
+    try {
+        const copied = await fn(turnId);
+        const finalized = turnId ? await client.finalizeTurn(turnId, { signal }) : null;
+        const recordedTurnId = Array.isArray(finalized?.changes) && finalized.changes.length > 0 ? turnId : null;
+        return {
+            copied,
+            ...(recordedTurnId ? { turnId: recordedTurnId } : {}),
+        };
+    } catch (err) {
+        if (turnId) {
+            await client.finalizeTurn(turnId).catch(() => {});
+        }
+        throw err;
+    }
 }
 
 /**
@@ -166,7 +211,10 @@ export async function copyEndpoint(client, {
     if (src.kind === 'stdio' && dest.kind === 'vfs') {
         const buf = await readStreamToBuffer(stdin);
         const res = await client.writeRaw(dest.path, buf, { signal });
-        return { copied: [{ src: '-', dest: `vfs:${res.canonicalPath || dest.path}`, bytes: buf.byteLength }] };
+        return {
+            copied: [{ src: '-', dest: `vfs:${res.canonicalPath || dest.path}`, bytes: buf.byteLength }],
+            ...(res.turnId ? { turnId: res.turnId } : {}),
+        };
     }
 
     // vfs -> stdio
@@ -184,24 +232,30 @@ export async function copyEndpoint(client, {
                 throw new Error(`Source "${src.path}" is a directory; pass -r / --recursive to copy directories.`);
             }
             const items = collectLocalFiles(src.path);
-            await client.mkdir(dest.path, { recursive: true, signal });
-            const copied = [];
-            for (const item of items) {
-                const targetVfs = `${dest.path.replace(/\/+$/, '')}/${item.rel}`;
-                if (item.kind === 'directory') {
-                    await client.mkdir(targetVfs, { recursive: true, signal });
-                } else {
-                    const buf = fs.readFileSync(item.abs);
-                    const res = await client.writeRaw(targetVfs, buf, { signal });
-                    copied.push({ src: item.abs, dest: `vfs:${res.canonicalPath || targetVfs}`, bytes: buf.byteLength });
+            return await runWithBatchCopyTurn(client, dest.path, signal, async (turnId) => {
+                const scopeOpts = turnId ? { turnId, signal } : { signal };
+                await client.mkdir(dest.path, { recursive: true, ...scopeOpts });
+                const copied = [];
+                for (const item of items) {
+                    const targetVfs = `${dest.path.replace(/\/+$/, '')}/${item.rel}`;
+                    if (item.kind === 'directory') {
+                        await client.mkdir(targetVfs, { recursive: true, ...scopeOpts });
+                    } else {
+                        const buf = fs.readFileSync(item.abs);
+                        const res = await client.writeRaw(targetVfs, buf, scopeOpts);
+                        copied.push({ src: item.abs, dest: `vfs:${res.canonicalPath || targetVfs}`, bytes: buf.byteLength });
+                    }
                 }
-            }
-            return { copied };
+                return copied;
+            });
         }
         const buf = fs.readFileSync(src.path);
         const targetVfs = await resolveVfsTargetPathForSingleFile(client, dest, path.basename(src.path), signal);
         const res = await client.writeRaw(targetVfs, buf, { signal });
-        return { copied: [{ src: src.path, dest: `vfs:${res.canonicalPath || targetVfs}`, bytes: buf.byteLength }] };
+        return {
+            copied: [{ src: src.path, dest: `vfs:${res.canonicalPath || targetVfs}`, bytes: buf.byteLength }],
+            ...(res.turnId ? { turnId: res.turnId } : {}),
+        };
     }
 
     // vfs -> local
@@ -249,28 +303,42 @@ export async function copyEndpoint(client, {
                 throw new Error(`Source "vfs:${src.path}" is a directory; pass -r / --recursive to copy directories.`);
             }
             const listed = await client.list(src.path, { recursive: true, signal });
-            await client.mkdir(dest.path, { recursive: true, signal });
             const prefix = src.path === '/' ? '/' : `${src.path.replace(/\/+$/, '')}/`;
-            const copied = [];
-            for (const entry of listed.entries) {
-                const rel = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
-                if (!rel) continue;
-                const targetVfs = `${dest.path.replace(/\/+$/, '')}/${rel}`;
-                if (entry.kind === 'directory') {
-                    await client.mkdir(targetVfs, { recursive: true, signal });
-                } else if (entry.kind === 'file') {
-                    const fileRes = await client.readRaw(entry.path, { signal });
-                    const written = await client.writeRaw(targetVfs, fileRes.buffer, { signal });
-                    copied.push({ src: `vfs:${entry.path}`, dest: `vfs:${written.canonicalPath || targetVfs}`, bytes: fileRes.buffer.byteLength });
+            return await runWithBatchCopyTurn(client, dest.path, signal, async (turnId) => {
+                const scopeOpts = turnId ? { turnId, signal } : { signal };
+                await client.mkdir(dest.path, { recursive: true, ...scopeOpts });
+                const copied = [];
+                const sortedEntries = [...(listed.entries || [])].sort((a, b) => {
+                    const aRel = a.path.startsWith(prefix) ? a.path.slice(prefix.length) : a.name;
+                    const bRel = b.path.startsWith(prefix) ? b.path.slice(prefix.length) : b.name;
+                    const aDepth = aRel.split('/').length;
+                    const bDepth = bRel.split('/').length;
+                    if (aDepth !== bDepth) return aDepth - bDepth;
+                    return compareCopyOrder(path.posix.basename(aRel), a.kind === 'directory', path.posix.basename(bRel), b.kind === 'directory');
+                });
+                for (const entry of sortedEntries) {
+                    const rel = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
+                    if (!rel) continue;
+                    const targetVfs = `${dest.path.replace(/\/+$/, '')}/${rel}`;
+                    if (entry.kind === 'directory') {
+                        await client.mkdir(targetVfs, { recursive: true, ...scopeOpts });
+                    } else if (entry.kind === 'file') {
+                        const fileRes = await client.readRaw(entry.path, { signal });
+                        const written = await client.writeRaw(targetVfs, fileRes.buffer, scopeOpts);
+                        copied.push({ src: `vfs:${entry.path}`, dest: `vfs:${written.canonicalPath || targetVfs}`, bytes: fileRes.buffer.byteLength });
+                    }
                 }
-            }
-            return { copied };
+                return copied;
+            });
         }
         const sourceBase = path.posix.basename(src.path.replace(/\/+$/, ''));
         const targetVfs = await resolveVfsTargetPathForSingleFile(client, dest, sourceBase, signal);
         const fileRes = await client.readRaw(src.path, { signal });
         const written = await client.writeRaw(targetVfs, fileRes.buffer, { signal });
-        return { copied: [{ src: `vfs:${src.path}`, dest: `vfs:${written.canonicalPath || targetVfs}`, bytes: fileRes.buffer.byteLength }] };
+        return {
+            copied: [{ src: `vfs:${src.path}`, dest: `vfs:${written.canonicalPath || targetVfs}`, bytes: fileRes.buffer.byteLength }],
+            ...(written.turnId ? { turnId: written.turnId } : {}),
+        };
     }
 
     throw new Error('At least one of src or dest must be a vfs:/... path.');

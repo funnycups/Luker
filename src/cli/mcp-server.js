@@ -53,7 +53,6 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
                 offset: { type: 'integer', description: '1-based start line for op="read".' },
                 limit: { type: 'integer', description: 'Line count for op="read".' },
                 recursive: { type: 'boolean', description: 'Recursive directory walk for op="list".' },
-                turn_id: { type: 'string', description: 'Optional active TurnLedger turnId.' },
                 tab_id: { type: 'string', description: 'Optional target browser tabId.' },
             },
             required: ['path'],
@@ -62,7 +61,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_vfs_edit',
-        description: 'Perform exact anchor string replacement (single or ordered batch) on a writable LukerVfs or /scratch file. Returns compact diff hunk or structured anchor-miss diagnosis.',
+        description: 'Perform exact anchor string replacement (single or ordered batch) on a writable LukerVfs or /scratch file. Persistent edits are recorded automatically as an undoable turn and return turnId. Returns compact diff hunk or structured anchor-miss diagnosis.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -84,7 +83,6 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
                         additionalProperties: false,
                     },
                 },
-                turn_id: { type: 'string', description: 'Optional active TurnLedger turnId.' },
                 tab_id: { type: 'string', description: 'Optional target browser tabId.' },
             },
             required: ['path'],
@@ -93,7 +91,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_vfs_write',
-        description: 'Write (UTF-8 text or base64 binary), delete, move/rename, or create directories in LukerVfs or /scratch.',
+        description: 'Write (UTF-8 text or base64 binary), delete, move/rename, or create directories in LukerVfs or /scratch. Persistent mutations are recorded automatically as an undoable turn and return turnId.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -107,7 +105,6 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
                 content: { type: 'string', description: 'UTF-8 content for op="write", or base64 payload for op="write_base64".' },
                 recursive: { type: 'boolean', description: 'Recursive flag for op="delete" or op="mkdir".' },
                 force: { type: 'boolean', description: 'Ignore missing path for op="delete".' },
-                turn_id: { type: 'string', description: 'Optional active TurnLedger turnId.' },
                 tab_id: { type: 'string', description: 'Optional target browser tabId.' },
             },
             required: ['path'],
@@ -116,13 +113,12 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_vfs_bash',
-        description: 'Execute a sandboxed Bash pipeline (rg, grep, jq, sed, awk, ls, find, wc, diff, cp, mv, rm) on the server directly over LukerVfs and /scratch. Ideal for cross-resource search and server-side query pushdown.',
+        description: 'Execute a sandboxed Bash pipeline (rg, grep, jq, sed, awk, ls, find, wc, diff, cp, mv, rm) on the server directly over LukerVfs and /scratch. Persistent mutations performed within one bash call are recorded together as a single undoable turn and return turnId.',
         inputSchema: {
             type: 'object',
             properties: {
                 command: { type: 'string', description: 'Bash command or pipeline.' },
                 cwd: { type: 'string', description: 'Working directory inside LukerVfs (default "/").' },
-                turn_id: { type: 'string', description: 'Optional active TurnLedger turnId.' },
                 tab_id: { type: 'string', description: 'Optional target browser tabId.' },
             },
             required: ['command'],
@@ -131,7 +127,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_page_action',
-        description: 'Invoke a live browser Page Bridge action on the connected Luker tab (prompt_simulate, regex_test, perf_report, app_snapshot, app_interact, app_capture, app_evaluate).',
+        description: 'Invoke a live browser Page Bridge action on the connected Luker tab (prompt_simulate, regex_test, perf_report, app_snapshot, app_interact, app_capture, app_evaluate, read_perf_report, read_frontend_logs, read_world_info_trace, read_last_budget, read_plugin_regex).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -168,16 +164,16 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_turn',
-        description: 'Manage Luker TurnLedger transactions for diff review and non-destructive 3-way undo across VFS mutations.',
+        description: 'Inspect recorded Luker change history, read unified diffs, or revert a recorded turn via non-destructive 3-way undo using a turn_id returned by a write operation or op="list".',
         inputSchema: {
             type: 'object',
             properties: {
                 op: {
                     type: 'string',
-                    enum: ['begin', 'list', 'summary', 'finalize', 'revert'],
-                    description: 'Turn operation.',
+                    enum: ['list', 'summary', 'revert'],
+                    description: 'Turn inspection or undo operation.',
                 },
-                turn_id: { type: 'string', description: 'Turn identifier (optional for begin, required for summary/finalize/revert).' },
+                turn_id: { type: 'string', description: 'Recorded turn identifier (required for summary and revert).' },
                 resource_ids: {
                     type: 'array',
                     items: { type: 'string' },
@@ -287,7 +283,6 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
             : {};
         const signal = extra?.signal ?? null;
         const scopeOpts = {
-            ...(args.turn_id !== undefined ? { turnId: args.turn_id } : {}),
             ...(args.tab_id !== undefined ? { tabId: args.tab_id } : {}),
             signal,
         };
@@ -328,7 +323,10 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
                 case 'luker_vfs_write': {
                     const op = args.op || 'write';
                     if (op === 'write_base64') {
-                        const buf = Buffer.from(String(args.content ?? ''), 'base64');
+                        if (typeof args.content !== 'string') {
+                            throw new Error('luker_vfs_write: "content" (base64 string) is required for op="write_base64"');
+                        }
+                        const buf = Buffer.from(args.content, 'base64');
                         return textResult(await client.writeRaw(args.path, buf, scopeOpts));
                     }
                     if (op === 'delete') {
@@ -339,12 +337,18 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
                         }));
                     }
                     if (op === 'mv') {
+                        if (typeof args.dest !== 'string' || !args.dest.trim()) {
+                            throw new Error('luker_vfs_write: "dest" is required for op="mv"');
+                        }
                         return textResult(await client.mv(args.path, args.dest, scopeOpts));
                     }
                     if (op === 'mkdir') {
                         return textResult(await client.mkdir(args.path, { recursive: Boolean(args.recursive), ...scopeOpts }));
                     }
-                    return textResult(await client.write(args.path, String(args.content ?? ''), scopeOpts));
+                    if (typeof args.content !== 'string') {
+                        throw new Error('luker_vfs_write: "content" string is required for op="write"');
+                    }
+                    return textResult(await client.write(args.path, args.content, scopeOpts));
                 }
 
                 case 'luker_vfs_bash': {
@@ -384,20 +388,21 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
 
                 case 'luker_turn': {
                     const op = String(args.op || '');
-                    if (op === 'begin') {
-                        return textResult(await client.beginTurn(args.turn_id, scopeOpts));
-                    }
+                    const turnId = typeof args.turn_id === 'string' ? args.turn_id.trim() : '';
                     if (op === 'list') {
                         return textResult(await client.listTurns({ signal }));
                     }
                     if (op === 'summary') {
-                        return textResult(await client.getTurnSummary(String(args.turn_id || ''), { signal }));
-                    }
-                    if (op === 'finalize') {
-                        return textResult(await client.finalizeTurn(String(args.turn_id || ''), scopeOpts));
+                        if (!turnId) {
+                            return errorResult(new Error('luker_turn: turn_id is required for op="summary"'));
+                        }
+                        return textResult(await client.getTurnSummary(turnId, { signal }));
                     }
                     if (op === 'revert') {
-                        return textResult(await client.revertTurn(String(args.turn_id || ''), {
+                        if (!turnId) {
+                            return errorResult(new Error('luker_turn: turn_id is required for op="revert"'));
+                        }
+                        return textResult(await client.revertTurn(turnId, {
                             resourceIds: args.resource_ids,
                             ...scopeOpts,
                         }));
@@ -458,7 +463,11 @@ export function buildMcpConfigSnippet({ url = '', includeEnv = false, useNpx = f
  * @param {Parameters<typeof createLukerClient>[0]} clientOptions
  */
 export async function runLukerMcpStdio(clientOptions) {
-    const client = createLukerClient(clientOptions);
+    const client = createLukerClient({
+        sessionId: 'luker-mcp',
+        source: 'mcp',
+        ...clientOptions,
+    });
     const server = createLukerMcpServer({ client });
     const transport = new StdioServerTransport();
     await server.connect(transport);

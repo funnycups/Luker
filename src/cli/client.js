@@ -143,7 +143,7 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
  *   token?: string,
  *   headers?: Record<string, string>,
  *   sessionId?: string,
- *   turnId?: string | null,
+ *   source?: string,
  *   tabId?: string | null,
  *   fetchFn?: typeof fetch,
  * }} options
@@ -153,7 +153,7 @@ export function createLukerClient({
     token = '',
     headers: initialHeaders = {},
     sessionId = 'luker-cli',
-    turnId = null,
+    source = 'cli',
     tabId = null,
     fetchFn = globalThis.fetch,
 } = {}) {
@@ -162,7 +162,7 @@ export function createLukerClient({
     const cleanToken = String(token || '').trim();
     const defaultHeaders = normalizeHeadersObject(initialHeaders, 'headers');
     const defaultSessionId = String(sessionId || 'luker-cli').trim();
-    const defaultTurnId = turnId ? String(turnId).trim() : null;
+    const defaultSource = String(source || 'cli').trim();
     const defaultTabId = tabId ? String(tabId).trim() : null;
 
     if (typeof fetchFn !== 'function') {
@@ -320,9 +320,10 @@ export function createLukerClient({
                 crossOriginRedirect = false;
             }
         }
-        // Luker API/OAuth/VFS endpoints do not emit Www-Authenticate headers,
-        // so their presence alongside HTML or non-Bearer schemes signals a proxy gate.
-        const hasProxyWwwAuth = Boolean(wwwAuth) && (!/^bearer\b/i.test(wwwAuth) || isHtml);
+        // Luker native BasicAuth emits `Basic realm="Luker"` on non-HTML 401 responses;
+        // other non-Bearer Www-Authenticate challenges or HTML responses indicate a proxy gate.
+        const isLukerBasicAuth = /^basic\s+realm="Luker"/i.test(wwwAuth) && !isHtml;
+        const hasProxyWwwAuth = Boolean(wwwAuth) && !isLukerBasicAuth && (!/^bearer\b/i.test(wwwAuth) || isHtml);
         const redirectedToHtml = isRedirected && isHtml;
         return {
             matched: crossOriginRedirect || hasProxyWwwAuth || redirectedToHtml,
@@ -554,12 +555,14 @@ export function createLukerClient({
 
     function scopedPayload(extra = {}, opts = {}) {
         const sid = opts.sessionId !== undefined ? opts.sessionId : defaultSessionId;
-        const tid = opts.turnId !== undefined ? opts.turnId : defaultTurnId;
+        const tid = opts.turnId ? String(opts.turnId).trim() : null;
         const tab = opts.tabId !== undefined ? opts.tabId : defaultTabId;
+        const src = opts.source !== undefined ? opts.source : defaultSource;
         return {
             ...(sid ? { sessionId: sid } : {}),
             ...(tid ? { turnId: tid } : {}),
             ...(tab ? { tabId: tab } : {}),
+            ...(src ? { source: src } : {}),
             ...extra,
         };
     }
@@ -594,7 +597,7 @@ export function createLukerClient({
     async function readRaw(vfsPath, opts = {}) {
         const params = new URLSearchParams({ path: vfsPath });
         const sid = opts.sessionId !== undefined ? opts.sessionId : defaultSessionId;
-        const tid = opts.turnId !== undefined ? opts.turnId : defaultTurnId;
+        const tid = opts.turnId ? String(opts.turnId).trim() : null;
         const tab = opts.tabId !== undefined ? opts.tabId : defaultTabId;
         if (sid) params.set('sessionId', sid);
         if (tid) params.set('turnId', tid);
@@ -628,16 +631,21 @@ export function createLukerClient({
     async function writeRaw(vfsPath, buffer, opts = {}) {
         const params = new URLSearchParams({ path: vfsPath });
         const sid = opts.sessionId !== undefined ? opts.sessionId : defaultSessionId;
-        const tid = opts.turnId !== undefined ? opts.turnId : defaultTurnId;
+        const tid = opts.turnId ? String(opts.turnId).trim() : null;
         const tab = opts.tabId !== undefined ? opts.tabId : defaultTabId;
+        const src = opts.source !== undefined ? opts.source : defaultSource;
         if (sid) params.set('sessionId', sid);
         if (tid) params.set('turnId', tid);
         if (tab) params.set('tabId', tab);
+        if (src) params.set('source', src);
 
         const body = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
         const { res, fullUrl, finalUrl, redirected } = await requestRaw('PUT', `/api/ai/vfs/raw?${params.toString()}`, {
             body,
-            headers: { 'Content-Type': 'application/octet-stream' },
+            headers: {
+                'Content-Type': 'application/octet-stream',
+                ...(src ? { 'x-luker-source': src } : {}),
+            },
             signal: opts.signal,
         });
         if (!res.ok) {
@@ -694,7 +702,9 @@ export function createLukerClient({
     // ────────────────────────── Turns / Undo ──────────────────────────
 
     async function beginTurn(turnId, opts = {}) {
-        const resolvedTurnId = String(turnId || `cli_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`);
+        const resolvedTurnId = turnId && String(turnId).trim()
+            ? String(turnId).trim()
+            : `${defaultSource === 'mcp' ? 'mcp' : 'cli'}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
         return await requestJson('POST', '/api/ai/turns/begin', {
             jsonBody: scopedPayload({ turnId: resolvedTurnId }, { ...opts, turnId: resolvedTurnId }),
             signal: opts.signal,
@@ -706,20 +716,32 @@ export function createLukerClient({
     }
 
     async function getTurnSummary(turnId, opts = {}) {
-        return await requestJson('GET', `/api/ai/turns/${encodeURIComponent(turnId)}`, { signal: opts.signal });
+        const cleanId = String(turnId || '').trim();
+        if (!cleanId) {
+            throw new Error('turnId is required for getTurnSummary');
+        }
+        return await requestJson('GET', `/api/ai/turns/${encodeURIComponent(cleanId)}`, { signal: opts.signal });
     }
 
     async function finalizeTurn(turnId, opts = {}) {
+        const cleanId = String(turnId || '').trim();
+        if (!cleanId) {
+            throw new Error('turnId is required for finalizeTurn');
+        }
         return await requestJson('POST', '/api/ai/turns/finalize', {
-            jsonBody: scopedPayload({ turnId }, { ...opts, turnId }),
+            jsonBody: scopedPayload({ turnId: cleanId }, { ...opts, turnId: cleanId }),
             signal: opts.signal,
         });
     }
 
     async function revertTurn(turnId, { resourceIds, ...opts } = {}) {
+        const cleanId = String(turnId || '').trim();
+        if (!cleanId) {
+            throw new Error('turnId is required for revertTurn');
+        }
         return await requestJson('POST', '/api/ai/turns/revert', {
             jsonBody: scopedPayload({
-                turnId,
+                turnId: cleanId,
                 ...(Array.isArray(resourceIds) && resourceIds.length > 0 ? { resourceIds } : {}),
             }, { ...opts, turnId: null }),
             signal: opts.signal,
