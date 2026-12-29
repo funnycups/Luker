@@ -809,7 +809,7 @@ export class AccountWindow extends DataPages {
             case 'avatar-pick': return this.root.querySelector('[data-role="avatar"]')?.click();
             case 'avatar-remove': return this.removeAvatar();
             case 'token-open-create':
-                this.push({ view: 'createToken' });
+                this.push('createToken');
                 return;
             case 'token-create-go': return this.createTokenGo();
             case 'token-reload':

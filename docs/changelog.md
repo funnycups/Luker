@@ -14,6 +14,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
+- Fixed clicking Create API Token under Account → API Tokens opening a blank page.
 
 </details>
 
