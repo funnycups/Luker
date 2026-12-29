@@ -80,6 +80,7 @@
     align-items: stretch;
     border: none;
     border-left: 3px solid transparent;
+    flex-shrink: 0;
     grid-template-columns: minmax(0, 1fr) auto 3em;
     grid-template-rows: auto auto;
     padding: 0.5em 0.65em;
@@ -88,6 +89,13 @@
     background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 95%, transparent);
     transition: background-color var(--animation-duration-2x), border-color var(--animation-duration-2x);
     contain: layout style;
+}
+
+@supports (overflow-anchor: auto) {
+    #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt:where(:not(.ui-sortable-helper)) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 44px;
+    }
 }
 
 #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt:hover {
@@ -336,6 +344,10 @@
 
 #completion_prompt_manager #completion_prompt_manager_list .completion_prompt_manager_prompt_name .prompt-manager-inspect-action:hover {
     text-decoration: underline;
+    /* Override the global `a:not(:has(img)):hover { filter: brightness(1.25) }`
+       rule in style.css so hovering prompt titles while scrolling does not
+       toggle a CSS containing block and trigger full-document layout. */
+    filter: none;
 }
 
 #completion_prompt_manager #completion_prompt_manager_list .prompt-manager-actions-cell {
