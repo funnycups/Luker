@@ -342,7 +342,7 @@ describe('Task 10: Unified workbench skill scope, bundled migration & Skill Mana
             await expect(vfs.stat('/skills/system')).rejects.toThrow(/ENOENT/);
             await expect(vfs.stat('/skills/user')).rejects.toThrow(/ENOENT/);
             const rootSkills = await vfs.readdir('/skills');
-            expect(rootSkills.sort()).toEqual(['character', 'global', 'orch-preset', 'preset', 'workbench']);
+            expect(rootSkills.sort()).toEqual(['character', 'extensions', 'global', 'index.json', 'orch-preset', 'preset', 'workbench']);
 
             // Read & edit /skills/workbench/luker-troubleshooting/SKILL.md
             const initial = await vfs.readFile('/skills/workbench/luker-troubleshooting/SKILL.md');

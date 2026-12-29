@@ -327,7 +327,7 @@ const notesFloorStateByFactory = new WeakMap();
  */
 const notesChangeListeners = new Set();
 
-function emitNotesChanged() {
+export function emitNotesChanged() {
     for (const fn of notesChangeListeners) {
         try {
             fn();

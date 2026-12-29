@@ -9,6 +9,7 @@ import {
 import { importBundledSkills, buildBundledManifest } from '../skills/bundled.js';
 import { importFromUrl } from '../skills/url-import.js';
 import { SKILL_REFUSAL_CODES } from '../skills/repository.js';
+import { listEnabledExtensionSkills } from '../ai/vfs/extension-skills.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
@@ -64,7 +65,7 @@ const REFUSAL_CODES = new Set(Object.values(SKILL_REFUSAL_CODES));
 // (resolved through `getMemoryIndex(req)`). Both dependencies are injected at
 // construction time so server.js can wire the real auth/data path while tests
 // substitute fixed-root fakes via supertest.
-export function createSkillsRouter({ getRepository, getMemoryIndex }) {
+export function createSkillsRouter({ getRepository, getMemoryIndex, getExtensionSkills } = {}) {
     const router = express.Router();
 
     // Express auto-decodes %2F in path params, so req.params.scope arrives
@@ -288,6 +289,30 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             const scopeParam = String(req.query.scope || 'all');
             const scope = scopeParam === 'all' ? 'all' : decodeScopePath(scopeParam);
             const entries = await repo.list({ scope });
+            const includeExtensions = req.query.includeExtensions === '1' || req.query.includeExtensions === 'true';
+            if (includeExtensions && scope === 'all') {
+                const extSkills = typeof getExtensionSkills === 'function'
+                    ? await getExtensionSkills(req)
+                    : await listEnabledExtensionSkills({
+                        owner: req.user
+                            ? { handle: req.user.profile?.handle, directories: req.user.directories }
+                            : null,
+                    });
+                const normalizedExtEntries = (Array.isArray(extSkills) ? extSkills : []).map((skill) => ({
+                    name: skill.name,
+                    description: skill.description,
+                    license: skill.license ?? null,
+                    metadata: skill.metadata ?? { author: null, version: null, tags: [] },
+                    scope: { kind: 'extension', extension: skill.extension },
+                    extension: skill.extension,
+                    readOnly: true,
+                    vfsPath: skill.vfsPath || `/skills/extensions/${skill.extension}/${skill.name}/SKILL.md`,
+                    dir: skill.dir || `/skills/extensions/${skill.extension}/${skill.name}`,
+                    files: Array.isArray(skill.files) ? skill.files : ['SKILL.md'],
+                    fileCount: Array.isArray(skill.files) ? skill.files.length : 1,
+                }));
+                return res.json([...entries, ...normalizedExtEntries]);
+            }
             res.json(entries);
         } catch (e) { handleError(e, res); }
     });

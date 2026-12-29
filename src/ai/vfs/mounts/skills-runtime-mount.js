@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -14,20 +13,31 @@ import { createSkillRepository } from '../../../skills/repository.js';
 import { decodeScopePath, encodeScopePath } from '../../../skills/scope.js';
 import { getStatsForHandle } from '../../../stats/service.js';
 import { getStorageEngine, isStorageInitialized } from '../../../storage/index.js';
-import { isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
+import { getConfigValue } from '../../../util.js';
 import { getServerDiagnosticsSnapshot } from '../../default-service-registry.js';
 import { canAccessAdminRuntime, assertAdminRuntimeAccess } from './admin-mount.js';
+import {
+    listEnabledExtensionIds,
+    listEnabledExtensionSkills,
+    listEnabledExtensionSkillsForExt,
+    listExtensionSkillDir,
+    resolveExtensionSkillFile,
+} from '../extension-skills.js';
 import {
     cachedVfsRead,
     decodeResourceSeg,
     encodeResourceSeg,
     formatJson,
+    isBlockedHostSegment,
+    isMissingFsError,
     makeDirStat,
     makeDirent,
     makeFileStat,
     makeSymlinkStat,
     normalizeVfsOwner,
     recordVfsMutation,
+    resolveSafeHostPath,
+    toUint8Array,
     toUtf8String,
     vfsError,
     withVfsPersistentWrite,
@@ -50,18 +60,10 @@ const DOCS_EXCLUDED_REL_FILES = new Set([
     'zh-tw/changelog.md',
 ]);
 
-function isBlockedHostSegment(seg) {
-    return typeof seg !== 'string' || !seg || seg.startsWith('.') || isGitMetadataSegment(seg);
-}
-
 export function isAllowedSkillRelPath(relPath) {
     if (typeof relPath !== 'string' || !relPath) return false;
     const parts = relPath.split('/');
     return parts.length > 0 && !parts.some(isBlockedHostSegment);
-}
-
-function isMissingFsError(err) {
-    return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
 }
 
 function isExcludedDocsPath(segs) {
@@ -76,54 +78,8 @@ function isAllowedDocFileName(name) {
     return typeof name === 'string' && name.toLowerCase().endsWith('.md');
 }
 
-/**
- * Safely resolve `segs` within `rootDir`, enforcing containment even across symlinks
- * while rejecting `.git` metadata and hidden dot-prefixed segments.
- * Throws real filesystem I/O errors (e.g. EACCES, EBUSY, EMFILE, EIO) instead of
- * disguising them as missing files.
- * @param {string} rootDir
- * @param {string[]} segs
- * @returns {string | null}
- */
-function resolveSafeHostPath(rootDir, segs) {
-    if (typeof rootDir !== 'string' || !rootDir) {
-        return null;
-    }
-    if (Array.isArray(segs) && segs.some(isBlockedHostSegment)) {
-        return null;
-    }
-    let realRoot;
-    try {
-        realRoot = fs.realpathSync(rootDir);
-    } catch (err) {
-        if (isMissingFsError(err)) return null;
-        throw err;
-    }
-    const rel = segs.join('/');
-    const candidate = rel ? resolvePathWithinParent(rootDir, rel) : path.resolve(rootDir);
-    if (!candidate) return null;
-    let realTarget;
-    try {
-        realTarget = fs.realpathSync(candidate);
-    } catch (err) {
-        if (isMissingFsError(err)) return null;
-        throw err;
-    }
-    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) {
-        return null;
-    }
-    const resolvedRel = path.relative(realRoot, realTarget);
-    if (resolvedRel) {
-        const resolvedSegs = resolvedRel.split(path.sep).filter(Boolean);
-        if (resolvedSegs.some(isBlockedHostSegment)) {
-            return null;
-        }
-    }
-    return realTarget;
-}
-
 async function readSafeHostDir(rootDir, segs, filterFn = null) {
-    const abs = resolveSafeHostPath(rootDir, segs);
+    const abs = await resolveSafeHostPath(rootDir, segs);
     if (!abs) return [];
     let stat;
     try {
@@ -140,7 +96,7 @@ async function readSafeHostDir(rootDir, segs, filterFn = null) {
     for (const entry of rawEntries) {
         if (isBlockedHostSegment(entry.name)) continue;
         const childSegs = [...segs, entry.name];
-        const resolved = resolveSafeHostPath(rootDir, childSegs);
+        const resolved = await resolveSafeHostPath(rootDir, childSegs);
         if (!resolved) continue;
         let childStat;
         try {
@@ -190,6 +146,16 @@ function assertValidSkillSegments(scope, skillName = null, relPath = null) {
 function parseSkillRoute(segs) {
     if (segs.length === 0) return { kind: 'root' };
     const top = segs[0];
+    if (top === 'index.json') {
+        if (segs.length === 1) return { kind: 'index_json' };
+        return { kind: 'readonly_invalid' };
+    }
+    if (top === 'extensions') {
+        if (segs.length === 1) return { kind: 'ext_root' };
+        if (segs.length === 2) return { kind: 'ext_dir', extId: segs[1] };
+        if (segs.length === 3) return { kind: 'ext_skill_dir', extId: segs[1], skillName: segs[2] };
+        return { kind: 'ext_skill_path', extId: segs[1], skillName: segs[2], relSegs: segs.slice(3) };
+    }
     if (top === 'workbench' || top === 'global') {
         const scope = { kind: top };
         if (segs.length === 1) return { kind: 'scope_dir', scope };
@@ -266,7 +232,7 @@ export function parseSkillResourceId(resourceId) {
 export async function readUserSkillFileSnapshot(owner, scope, skillName, relPath) {
     const userRoot = normalizeVfsOwner(owner)?.directories?.root;
     if (!userRoot) return { existed: false, kind: 'text', value: null };
-    const abs = resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope), skillName), relPath.split('/'));
+    const abs = await resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope), skillName), relPath.split('/'));
     if (!abs) return { existed: false, kind: 'text', value: null };
     try {
         const stat = await fsPromises.stat(abs);
@@ -342,7 +308,7 @@ export async function writeUserSkillFileDirect(ctx, scope, skillName, relPath, c
 export async function listUserSkillAuxFiles(owner, scope, skillName) {
     const userRoot = normalizeVfsOwner(owner)?.directories?.root;
     if (!userRoot) return [];
-    const skillDir = resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope)), [skillName]);
+    const skillDir = await resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope)), [skillName]);
     if (!skillDir) return [];
     const repo = createSkillRepository(userRoot);
     try {
@@ -429,6 +395,16 @@ export async function deleteUserSkillFileDirect(ctx, scope, skillName, relPath, 
 
 // ────────────────────────── Skills Mount ──────────────────────────
 
+function isReadOnlySkillRoute(route) {
+    if (!route) return false;
+    return route.kind === 'index_json'
+        || route.kind === 'readonly_invalid'
+        || route.kind === 'ext_root'
+        || route.kind === 'ext_dir'
+        || route.kind === 'ext_skill_dir'
+        || route.kind === 'ext_skill_path';
+}
+
 export function createSkillsMount(ctx) {
     function getUserSkillsRoot() {
         const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
@@ -446,31 +422,138 @@ export function createSkillsMount(ctx) {
         }));
     }
 
+    async function buildSkillsIndexJson() {
+        return await cachedVfsRead(ctx, 'skills:index_json', async () => {
+            await ensurePopulated();
+            const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
+            const userSkills = [];
+            if (userRoot) {
+                const repo = createSkillRepository(userRoot);
+                const entries = await repo.list({ scope: 'all' });
+                for (const entry of entries) {
+                    const scopeEncoded = encodeScopePath(entry.scope);
+                    const dir = `/skills/${scopeEncoded}/${entry.name}`;
+                    let files = ['SKILL.md'];
+                    try {
+                        const fileStats = await repo.listFileStats({ scope: entry.scope, name: entry.name });
+                        files = fileStats
+                            .map((f) => f.relPath)
+                            .filter(isAllowedSkillRelPath);
+                        files.sort((a, b) => {
+                            if (a === 'SKILL.md') return -1;
+                            if (b === 'SKILL.md') return 1;
+                            return a.localeCompare(b);
+                        });
+                    } catch (err) {
+                        if (!isMissingFsError(err)) throw err;
+                    }
+                    userSkills.push({
+                        name: entry.name,
+                        scope: scopeEncoded,
+                        extension: null,
+                        readOnly: false,
+                        description: entry.description,
+                        path: `${dir}/SKILL.md`,
+                        dir,
+                        files,
+                    });
+                }
+            }
+            userSkills.sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name));
+
+            const extSkills = (await listEnabledExtensionSkills(ctx)).map((skill) => ({
+                name: skill.name,
+                scope: 'extension',
+                extension: skill.extension,
+                readOnly: true,
+                description: skill.description,
+                path: skill.path,
+                dir: skill.dir,
+                files: skill.files,
+            }));
+
+            return formatJson({
+                skills: [...userSkills, ...extSkills],
+            });
+        });
+    }
+
     return {
         async lstat(segs) {
+            const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
-            if (!route) throw vfsError('ENOENT', `Not found: /skills/${segs.join('/')}`);
+            if (!route || route.kind === 'readonly_invalid') {
+                throw vfsError('ENOENT', `Not found: ${fullPath}`);
+            }
+            if (route.kind === 'index_json') {
+                const text = await buildSkillsIndexJson();
+                return makeFileStat(Buffer.byteLength(text, 'utf8'));
+            }
+            if (route.kind === 'ext_root') {
+                return makeDirStat();
+            }
+            if (route.kind === 'ext_dir') {
+                const extSkills = await listEnabledExtensionSkillsForExt(ctx, route.extId);
+                if (!extSkills) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return makeDirStat();
+            }
+            if (route.kind === 'ext_skill_dir') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, []);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return makeDirStat(resolved.stat.mtime);
+            }
+            if (route.kind === 'ext_skill_path') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, route.relSegs);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return resolved.isDirectory
+                    ? makeDirStat(resolved.stat.mtime)
+                    : makeFileStat(resolved.stat.size, resolved.stat.mtime);
+            }
             if (route.kind === 'root' || route.kind === 'scope_group' || route.kind === 'orch_mode_dir' || route.kind === 'scope_dir') {
                 return makeDirStat();
             }
             await ensurePopulated();
-            const abs = resolveSafeHostPath(getUserSkillsRoot(), segs);
-            if (!abs) throw vfsError('ENOENT', `Not found: /skills/${segs.join('/')}`);
+            const abs = await resolveSafeHostPath(getUserSkillsRoot(), segs);
+            if (!abs) throw vfsError('ENOENT', `Not found: ${fullPath}`);
             const st = await fsPromises.stat(abs);
             return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
         },
 
         async readdir(segs) {
+            const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
-            if (!route) throw vfsError('ENOENT', `Not found: /skills/${segs.join('/')}`);
+            if (!route || route.kind === 'readonly_invalid') {
+                throw vfsError('ENOENT', `Not found: ${fullPath}`);
+            }
+            if (route.kind === 'index_json') {
+                throw vfsError('ENOTDIR', `Not a directory: ${fullPath}`);
+            }
             if (route.kind === 'root') {
                 return [
+                    makeDirent('index.json', 'file'),
                     makeDirent('workbench', 'directory'),
                     makeDirent('global', 'directory'),
                     makeDirent('preset', 'directory'),
                     makeDirent('orch-preset', 'directory'),
                     makeDirent('character', 'directory'),
+                    makeDirent('extensions', 'directory'),
                 ];
+            }
+            if (route.kind === 'ext_root') {
+                const extIds = await listEnabledExtensionIds(ctx);
+                return extIds.map((id) => makeDirent(id, 'directory'));
+            }
+            if (route.kind === 'ext_dir') {
+                const extSkills = await listEnabledExtensionSkillsForExt(ctx, route.extId);
+                if (!extSkills) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return extSkills.map((s) => makeDirent(s.name, 'directory'));
+            }
+            if (route.kind === 'ext_skill_dir' || route.kind === 'ext_skill_path') {
+                const relSegs = route.kind === 'ext_skill_path' ? route.relSegs : [];
+                const listed = await listExtensionSkillDir(ctx, route.extId, route.skillName, relSegs);
+                if (!listed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                if (!listed.isDirectory) throw vfsError('ENOTDIR', `Not a directory: ${fullPath}`);
+                return listed.entries;
             }
             if (route.kind === 'scope_group' && route.group === 'orch-preset') {
                 return ORCH_MODES.map(m => makeDirent(m, 'directory'));
@@ -482,9 +565,33 @@ export function createSkillsMount(ctx) {
         async readFile(segs) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
-            if (!route) throw vfsError('ENOENT', `File not found: ${fullPath}`);
+            if (!route || route.kind === 'readonly_invalid') {
+                throw vfsError('ENOENT', `File not found: ${fullPath}`);
+            }
+            if (route.kind === 'index_json') {
+                return await buildSkillsIndexJson();
+            }
+            if (route.kind === 'ext_root') {
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_dir') {
+                const extSkills = await listEnabledExtensionSkillsForExt(ctx, route.extId);
+                if (!extSkills) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_skill_dir') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, []);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_skill_path') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, route.relSegs);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                if (resolved.isDirectory) throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+                return await fsPromises.readFile(resolved.absPath, 'utf8');
+            }
             await ensurePopulated();
-            const abs = resolveSafeHostPath(getUserSkillsRoot(), segs);
+            const abs = await resolveSafeHostPath(getUserSkillsRoot(), segs);
             if (!abs) throw vfsError('ENOENT', `Not found: ${fullPath}`);
             const st = await fsPromises.stat(abs);
             if (st.isDirectory()) throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
@@ -494,9 +601,34 @@ export function createSkillsMount(ctx) {
         async readFileBuffer(segs) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
-            if (!route) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+            if (!route || route.kind === 'readonly_invalid') {
+                throw vfsError('ENOENT', `Not found: ${fullPath}`);
+            }
+            if (route.kind === 'index_json') {
+                return toUint8Array(await buildSkillsIndexJson());
+            }
+            if (route.kind === 'ext_root') {
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_dir') {
+                const extSkills = await listEnabledExtensionSkillsForExt(ctx, route.extId);
+                if (!extSkills) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_skill_dir') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, []);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+            }
+            if (route.kind === 'ext_skill_path') {
+                const resolved = await resolveExtensionSkillFile(ctx, route.extId, route.skillName, route.relSegs);
+                if (!resolved) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                if (resolved.isDirectory) throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
+                const buf = await fsPromises.readFile(resolved.absPath);
+                return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+            }
             await ensurePopulated();
-            const abs = resolveSafeHostPath(getUserSkillsRoot(), segs);
+            const abs = await resolveSafeHostPath(getUserSkillsRoot(), segs);
             if (!abs) throw vfsError('ENOENT', `Not found: ${fullPath}`);
             const st = await fsPromises.stat(abs);
             if (st.isDirectory()) throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
@@ -507,6 +639,9 @@ export function createSkillsMount(ctx) {
         async writeFile(segs, content) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
+            if (isReadOnlySkillRoute(route)) {
+                throw vfsError('EROFS', `Read-only skills path: ${fullPath}`);
+            }
             if (!route || route.kind !== 'skill_file') {
                 throw vfsError('EINVAL', `Invalid skill file path: ${fullPath}`);
             }
@@ -516,6 +651,9 @@ export function createSkillsMount(ctx) {
         async mkdir(segs) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
+            if (isReadOnlySkillRoute(route)) {
+                throw vfsError('EROFS', `Read-only skills path: ${fullPath}`);
+            }
             if (!route) throw vfsError('EINVAL', `Invalid skill directory: ${fullPath}`);
         },
 
@@ -529,6 +667,9 @@ export function createSkillsMount(ctx) {
         async rm(segs, options = {}) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);
+            if (isReadOnlySkillRoute(route)) {
+                throw vfsError('EROFS', `Cannot remove read-only skills path: ${fullPath}`);
+            }
             if (!route) throw vfsError('ENOENT', `Not found: ${fullPath}`);
             if (route.kind === 'skill_file') {
                 await deleteUserSkillFileDirect(ctx, route.scope, route.skillName, route.relPath);
@@ -720,10 +861,17 @@ export function createRuntimeMount(ctx) {
     const userExtensionsDir = normalizeVfsOwner(ctx.owner)?.directories?.extensions || '';
     const thirdPartyExtensionsDir = ctx.thirdPartyExtensionsDir || '';
 
-    function resolveUserExtensionHostPath(subSegs) {
-        const fromUser = resolveSafeHostPath(userExtensionsDir, subSegs);
+    function areThirdPartyExtensionsEnabled() {
+        return typeof ctx?.extensionsEnabled === 'boolean'
+            ? ctx.extensionsEnabled
+            : getConfigValue('extensions.enabled', true, 'boolean');
+    }
+
+    async function resolveUserExtensionHostPath(subSegs) {
+        if (!areThirdPartyExtensionsEnabled()) return null;
+        const fromUser = await resolveSafeHostPath(userExtensionsDir, subSegs);
         if (fromUser) return fromUser;
-        return resolveSafeHostPath(thirdPartyExtensionsDir, subSegs);
+        return await resolveSafeHostPath(thirdPartyExtensionsDir, subSegs);
     }
 
     function readFrontendLogsCached() {
@@ -836,7 +984,7 @@ export function createRuntimeMount(ctx) {
                 const sub = segs.slice(1);
                 if (sub.length === 0) return makeDirStat();
                 if (isExcludedDocsPath(sub)) throw vfsError('ENOENT', `Excluded doc path: /runtime/${segs.join('/')}`);
-                const abs = resolveSafeHostPath(docsDir, sub);
+                const abs = await resolveSafeHostPath(docsDir, sub);
                 if (!abs) throw vfsError('ENOENT', `Doc not found: /runtime/${segs.join('/')}`);
                 const st = await fsPromises.stat(abs);
                 if (st.isDirectory()) return makeDirStat(st.mtime);
@@ -852,21 +1000,24 @@ export function createRuntimeMount(ctx) {
                     const sub = segs.slice(2);
                     if (sub.length === 0) return makeDirStat();
                     if (!isAllowedPublicCodePath(sub)) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
-                    const abs = resolveSafeHostPath(publicDir, sub);
+                    const abs = await resolveSafeHostPath(publicDir, sub);
                     if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
                     const st = await fsPromises.stat(abs);
                     return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
                 }
                 if (segs[1] === 'scripts') {
                     if (segs.length === 2) return makeDirStat();
-                    const abs = resolveSafeHostPath(scriptsDir, segs.slice(2));
+                    const abs = await resolveSafeHostPath(scriptsDir, segs.slice(2));
                     if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
                     const st = await fsPromises.stat(abs);
                     return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
                 }
                 if (segs[1] === 'user-extensions') {
+                    if (!areThirdPartyExtensionsEnabled()) {
+                        throw vfsError('ENOENT', `Third-party extensions are disabled: /runtime/${segs.join('/')}`);
+                    }
                     if (segs.length === 2) return makeDirStat();
-                    const abs = resolveUserExtensionHostPath(segs.slice(2));
+                    const abs = await resolveUserExtensionHostPath(segs.slice(2));
                     if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
                     const st = await fsPromises.stat(abs);
                     return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
@@ -874,7 +1025,7 @@ export function createRuntimeMount(ctx) {
                 if (segs[1] === 'server') {
                     assertAdminRuntimeAccess(ctx, '/runtime/code/server');
                     if (segs.length === 2) return makeDirStat();
-                    const abs = resolveSafeHostPath(serverSrcDir, segs.slice(2));
+                    const abs = await resolveSafeHostPath(serverSrcDir, segs.slice(2));
                     if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
                     const st = await fsPromises.stat(abs);
                     return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
@@ -969,7 +1120,7 @@ export function createRuntimeMount(ctx) {
                         makeDirent('public', 'directory'),
                         makeDirent('scripts', 'directory'),
                         ...(canAccessAdminRuntime(ctx) ? [makeDirent('server', 'directory')] : []),
-                        makeDirent('user-extensions', 'directory'),
+                        ...(areThirdPartyExtensionsEnabled() ? [makeDirent('user-extensions', 'directory')] : []),
                     ];
                 }
                 if (segs[1] === 'public') {
@@ -989,11 +1140,14 @@ export function createRuntimeMount(ctx) {
                     return await readSafeHostDir(serverSrcDir, segs.slice(2));
                 }
                 if (segs[1] === 'user-extensions') {
+                    if (!areThirdPartyExtensionsEnabled()) {
+                        throw vfsError('ENOENT', `Third-party extensions are disabled: /runtime/${segs.join('/')}`);
+                    }
                     const sub = segs.slice(2);
                     const merged = new Map();
                     for (const rootDir of [thirdPartyExtensionsDir, userExtensionsDir]) {
-                        if (!rootDir || !fs.existsSync(rootDir)) continue;
-                        const abs = resolveSafeHostPath(rootDir, sub);
+                        if (!rootDir) continue;
+                        const abs = await resolveSafeHostPath(rootDir, sub);
                         if (!abs) continue;
                         const items = await readSafeHostDir(rootDir, sub);
                         for (const item of items) {
@@ -1059,7 +1213,7 @@ export function createRuntimeMount(ctx) {
             if (segs[0] === 'docs') {
                 const sub = segs.slice(1);
                 if (isExcludedDocsPath(sub)) throw vfsError('ENOENT', `Excluded doc path: ${fullPath}`);
-                const abs = resolveSafeHostPath(docsDir, sub);
+                const abs = await resolveSafeHostPath(docsDir, sub);
                 if (!abs) throw vfsError('ENOENT', `Doc not found: ${fullPath}`);
                 const st = await fsPromises.stat(abs);
                 if (st.isDirectory()) throw vfsError('EISDIR', `Is a directory: ${fullPath}`);
@@ -1073,15 +1227,18 @@ export function createRuntimeMount(ctx) {
                 if (segs[1] === 'public') {
                     const sub = segs.slice(2);
                     if (isAllowedPublicCodePath(sub)) {
-                        abs = resolveSafeHostPath(publicDir, sub);
+                        abs = await resolveSafeHostPath(publicDir, sub);
                     }
                 } else if (segs[1] === 'scripts') {
-                    abs = resolveSafeHostPath(scriptsDir, segs.slice(2));
+                    abs = await resolveSafeHostPath(scriptsDir, segs.slice(2));
                 } else if (segs[1] === 'server') {
                     assertAdminRuntimeAccess(ctx, '/runtime/code/server');
-                    abs = resolveSafeHostPath(serverSrcDir, segs.slice(2));
+                    abs = await resolveSafeHostPath(serverSrcDir, segs.slice(2));
                 } else if (segs[1] === 'user-extensions') {
-                    abs = resolveUserExtensionHostPath(segs.slice(2));
+                    if (!areThirdPartyExtensionsEnabled()) {
+                        throw vfsError('ENOENT', `Third-party extensions are disabled: ${fullPath}`);
+                    }
+                    abs = await resolveUserExtensionHostPath(segs.slice(2));
                 }
                 if (!abs) throw vfsError('ENOENT', `File not found: ${fullPath}`);
                 const st = await fsPromises.stat(abs);

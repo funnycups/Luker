@@ -299,6 +299,18 @@ export async function flushDeferredChatRehydrations(depsOverride = {}) {
                         }
                     }
                 }
+                if (Array.isArray(liveItem.mutations) && liveItem.mutations.length > 0 && mergedDeps.eventTypes?.VFS_MUTATED) {
+                    const deferredApplied = [...new Set(
+                        liveItem.mutations
+                            .map((m) => String(m?.domain || '').trim().toLowerCase())
+                            .filter(Boolean),
+                    )];
+                    await mergedDeps.emitEvent(mergedDeps.eventTypes.VFS_MUTATED, {
+                        mutations: liveItem.mutations,
+                        applied: deferredApplied,
+                        deferred: true,
+                    });
+                }
                 flushed += 1;
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
@@ -334,6 +346,7 @@ function enqueueDeferredChatRehydration(chatKey, update, deps, depsOverride) {
             mgUpserted: new Set(),
             mgDeleted: new Set(),
             mgSyncVectors: false,
+            mutations: [],
             depsOverride,
         };
         deferredChatRehydrations.set(bucketKey, entry);
@@ -349,6 +362,9 @@ function enqueueDeferredChatRehydration(chatKey, update, deps, depsOverride) {
         for (const id of update.deletedNodeIds) entry.mgDeleted.add(id);
     }
     if (update.syncVectors) entry.mgSyncVectors = true;
+    if (update.mutation && typeof update.mutation === 'object') {
+        entry.mutations.push(update.mutation);
+    }
     entry.depsOverride = depsOverride;
 
     ensureDeferredFlushListenersBound(deps);
@@ -1129,6 +1145,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                         if (isMatchingChat && deps.isGenerationInFlight()) {
                             enqueueDeferredChatRehydration(parsed.chatKey || activeChatKey, {
                                 floorStateNamespace: ns || null,
+                                mutation,
                             }, deps, depsOverride);
                         }
                     } else if (domain === 'chat') {
@@ -1141,6 +1158,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                                 enqueueDeferredChatRehydration(parsed.chatKey || activeChatKey, {
                                     reloadChat: true,
                                     invalidateAllFloorState: true,
+                                    mutation,
                                 }, deps, depsOverride);
                             } else {
                                 shouldReloadCurrentChat = true;
@@ -1173,6 +1191,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                                 upsertedNodeIds,
                                 deletedNodeIds,
                                 syncVectors: meta.syncVectors === true,
+                                mutation,
                             }, deps, depsOverride);
                         } else {
                             const mgApi = deps.getExtensionApi('memory-graph');
@@ -1400,6 +1419,16 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 console.error('[ai-bridge/rehydrate] PRESET_CHANGED emit failed:', err);
                 errors.push({ domain: 'preset', error: message });
             }
+        }
+    }
+
+    if (applied.length > 0 && deps.eventTypes?.VFS_MUTATED) {
+        try {
+            await deps.emitEvent(deps.eventTypes.VFS_MUTATED, { mutations: list, applied });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error('[ai-bridge/rehydrate] VFS_MUTATED emit failed:', err);
+            errors.push({ domain: 'vfs', error: message });
         }
     }
 

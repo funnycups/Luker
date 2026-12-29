@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 import { InMemoryFs } from 'just-bash';
 
+import { PUBLIC_DIRECTORIES } from '../../constants.js';
 import { encodeScopePath } from '../../skills/scope.js';
+import { normalizeExtKeyForMatch } from './extension-skills.js';
 import { getChat, getChatState } from '../../chats/service.js';
 import { getSettings } from '../../settings/service.js';
 import { getStorageEngine } from '../../storage/index.js';
@@ -235,14 +237,6 @@ const ENV_NON_EXTENSION_KEYS = new Set([
     'completion_preset_assistant',
 ]);
 
-function normalizeExtKeyForMatch(name) {
-    return String(name || '')
-        .trim()
-        .replace(/^third-party\//i, '')
-        .toLowerCase()
-        .replace(/[-_]+/g, '');
-}
-
 async function buildEnvDoc(ctx) {
     const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
     const adminAccess = canAccessAdminRuntime(ctx);
@@ -320,14 +314,27 @@ export function createLukerVfs({
     publicDir = path.join(repoRoot, 'public'),
     scriptsDir = path.join(repoRoot, 'public', 'scripts'),
     serverSrcDir = path.join(repoRoot, 'src'),
-    thirdPartyExtensionsDir = path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party'),
+    thirdPartyExtensionsDir = undefined,
+    builtInExtensionsDir = undefined,
+    globalExtensionsDir = undefined,
     configPath = null,
     enableUserAccounts,
+    extensionsEnabled,
 } = {}) {
     const owner = normalizeVfsOwner(rawOwner);
     if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
         throw vfsError('EINVAL', 'createLukerVfs requires owner with a non-empty handle');
     }
+
+    const resolvedThirdPartyExtensionsDir = thirdPartyExtensionsDir
+        ?? path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party');
+    const resolvedBuiltInExtensionsDir = builtInExtensionsDir
+        ?? path.join(scriptsDir, 'extensions');
+    const resolvedGlobalExtensionsDir = globalExtensionsDir
+        ?? thirdPartyExtensionsDir
+        ?? (repoRoot !== DEFAULT_REPO_ROOT
+            ? path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party')
+            : path.resolve(PUBLIC_DIRECTORIES.globalExtensions));
 
     const scratch = scratchFs || new InMemoryFs();
     const readCache = createVfsReadCache(
@@ -351,9 +358,12 @@ export function createLukerVfs({
         publicDir,
         scriptsDir,
         serverSrcDir,
-        thirdPartyExtensionsDir,
+        thirdPartyExtensionsDir: resolvedThirdPartyExtensionsDir,
+        builtInExtensionsDir: resolvedBuiltInExtensionsDir,
+        globalExtensionsDir: resolvedGlobalExtensionsDir,
         configPath,
         enableUserAccounts,
+        extensionsEnabled,
     };
 
     const mounts = {

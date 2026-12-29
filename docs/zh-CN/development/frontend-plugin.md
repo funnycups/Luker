@@ -50,6 +50,7 @@ third-party/my-plugin/
 | `version` | string | 版本号 |
 | `homePage` | string | 项目主页 URL |
 | `auto_update` | boolean | 是否支持自动更新 |
+| `skills` | `string \| string[]` | 可选，相对于插件目录的技能子目录路径；插件启用时将目录中的 `SKILL.md` 以只读方式投影到 `/skills/extensions/<extId>/<skillName>/` |
 
 ### index.js
 
@@ -464,6 +465,46 @@ if (myPluginApi) {
 }
 ```
 
+## AI 与虚拟文件系统集成
+
+前端插件无需向核心代码注册适配器，即可让工作台 **AI 问问**、`luker-cli` 与 MCP 客户端发现插件的数据结构与运行时能力：
+
+### 在 `manifest.json` 中声明插件技能
+
+在 `manifest.json` 中添加 `skills` 字段，指向插件目录内一个或多个包含标准 `SKILL.md` 及可选参考文档的子目录：
+
+```json
+{
+  "display_name": "My Plugin",
+  "js": "index.js",
+  "skills": ["ai"]
+}
+```
+
+- 声明路径须位于插件目录内部，路径穿越、绝对路径、隐藏目录以及指向插件目录外部的符号链接均会被拒绝。
+- 仅已启用的插件会被只读投影到 `/skills/extensions/<extId>/<skillName>/**` 并汇总至 `/skills/index.json`。
+- 在 `SKILL.md` 中说明插件使用的持久状态命名空间与通过 `registerExtensionApi` 暴露的浏览器运行时方法，供 agent 按需读取与调用。
+
+### 订阅 `VFS_MUTATED` 实现免刷新同步
+
+当 **AI 问问**、`luker-cli` 或 MCP 客户端经由服务端虚拟文件系统写入持久数据后，浏览器端 Page Bridge 在应用核心同步后广播 `context.eventTypes.VFS_MUTATED` 事件并附带 `{ mutations, applied }`。插件可订阅该事件刷新自有内存缓存与界面：
+
+```js
+const context = Luker.getContext();
+
+context.eventSource.on(context.eventTypes.VFS_MUTATED, async ({ mutations = [] }) => {
+  const touchedMySettings = mutations.some(
+    (m) => m.kind === 'ext_settings' && m.extId === 'my-plugin',
+  );
+  const touchedMyState = mutations.some(
+    (m) => (m.kind === 'chat_state' || m.kind === 'floor_state') && m.namespace === 'my-plugin',
+  );
+  if (touchedMySettings || touchedMyState) {
+    await refreshMyPluginUi();
+  }
+});
+```
+
 ## 调试技巧
 
 ### 浏览器开发者工具
@@ -493,6 +534,7 @@ Luker 内置了前端日志管理器，会拦截 `console` 输出和 `fetch` 请
 ## 相关页面
 
 - [后端插件开发](/zh-CN/development/server-plugin) —— 服务端插件开发指南（文件系统、API 代理、凭证存储）
+- [CLI 与 MCP 服务](/zh-CN/advanced/workbench/cli-and-mcp) —— 在外部工具中通过 `luker-cli` 与 MCP 使用虚拟文件系统与扩展技能
 - [Extension API 参考](/zh-CN/development/extension-api/) —— 完整的 API 列表和详细参数说明
 - [角色卡开发](/zh-CN/development/card-developers) —— 角色卡扩展字段和 CardApp 开发
 - [贡献指南](/zh-CN/development/contributing) —— 如何向 Luker 提交代码

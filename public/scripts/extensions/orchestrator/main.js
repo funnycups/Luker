@@ -148,8 +148,11 @@ import {
 } from './preset-lifecycle-hooks.js';
 import { subscribeBindingLifecycle, syncNamedBindings } from '../../lib/binding-lifecycle.js';
 import {
+    refreshUiStateFromHost,
+    reloadPresetDraft,
     syncCharacterEditorWithActiveAvatar,
 } from './editor-state.js';
+import { ORCH_PRESET_MODES } from './preset-modes.js';
 import {
     persistOrchestratorCharacterExtension,
     setCharacterActivePresetForSavedMode,
@@ -1727,6 +1730,105 @@ jQuery(() => {
                 await reviewImportedCardCustomTools(avatar, { previousExt });
             } catch (err) {
                 console.warn(`[${MODULE_NAME}] CHARACTER_REPLACED review failed:`, err);
+            }
+        });
+    }
+    if (context.eventTypes?.VFS_MUTATED) {
+        const extractFloorStateNamespace = (target) => {
+            if (target && typeof target === 'object') {
+                return String(target.namespace || '').trim();
+            }
+            if (typeof target === 'string') {
+                const trimmed = target.trim();
+                const hashIdx = trimmed.lastIndexOf('#');
+                return hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() : trimmed;
+            }
+            return '';
+        };
+        const isOrchestratorExtSettingsTarget = (target) => {
+            if (typeof target === 'string') return target.trim() === MODULE_NAME;
+            if (target && typeof target === 'object') {
+                return String(target.key || target.extension || target.name || '').trim() === MODULE_NAME;
+            }
+            return false;
+        };
+        const touchesOrchestratorSettingsDelta = (mutation) => {
+            const ops = mutation?.settingsDelta?.operations;
+            if (!Array.isArray(ops)) return false;
+            const prefix = `/extension_settings/${MODULE_NAME}`;
+            return ops.some((op) => {
+                const p = String(op?.path || '');
+                return p === prefix || p.startsWith(`${prefix}/`) || p === '/extension_settings';
+            });
+        };
+        context.eventSource.on(context.eventTypes.VFS_MUTATED, async (payload) => {
+            const mutations = Array.isArray(payload?.mutations) ? payload.mutations : [];
+            if (mutations.length === 0) return;
+
+            let orchExtSettingsChanged = false;
+            let anchorsChanged = false;
+            let loopNotesChanged = false;
+            let characterChanged = false;
+
+            for (const mutation of mutations) {
+                const domain = String(mutation?.domain || '').trim().toLowerCase();
+                if (
+                    (domain === 'ext_settings' && isOrchestratorExtSettingsTarget(mutation.target))
+                    || (domain === 'settings' && touchesOrchestratorSettingsDelta(mutation))
+                ) {
+                    orchExtSettingsChanged = true;
+                } else if (domain === 'floor_state') {
+                    const ns = extractFloorStateNamespace(mutation.target);
+                    if (ns === 'luker_orchestrator_anchors') anchorsChanged = true;
+                    else if (ns === 'luker_orch_loop_notes') loopNotesChanged = true;
+                } else if (domain === 'character') {
+                    characterChanged = true;
+                }
+            }
+
+            if (!orchExtSettingsChanged && !anchorsChanged && !loopNotesChanged && !characterChanged) {
+                return;
+            }
+
+            try {
+                const liveContext = getContext();
+                if (orchExtSettingsChanged) {
+                    ensureSettings();
+                    if (characterChanged) {
+                        syncCharacterEditorWithActiveAvatar(liveContext);
+                    }
+                    for (const mode of ORCH_PRESET_MODES) {
+                        reloadPresetDraft(liveContext, mode);
+                    }
+                    invalidateSkillInventory();
+                    _chipInventoryPromise = null;
+                    _chipInventoryStamp = 0;
+                    void rehydrateBridgedSillyTavernTools(extension_settings[MODULE_NAME]);
+                    notifyOrchSettingsChanged();
+                    ensureUi();
+                } else if (characterChanged) {
+                    refreshUiStateFromHost(liveContext);
+                    invalidateSkillInventory();
+                    _chipInventoryPromise = null;
+                    _chipInventoryStamp = 0;
+                    notifyOrchSettingsChanged();
+                    ensureUi();
+                }
+
+                if (anchorsChanged) {
+                    const { activeChanged, mapChanged } = await refreshOrchestratorStateAfterStructuralEvent(liveContext);
+                    if (activeChanged || mapChanged) {
+                        clearCapsulePrompt(liveContext);
+                        notifyOrchSettingsChanged();
+                    }
+                }
+
+                if (loopNotesChanged) {
+                    const { emitNotesChanged } = await import('./loop-runtime.js');
+                    emitNotesChanged();
+                }
+            } catch (err) {
+                console.error(`[${MODULE_NAME}] VFS_MUTATED refresh failed:`, err);
             }
         });
     }

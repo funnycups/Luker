@@ -1,9 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
+import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 
 import { assertWritable } from '../../storage/read-only-mode.js';
 import { runGatedWrite } from '../../sync/in-progress-gate.js';
 import { resolveOwnerDirectories, resolveOwnerUserRoot } from '../../trash/service.js';
+import { isGitMetadataSegment, resolvePathWithinParent } from '../../util.js';
 import { ByteBoundedLruMap } from '../../util/byte-budget.js';
 import { computeBashExecutionLimits } from '../memory-limits.js';
 
@@ -137,6 +140,98 @@ export function vfsError(code, message) {
     const err = new Error(`${code}: ${message}`);
     err.code = code;
     return err;
+}
+
+/**
+ * Identify benign "missing path" filesystem errors without masking real I/O faults.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isMissingFsError(err) {
+    return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
+}
+
+/**
+ * Reject empty segments, `.`/`..`, dot-prefixed hidden entries, `.git` metadata,
+ * path separators, and NUL bytes when mapping VFS paths onto host directories.
+ * @param {unknown} seg
+ * @returns {boolean}
+ */
+export function isBlockedHostSegment(seg) {
+    if (typeof seg !== 'string' || !seg) return true;
+    if (seg === '.' || seg === '..') return true;
+    if (seg.startsWith('.') || isGitMetadataSegment(seg)) return true;
+    if (/[/\\\0]/.test(seg)) return true;
+    return false;
+}
+
+/**
+ * Resolve `relSegs` asynchronously within an already-realpath-resolved `realRoot`,
+ * enforcing containment across symlinks while rejecting hidden dot-prefixed entries
+ * and `.git` metadata.
+ *
+ * @param {string} realRoot
+ * @param {string[]} relSegs
+ * @returns {Promise<string | null>}
+ */
+export async function resolveSafeWithinRealRoot(realRoot, relSegs) {
+    if (typeof realRoot !== 'string' || !realRoot) return null;
+    if (!Array.isArray(relSegs) || relSegs.some(isBlockedHostSegment)) {
+        return null;
+    }
+
+    const candidate = relSegs.length === 0
+        ? realRoot
+        : resolvePathWithinParent(realRoot, relSegs.join('/'));
+    if (!candidate) return null;
+
+    let realTarget;
+    try {
+        realTarget = await fsPromises.realpath(candidate);
+    } catch (err) {
+        if (isMissingFsError(err)) return null;
+        throw err;
+    }
+
+    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) {
+        return null;
+    }
+
+    const resolvedRel = path.relative(realRoot, realTarget);
+    if (resolvedRel) {
+        const resolvedSegs = resolvedRel.split(path.sep).filter(Boolean);
+        if (resolvedSegs.some(isBlockedHostSegment)) {
+            return null;
+        }
+    }
+
+    return realTarget;
+}
+
+/**
+ * Safely resolve `segs` asynchronously within `rootDir`, enforcing realpath
+ * containment even across symlinks while rejecting `.git` metadata and hidden
+ * dot-prefixed segments.
+ *
+ * @param {string} rootDir
+ * @param {string[]} segs
+ * @returns {Promise<string | null>}
+ */
+export async function resolveSafeHostPath(rootDir, segs) {
+    if (typeof rootDir !== 'string' || !rootDir) {
+        return null;
+    }
+    if (!Array.isArray(segs) || segs.some(isBlockedHostSegment)) {
+        return null;
+    }
+    let realRoot;
+    try {
+        realRoot = await fsPromises.realpath(rootDir);
+    } catch (err) {
+        if (isMissingFsError(err)) return null;
+        throw err;
+    }
+    return await resolveSafeWithinRealRoot(realRoot, segs);
 }
 
 /**

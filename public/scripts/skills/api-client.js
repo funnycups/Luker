@@ -82,7 +82,8 @@ export function createSkillsApi({ getRequestHeaders }) {
 
         list(opts = {}) {
             const scopeParam = scopeToUrl(opts.scope || 'all');
-            return jsonFetch(`/api/skills?scope=${encodeURIComponent(scopeParam)}`);
+            const suffix = opts.includeExtensions ? '&includeExtensions=1' : '';
+            return jsonFetch(`/api/skills?scope=${encodeURIComponent(scopeParam)}${suffix}`);
         },
 
         async get(name, scope) {

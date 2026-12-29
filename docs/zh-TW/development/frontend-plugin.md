@@ -50,6 +50,7 @@ third-party/my-plugin/
 | `version` | string | 版本號 |
 | `homePage` | string | 專案首頁 URL |
 | `auto_update` | boolean | 是否支援自動更新 |
+| `skills` | `string \| string[]` | 可選，相對於外掛目錄的技能子目錄路徑；外掛啟用時將目錄中的 `SKILL.md` 以唯讀方式投影至 `/skills/extensions/<extId>/<skillName>/` |
 
 ### index.js
 
@@ -470,6 +471,46 @@ if (myPluginApi) {
 }
 ```
 
+## AI 與虛擬檔案系統整合
+
+前端外掛無須向核心程式碼註冊轉接器，即可讓工作台 **AI 問問**、`luker-cli` 與 MCP 用戶端發現外掛的資料結構與執行期能力：
+
+### 在 `manifest.json` 中宣告外掛技能
+
+在 `manifest.json` 中新增 `skills` 欄位，指向外掛目錄內一個或多個包含標準 `SKILL.md` 與可選參考文件的子目錄：
+
+```json
+{
+  "display_name": "My Plugin",
+  "js": "index.js",
+  "skills": ["ai"]
+}
+```
+
+- 宣告路徑須位於外掛目錄內部，路徑穿越、絕對路徑、隱藏目錄以及指向外掛目錄外部的符號連結均會被拒絕。
+- 僅已啟用的外掛會被唯讀投影至 `/skills/extensions/<extId>/<skillName>/**` 並彙整至 `/skills/index.json`。
+- 在 `SKILL.md` 中說明外掛使用的持久狀態命名空間與透過 `registerExtensionApi` 暴露的瀏覽器執行期方法，供 agent 依需讀取與呼叫。
+
+### 訂閱 `VFS_MUTATED` 實現免重新整理同步
+
+當 **AI 問問**、`luker-cli` 或 MCP 用戶端經由伺服端虛擬檔案系統寫入持久資料後，瀏覽器端 Page Bridge 在套用核心同步後廣播 `context.eventTypes.VFS_MUTATED` 事件並附帶 `{ mutations, applied }`。外掛可訂閱該事件更新自有記憶體快取與介面：
+
+```js
+const context = Luker.getContext();
+
+context.eventSource.on(context.eventTypes.VFS_MUTATED, async ({ mutations = [] }) => {
+  const touchedMySettings = mutations.some(
+    (m) => m.kind === 'ext_settings' && m.extId === 'my-plugin',
+  );
+  const touchedMyState = mutations.some(
+    (m) => (m.kind === 'chat_state' || m.kind === 'floor_state') && m.namespace === 'my-plugin',
+  );
+  if (touchedMySettings || touchedMyState) {
+    await refreshMyPluginUi();
+  }
+});
+```
+
 ## 除錯技巧
 
 ### 瀏覽器開發者工具
@@ -499,6 +540,7 @@ Luker 內建了前端日誌管理器，會攔截 `console` 輸出和 `fetch` 請
 ## 相關頁面
 
 - [後端外掛開發](/zh-TW/development/server-plugin) —— 伺服端外掛開發指南（檔案系統、API 代理、憑證儲存）
+- [CLI 與 MCP 服務](/zh-TW/advanced/workbench/cli-and-mcp) —— 在外部工具中透過 `luker-cli` 與 MCP 使用虛擬檔案系統與擴充技能
 - [擴充 API 參考](/zh-TW/development/extension-api/) —— 完整的 API 列表和詳細參數說明
 - [角色卡開發](/zh-TW/development/card-developers) —— 角色卡擴充欄位和 CardApp 開發
 - [貢獻指南](/zh-TW/development/contributing) —— 如何向 Luker 提交程式碼

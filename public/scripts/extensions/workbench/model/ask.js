@@ -55,6 +55,7 @@ function vfsScopePathForSkill(scope) {
         case 'preset': return `preset/${scope.name}`;
         case 'orch-preset': return `orch-preset/${scope.mode}/${scope.name}`;
         case 'character': return `character/${scope.characterFile}`;
+        case 'extension': return `extensions/${scope.extension}`;
         default: return 'workbench';
     }
 }
@@ -62,10 +63,11 @@ function vfsScopePathForSkill(scope) {
 /**
  * Resolves the skills visible to the Workbench Agent from `ctx.skills`:
  * - Default config when `wbSettings?.skills` is unset: `{ visible: ['*'], deny: [] }`.
- * - Wildcard `'*'` matches `scope.kind === 'workbench'` skills ONLY (excluding
- *   `global` Orchestrator / RP skills by default).
- * - Explicit names in `visible` match both `workbench` and `global` skills, with
- *   `workbench` winning over `global` on same-name collision.
+ * - Wildcard `'*'` matches `scope.kind === 'workbench'` and enabled
+ *   `scope.kind === 'extension'` skills (excluding `global` Orchestrator / RP
+ *   skills by default).
+ * - Explicit names in `visible` match `workbench`, `extension`, and `global`
+ *   skills with collision precedence `workbench > extension > global`.
  * - `deny` excludes any matching skill name.
  *
  * @param {object | null | undefined} ctx
@@ -84,16 +86,25 @@ export async function resolveWorkbenchVisibleSkills(ctx, wbSettings = null) {
         return [];
     }
 
-    const inventory = await ctx.skills.list({ scope: 'all' });
+    const inventory = await ctx.skills.list({ scope: 'all', includeExtensions: true });
     const list = Array.isArray(inventory) ? inventory : [];
 
     const workbenchByName = new Map();
+    const extensionByName = new Map();
     const globalByName = new Map();
     for (const entry of list) {
         if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) continue;
         const kind = entry.scope?.kind;
         if (kind === 'workbench') {
             workbenchByName.set(entry.name, entry);
+        } else if (kind === 'extension') {
+            const extId = String(entry.scope?.extension || entry.extension || '').trim();
+            if (!extId) continue;
+            const prev = extensionByName.get(entry.name);
+            const prevExt = String(prev?.scope?.extension || prev?.extension || '');
+            if (!prev || extId.localeCompare(prevExt) < 0) {
+                extensionByName.set(entry.name, entry);
+            }
         } else if (kind === 'global') {
             globalByName.set(entry.name, entry);
         }
@@ -103,6 +114,11 @@ export async function resolveWorkbenchVisibleSkills(ctx, wbSettings = null) {
     const selected = new Map();
 
     if (config.visible.includes('*')) {
+        for (const [name, entry] of extensionByName.entries()) {
+            if (!denySet.has(name)) {
+                selected.set(name, entry);
+            }
+        }
         for (const [name, entry] of workbenchByName.entries()) {
             if (!denySet.has(name)) {
                 selected.set(name, entry);
@@ -112,7 +128,7 @@ export async function resolveWorkbenchVisibleSkills(ctx, wbSettings = null) {
 
     for (const name of config.visible) {
         if (name === '*' || denySet.has(name)) continue;
-        const match = workbenchByName.get(name) ?? globalByName.get(name);
+        const match = workbenchByName.get(name) ?? extensionByName.get(name) ?? globalByName.get(name);
         if (match) {
             selected.set(name, match);
         }
@@ -133,11 +149,13 @@ export function buildWorkbenchAvailableSkillsBlock(visibleSkills) {
     const lines = visibleSkills
         .filter(s => s && typeof s.name === 'string' && s.name.trim())
         .map(s => {
-            const scopePath = vfsScopePathForSkill(s.scope);
+            const skillPath = (typeof s.vfsPath === 'string' && s.vfsPath.trim())
+                ? s.vfsPath.trim()
+                : `/skills/${vfsScopePathForSkill(s.scope)}/${s.name}/SKILL.md`;
             const desc = String(s.description || '').trim();
             return desc
-                ? `- ${s.name} (/skills/${scopePath}/${s.name}/SKILL.md): ${desc}`
-                : `- ${s.name} (/skills/${scopePath}/${s.name}/SKILL.md)`;
+                ? `- ${s.name} (${skillPath}): ${desc}`
+                : `- ${s.name} (${skillPath})`;
         });
     if (lines.length === 0) return '';
     return [
@@ -361,7 +379,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- `/assets/` [RW binary]: `fonts/{catalog.json [RO],<file>}`, `backgrounds/<path>`, `avatars/<file>`, `sprites/<char>/<file>` (direct `cp /attachments/<file>` supported).',
     '- `/settings/` [RW]: `power_user.json`, `chat_completion.json`, `connections.json`, `generation.json`, `world_info.json`, `world_info_global_select.json`, `world_info_char_lore.json`, `tags.json`, `persona.json`, `global_variables.json`, `moving_ui/<name>.json`, `comfy-workflows/<name>.json`, `quick_replies/<name>.json`, `regex/{allowlist,global,character,preset,plugin}.json`, `extensions/<ext_key>.json`, `global-state/<ns>.json`.',
     '- `/memory-graph/` [RW]: active-chat shortcut (`overview.json` [RO], `nodes/<id>.json`, `edges.json`).',
-    '- `/skills/` [RW]: `{workbench,global,preset/<name>,orch-preset/<mode>/<name>,character/<avatar>}/<name>/...`.',
+    '- `/skills/` [RW]: `index.json` [RO], `extensions/<ext>/<name>/...` [RO], and `{workbench,global,preset/<name>,orch-preset/<mode>/<name>,character/<avatar>}/<name>/...`.',
     '- `/admin/config.yaml` [RW, admin/single-user only]: server configuration YAML (safety-validated and live-reloaded).',
     '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `perf/report.json`, `docs/`, `code/{scripts,public,server [admin],user-extensions}/`.',
     '- `/attachments/` [RO]: user-attached files and images in this session (readable or copyable via `wb_read` / `wb_bash`).',

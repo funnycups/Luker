@@ -744,7 +744,9 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await expect(vfs.stat('/skills/user')).rejects.toThrow(/ENOENT/);
         expect((await vfs.readdir('/skills')).sort()).toEqual([
             'character',
+            'extensions',
             'global',
+            'index.json',
             'orch-preset',
             'preset',
             'workbench',

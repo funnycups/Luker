@@ -154,6 +154,8 @@ export const event_types = {
     /** A popup was answered and is gone. Receives the `Popup`, with its `result` and `value`. */
     POPUP_CLOSED: 'popup_closed',
     CHAT_WRITE_CONFLICT: 'chat_write_conflict',
+    /** Broadcast after `rehydrateMutations` applies one or more server-side VFS mutations. Payload: `{ mutations, applied }`. */
+    VFS_MUTATED: 'ai_vfs_mutated',
 };
 
 export const eventSource = new EventEmitter([event_types.APP_READY, event_types.APP_INITIALIZED]);

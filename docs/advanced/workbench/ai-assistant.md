@@ -75,7 +75,7 @@ The **Workspace context** sidebar summarizes live assets **AI Assistant** can re
 
 - **Recent requests & prompt token breakdowns** — reads recent raw LLM request payloads, response metadata, and exact prompt token distribution to pinpoint what consumed context or why a model responded unexpectedly.
 - **World Info activation & miss tracing** — explains why specific lorebook entries triggered, missed their keyword scan, or exceeded the token budget.
-- **Frontend & server log inspection** — searches browser console logs, backend server logs, Luker built-in documentation, and core or installed extension scripts to trace errors to their root cause.
+- **Frontend & server log inspection** — searches browser console logs, Luker built-in documentation, and core or installed extension scripts to trace errors to their root cause; in single-user mode or for administrator accounts under multi-user mode, also inspects backend server logs, server performance diagnostics, server runtime sources, and server configuration.
 - **Prompt dry-run simulation** — runs a live dry-run prompt assembly and World Info activation scan against the active chat without calling the upstream LLM, writing the full assembled payload to session scratch space for exact verification.
 - **Isolated regex testing & repair** — evaluates existing regex scripts and draft patterns inside a background worker thread against sample text or specific chat floors with macro preprocessing applied, fixing broken or slow expressions before saving.
 - **Live browser page inspection & operation** — reads open dialogs, visible controls, and live UI state on the active page, operates controls with visible on-screen feedback, and captures viewport or element screenshots when the active model supports image input.
@@ -145,7 +145,7 @@ Compare the previous and updated bound world books for Seraphina, keep all new c
 
 - **Image attachments & conversation branching** — attach screenshots or reference images via **Attach images**, clipboard paste, or drag-and-drop; edit an earlier message into a new branch or click **Branch from here** under any reply.
 - **Context budget & compaction** — the header displays a live context-usage ring and a **Compact context now** button. When conversation context approaches the model's window, **AI Assistant** compacts older tool exchanges into a checkpoint summary with an expandable divider while keeping the full transcript readable.
-- **Custom prompts, skills & tools** — inspect the active assembled prompt under **Workbench → Settings → Prompts**, optionally provide a **Custom system prompt override**, choose loaded skills under **Settings → Skills** (`*` loads all Workbench-scoped skills by default; click **Manage skills...** to open the unified Skill Manager), and add custom JavaScript tools under **Settings → Custom tools** alongside the preloaded **Web Search & Page Reader** tool.
+- **Custom prompts, skills & tools** — inspect the active assembled prompt under **Workbench → Settings → Prompts**, optionally provide a **Custom system prompt override**, choose loaded skills under **Settings → Skills** (`*` loads Workbench-scoped skills and `manifest.json`-declared skills from enabled extensions automatically; click **Manage skills...** to open the unified Skill Manager), and add custom JavaScript tools under **Settings → Custom tools** alongside the preloaded **Web Search & Page Reader** tool.
 
 ## Linkage with Connection Profiles, Presets, and Regex
 
@@ -158,6 +158,7 @@ Compare the previous and updated bound world books for Seraphina, keep all new c
 ## Related pages
 
 - [Workbench Overview & Setup](/advanced/workbench/) — interface modes, Quick Setup, Overview, Change history, Preset packs, and embedded extension workspaces
+- [CLI & MCP Server](/advanced/workbench/cli-and-mcp) — drive the same server virtual filesystem, Page Bridge, and TurnLedger undo from external coding harnesses and MCP clients
 - [API Connections](/core/connections#saving-connection-profiles) — save API connection profiles for Workbench and background plugins
 - [Regex Rule Scope](/extensions/regex/scope) — apply cleanup regex scripts to **Plugin Requests**
 - [Memory Graph](/advanced/memory-graph) — long-term memory extraction, recall, and structure
