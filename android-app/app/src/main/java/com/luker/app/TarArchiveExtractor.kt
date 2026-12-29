@@ -11,7 +11,6 @@ import java.nio.file.LinkOption
 
 internal data class TarExtractionStats(
     val copiedFiles: Int,
-    val skippedFiles: Int,
     val prunedEntries: Int,
 )
 
@@ -21,8 +20,8 @@ internal data class TarExtractionStats(
  * Designed for `LukerRuntimeManager`:
  * - Streams sequentially in a single pass with a 64 KB buffer instead of
  *   scanning APK assets directory-by-directory via `AssetManager.list()`.
- * - Skips regular files already present on disk with matching byte length and
- *   mtime (seconds), so an interrupted extraction resumes where it left off.
+ * - Always overwrites regular files from the archive so deterministic tar
+ *   mtimes and same-size content updates cannot leave stale files behind.
  * - Prunes obsolete files/directories not present in the archive manifest
  *   while preserving runtime-local entries (`.runtime-version`, `whitelist.txt`,
  *   `bootstrap.log`, `_server-plugins`, `data`) and never following symlinks.
@@ -48,7 +47,6 @@ internal object TarArchiveExtractor {
         val manifestPaths = HashSet<String>(32_768)
         var pendingPaxPath: String? = null
         var copiedFiles = 0
-        var skippedFiles = 0
         var processedBytes = 0L
         var lastReportedBytes = -PROGRESS_REPORT_STEP_BYTES
 
@@ -125,14 +123,6 @@ internal object TarArchiveExtractor {
                     ensureDirectory(parent)
                 }
 
-                if (isAlreadyExtracted(targetFile, size, mtimeSec)) {
-                    skipAlignedPayload(input, size, ioBuffer)
-                    processedBytes += paddedSize(size)
-                    skippedFiles += 1
-                    maybeReportProgress()
-                    continue
-                }
-
                 deleteEntryNoFollow(targetFile)
                 FileOutputStream(targetFile).use { output ->
                     var remaining = size
@@ -171,23 +161,8 @@ internal object TarArchiveExtractor {
 
         return TarExtractionStats(
             copiedFiles = copiedFiles,
-            skippedFiles = skippedFiles,
             prunedEntries = pruned,
         )
-    }
-
-    private fun isAlreadyExtracted(file: File, expectedSize: Long, expectedMtimeSec: Long): Boolean {
-        val path = file.toPath()
-        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            return false
-        }
-        if (file.length() != expectedSize) {
-            return false
-        }
-        if (expectedMtimeSec > 0L && (file.lastModified() / 1000L) != expectedMtimeSec) {
-            return false
-        }
-        return true
     }
 
     private fun ensureDirectory(dir: File) {

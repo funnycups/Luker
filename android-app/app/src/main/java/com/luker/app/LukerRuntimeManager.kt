@@ -26,7 +26,7 @@ object LukerRuntimeManager {
     private const val MAX_PORT_PROBE_ATTEMPTS = 50
     private val started = AtomicBoolean(false)
     private val librariesLoaded = AtomicBoolean(false)
-    private const val RUNTIME_LAYOUT_VERSION = "5"
+    private const val RUNTIME_LAYOUT_VERSION = "6"
     private const val RUNTIME_MARKER = ".runtime-version"
     private const val RUNTIME_TREE_VERSION_ASSET_PATH = "runtime-tree-version.txt"
     private const val LEGACY_RUNTIME_TREE_VERSION_ASSET_PATH = ".runtime-tree-version"
@@ -663,7 +663,7 @@ object LukerRuntimeManager {
                 )
                 LukerDebugTrail.append(
                     "native",
-                    "runtime tar extract done copied=${stats.copiedFiles} skipped=${stats.skippedFiles} pruned=${stats.prunedEntries}",
+                    "runtime tar extract done copied=${stats.copiedFiles} pruned=${stats.prunedEntries}",
                 )
             }
         }

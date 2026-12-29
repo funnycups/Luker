@@ -91,7 +91,7 @@ class TarArchiveExtractorTest {
         return out.toByteArray()
     }
 
-    @Test fun extractsUstarAndPaxLongPathsResumesAndPrunesExtraneousFiles() {
+    @Test fun extractsUstarAndPaxLongPathsOverwritesSameSizeEntriesAndPrunesExtraneousFiles() {
         val dest = temporary.newFolder("runtime")
         val pluginsTarget = temporary.newFolder("persistent-plugins")
         File(pluginsTarget, "keep.js").writeText("plugin-code")
@@ -106,41 +106,63 @@ class TarArchiveExtractorTest {
         val longPath = "node_modules/@scope-with-very-long-name/package-with-a-very-long-identifier/dist/deep/nested/subfolder/index.js"
         assertTrue(longPath.length > 100)
 
-        val tarBytes = buildTarBytes(
+        val tarBytesV1 = buildTarBytes(
             listOf(
                 Triple("server.js", "console.log('ok');".toByteArray(), 1700000000L),
                 Triple("src", null, 1700000000L),
-                Triple("src/app.js", "export default 1;".toByteArray(), 1700000005L),
-                Triple(longPath, "module.exports = 42;".toByteArray(), 1700000010L),
+                Triple("src/command-line.js", "import './_chunk-AAAAAAAA.js';".toByteArray(), 1700000000L),
+                Triple("src/_chunk-AAAAAAAA.js", "export const v = 1;".toByteArray(), 1700000000L),
+                Triple(longPath, "module.exports = 42;".toByteArray(), 1700000000L),
             )
         )
 
         val preserve = setOf(".runtime-version", "whitelist.txt", "bootstrap.log", "_server-plugins", "data")
         val stats1 = TarArchiveExtractor.extract(
-            ByteArrayInputStream(tarBytes),
+            ByteArrayInputStream(tarBytesV1),
             dest,
-            tarBytes.size.toLong(),
+            tarBytesV1.size.toLong(),
             preserve,
         )
-        assertEquals(3, stats1.copiedFiles)
-        assertEquals(0, stats1.skippedFiles)
+        assertEquals(4, stats1.copiedFiles)
         assertEquals("console.log('ok');", File(dest, "server.js").readText())
-        assertEquals("export default 1;", File(dest, "src/app.js").readText())
+        assertEquals("import './_chunk-AAAAAAAA.js';", File(dest, "src/command-line.js").readText())
+        assertEquals("export const v = 1;", File(dest, "src/_chunk-AAAAAAAA.js").readText())
         assertEquals("module.exports = 42;", File(dest, longPath).readText())
         assertEquals("127.0.0.1", File(dest, "whitelist.txt").readText())
         assertEquals("plugin-code", File(pluginsTarget, "keep.js").readText())
         assertFalse(File(dest, "obsolete.js").exists())
         assertFalse(File(dest, "old-dir").exists())
 
-        // Second pass skips unchanged files
+        // Subsequent upgrade with the same deterministic mtime and identical byte length
+        // must overwrite changed contents and prune replaced chunks.
+        val v1Entry = "import './_chunk-AAAAAAAA.js';".toByteArray()
+        val v2Entry = "import './_chunk-BBBBBBBB.js';".toByteArray()
+        assertEquals(v1Entry.size, v2Entry.size)
+
+        val tarBytesV2 = buildTarBytes(
+            listOf(
+                Triple("server.js", "console.log('ok');".toByteArray(), 1700000000L),
+                Triple("src", null, 1700000000L),
+                Triple("src/command-line.js", v2Entry, 1700000000L),
+                Triple("src/_chunk-BBBBBBBB.js", "export const v = 2;".toByteArray(), 1700000000L),
+                Triple(longPath, "module.exports = 99;".toByteArray(), 1700000000L),
+            )
+        )
+
         val stats2 = TarArchiveExtractor.extract(
-            ByteArrayInputStream(tarBytes),
+            ByteArrayInputStream(tarBytesV2),
             dest,
-            tarBytes.size.toLong(),
+            tarBytesV2.size.toLong(),
             preserve,
         )
-        assertEquals(0, stats2.copiedFiles)
-        assertEquals(3, stats2.skippedFiles)
+        assertEquals(4, stats2.copiedFiles)
+        assertEquals(1, stats2.prunedEntries)
+        assertEquals("import './_chunk-BBBBBBBB.js';", File(dest, "src/command-line.js").readText())
+        assertEquals("export const v = 2;", File(dest, "src/_chunk-BBBBBBBB.js").readText())
+        assertFalse(File(dest, "src/_chunk-AAAAAAAA.js").exists())
+        assertEquals("module.exports = 99;", File(dest, longPath).readText())
+        assertEquals("127.0.0.1", File(dest, "whitelist.txt").readText())
+        assertEquals("plugin-code", File(pluginsTarget, "keep.js").readText())
     }
 
     @Test fun rejectsPathTraversalEntries() {

@@ -15,6 +15,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed legacy Memory Graph data migration running while a chat is still loading and triggering duplicate startup and chat-switch runs.
 
+### Client Apps
+
+- Fixed Android app upgrades failing to start the embedded server when updated runtime files shared the same byte length as the previous version.
+
 </details>
 
 ## v2.11.0-rc.1 (2026-12-29)

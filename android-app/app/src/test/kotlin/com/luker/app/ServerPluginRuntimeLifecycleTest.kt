@@ -52,7 +52,7 @@ class ServerPluginRuntimeLifecycleTest {
         }
     }
 
-    @Test fun tarBundleRuntimePreparationExtractsResumesAndPreservesPlugins() {
+    @Test fun tarBundleRuntimePreparationExtractsOverwritesAndPreservesPlugins() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tarOut = java.io.ByteArrayOutputStream()
         fun writeHeader(name: String, size: Long): ByteArray {
@@ -113,14 +113,18 @@ class ServerPluginRuntimeLifecycleTest {
         try {
             File(runtime, ".runtime-version").apply {
                 parentFile?.mkdirs()
-                writeText("stale-marker")
+                writeText("layout=5;tree=sha256-testtarversion")
+            }
+            File(runtime, "server.js").apply {
+                writeText("export default 0;")
+                setLastModified(1700000000L * 1000L)
             }
             File(runtime, "stale-file.txt").writeText("remove-me")
             LukerRuntimeManager.prepareRuntime(context, isolatedAssets) { processed, total ->
                 progressUpdates.add(processed to total)
             }
             assertEquals("export default 1;", File(runtime, "server.js").readText())
-            assertEquals("layout=5;tree=sha256-testtarversion", File(runtime, ".runtime-version").readText())
+            assertEquals("layout=6;tree=sha256-testtarversion", File(runtime, ".runtime-version").readText())
             assertFalse(File(runtime, "stale-file.txt").exists())
             assertEquals("persistent-plugin-from-tar", entry.readText())
             assertTrue(Files.isSymbolicLink(File(runtime, "_server-plugins").toPath()))
