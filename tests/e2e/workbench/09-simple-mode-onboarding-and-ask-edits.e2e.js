@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
+import { createLukerClient } from '../../../src/cli/client.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
     appendConnectionProfile,
@@ -401,5 +402,117 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         } finally {
             await mock.stop();
         }
+    });
+
+    test('CLI and MCP edits stream live into Workbench Change history with zero localStorage and undo persistently across reload', async ({ page, resources }) => {
+        const server = await startServer({
+            scope: resources,
+            batchKey: 'workbench',
+            scenarioId: '09-cli-mcp-live-change-history',
+            extraConfig: { storage: { mode: 'fs' } },
+        });
+        markOnboarded(server);
+
+        // Seed a global variable for CLI & MCP edits
+        const cliClient = createLukerClient({ url: server.baseURL, source: 'cli', sessionId: 'luker-cli' });
+        const mcpClient = createLukerClient({ url: server.baseURL, source: 'mcp', sessionId: 'luker-mcp' });
+        await cliClient.write('/settings/global_variables.json', JSON.stringify({
+            chapter: '1',
+            companion: 'Lyra',
+        }, null, 2));
+
+        await awaitMainUI(page, server.baseURL);
+
+        // Wait for ai-bridge WebSocket to finish connecting so live turn broadcasts reach this tab
+        await expect.poll(async () => {
+            const env = await cliClient.getEnv();
+            return Boolean(env?.pageConnected);
+        }, { timeout: 15_000 }).toBe(true);
+
+        const win = await openWorkbench(page, { via: 'topbar' });
+        await switchWorkbenchTab(page, 'history');
+
+        // 1. CLI edit auto-records & streams live into Change history without page reload
+        const cliEdit = await cliClient.edit('/settings/global_variables.json', {
+            old_string: '"chapter": "1"',
+            new_string: '"chapter": "2"',
+        });
+        expect(cliEdit.ok).toBe(true);
+        expect(cliEdit.turnId).toMatch(/^auto_/);
+
+        const cliRow = win.locator(`.wb-hist-item[data-turn-id="${cliEdit.turnId}"]`);
+        await expect(cliRow).toBeVisible({ timeout: 15_000 });
+        await expect(cliRow).toContainText('CLI');
+
+        // 2. MCP edit also auto-records & streams live with MCP origin
+        const mcpEdit = await mcpClient.edit('/settings/global_variables.json', {
+            old_string: '"companion": "Lyra"',
+            new_string: '"companion": "Seraphina"',
+        });
+        expect(mcpEdit.ok).toBe(true);
+        expect(mcpEdit.turnId).toMatch(/^auto_/);
+
+        const mcpRow = win.locator(`.wb-hist-item[data-turn-id="${mcpEdit.turnId}"]`);
+        await expect(mcpRow).toBeVisible({ timeout: 15_000 });
+        await expect(mcpRow).toContainText('MCP');
+
+        // 3. Filter chips isolate CLI vs MCP entries accurately
+        await win.locator('.wb-filters .wb-chip', { hasText: /^CLI$/ }).click();
+        await expect(cliRow).toBeVisible();
+        await expect(mcpRow).toHaveCount(0);
+
+        await win.locator('.wb-filters .wb-chip', { hasText: /^MCP$/ }).click();
+        await expect(mcpRow).toBeVisible();
+        await expect(cliRow).toHaveCount(0);
+
+        // Return to All filter
+        await win.locator('.wb-filters .wb-chip').first().click();
+        await expect(cliRow).toBeVisible();
+        await expect(mcpRow).toBeVisible();
+
+        // 4. Confirm zero legacy business data keys were written to browser localStorage
+        const legacyLocalKeys = await page.evaluate(() => {
+            const keys = [];
+            for (let i = 0; i < window.localStorage.length; i += 1) {
+                const k = window.localStorage.key(i) || '';
+                if (k.startsWith('workbench.history.v1') || k.startsWith('orchestraLens.history.v1') || k.startsWith('wb.firstRunSimple')) {
+                    keys.push(k);
+                }
+            }
+            return keys;
+        });
+        expect(legacyLocalKeys).toEqual([]);
+
+        // 5. Undo CLI turn via real UI click -> chapter reverts to "1" while newer independent MCP edit ("Seraphina") is preserved!
+        await cliRow.locator('button').first().click();
+        await expect(cliRow).toHaveClass(/is-undone/, { timeout: 15_000 });
+
+        await expect.poll(() => {
+            const s = readSettingsJson(server);
+            return s.extension_settings?.variables?.global || {};
+        }, { timeout: 10_000 }).toEqual({
+            chapter: '1',
+            companion: 'Seraphina',
+        });
+
+        // 6. Clear browser localStorage + reload page -> server-authoritative reverted status persists
+        await page.evaluate(() => window.localStorage.clear());
+        await reloadAndAwait(page, server.baseURL);
+        const winReloaded = await openWorkbench(page, { via: 'topbar' });
+        await switchWorkbenchTab(page, 'history');
+
+        const reloadedCliRow = winReloaded.locator(`.wb-hist-item[data-turn-id="${cliEdit.turnId}"]`);
+        const reloadedMcpRow = winReloaded.locator(`.wb-hist-item[data-turn-id="${mcpEdit.turnId}"]`);
+        await expect(reloadedCliRow).toBeVisible({ timeout: 15_000 });
+        await expect(reloadedCliRow).toHaveClass(/is-undone/);
+        await expect(reloadedMcpRow).toBeVisible();
+        await expect(reloadedMcpRow).not.toHaveClass(/is-undone/);
+
+        // Server turn index confirms authoritative status='reverted'
+        const serverTurns = await cliClient.listTurns();
+        expect(serverTurns.turns.find(t => t.turnId === cliEdit.turnId)?.status).toBe('reverted');
+        expect(serverTurns.turns.find(t => t.turnId === mcpEdit.turnId)?.status).toBe('finalized');
+
+        await closeWorkbench(page);
     });
 });

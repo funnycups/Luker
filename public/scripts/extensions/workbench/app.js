@@ -464,15 +464,15 @@ export function mountWorkbench({
         }
     }
 
-    const storage = activeSource.historyStorage?.() ?? null;
     const liveContext = () => activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
     const backups = createConfigBackupManager({ getContext: liveContext, registry });
     let activePresetPackModal = null;
     let presetPackModalSeq = 0;
-    const history = createHistory(storage, {
+    const history = createHistory({
+        getContext: liveContext,
         undoHandlers: {
             [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
-                getContext: () => activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null,
+                getContext: liveContext,
                 getRegistry: () => registry,
                 onRestored: () => refreshSurface({ reload: false }),
             }),
@@ -1415,6 +1415,7 @@ export function mountWorkbench({
     if (!win.isCollapsed()) {
         dirtyWhileCollapsed = false;
         load();
+        void history.refresh?.();
     } else if (!dirtyWhileCollapsed) {
         dirtyWhileCollapsed = true;
     }

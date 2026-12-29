@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Lightweight Workbench settings, history storage, and AI binding lifecycle
-// helpers safe to import at extension boot without pulling in the full
-// Workbench source/agent graph.
+// Lightweight Workbench settings and AI binding lifecycle helpers safe to
+// import at extension boot without pulling in the full Workbench source/agent
+// graph.
 
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../../lib/binding-lifecycle.js';
-import { accountLocalStorage } from '../../../lens-shared/current-account.js';
 import { migrateLegacyPluginIterationAi } from '../../../lens-shared/model/workbench-ai-migration.js';
 import { defaultRegistry, resolveUiMode } from '../registry.js';
 import { sanitizeCustomTools, seedDefaultCustomToolsIfNeeded } from './custom-tools.js';
@@ -49,9 +48,6 @@ export function normalizeWorkbenchSkillsConfig(raw) {
         deny: Array.isArray(raw.deny) ? cleanList(raw.deny) : [],
     };
 }
-
-/** Where change history is kept: this browser, per signed-in account. */
-export const historyStorage = () => accountLocalStorage();
 
 export const DEFAULT_SETTINGS = {
     uiMode: 'advanced',

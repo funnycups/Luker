@@ -507,6 +507,42 @@ async function postAiJson(url, body, { context = null, fetchFn = globalThis.fetc
 }
 
 /**
+ * Lists server-side AI VFS turns via `GET /api/ai/turns`.
+ *
+ * @param {{
+ *   context?: object | null,
+ *   fetchFn?: typeof fetch,
+ * }} [options]
+ * @returns {Promise<Array<object>>}
+ */
+export async function fetchAiVfsTurns({
+    context = null,
+    fetchFn = globalThis.fetch,
+} = {}) {
+    if (typeof fetchFn !== 'function') {
+        throw new Error('fetch is unavailable for /api/ai/turns');
+    }
+    const headers = typeof context?.getRequestHeaders === 'function' ? context.getRequestHeaders() : {};
+    const res = await fetchFn('/api/ai/turns', {
+        method: 'GET',
+        headers,
+    });
+    let payload = null;
+    try {
+        payload = await res.json();
+    } catch {
+        payload = null;
+    }
+    if (!res.ok) {
+        const detail = payload?.message || payload?.error || `HTTP ${res.status}`;
+        const err = new Error(`/api/ai/turns failed: ${detail}`);
+        err.status = res.status;
+        throw err;
+    }
+    return Array.isArray(payload?.turns) ? payload.turns : [];
+}
+
+/**
  * Fetches a public summary (status + unified-diff changes) for a server-side
  * AI VFS turn via `GET /api/ai/turns/:turnId`. Returns `null` on 404.
  *
@@ -1056,6 +1092,7 @@ export async function runAsk({
     const beginResp = await postAiJson('/api/ai/turns/begin', {
         sessionId: effectiveSessionId,
         turnId: effectiveTurnId,
+        source: 'workbench',
         ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
         attachments: sessionAttachmentManifest,
     }, { context, fetchFn, signal });

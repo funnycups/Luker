@@ -64,11 +64,27 @@ const state = {
     saveSettings: jest.fn(async () => ({ ok: true, status: 'saved' })),
     saveSettingsDebounced: jest.fn(),
     writeExtensionField: null,
+    globalStates: new Map(),
 };
 
 let activeWbRegistry = null;
 
 const activeCtx = {
+    getGlobalState: jest.fn(async (ns) => {
+        const raw = state.globalStates.get(ns);
+        return { ok: true, state: raw ? JSON.parse(JSON.stringify(raw)) : null };
+    }),
+    updateGlobalState: jest.fn(async (ns, updater) => {
+        const cur = state.globalStates.get(ns);
+        const currentClone = cur ? JSON.parse(JSON.stringify(cur)) : {};
+        const next = await updater(currentClone, { attempt: 0, namespace: ns });
+        if (next === undefined || next === null) {
+            return { ok: true, state: currentClone, updated: false };
+        }
+        const stored = JSON.parse(JSON.stringify(next));
+        state.globalStates.set(ns, stored);
+        return { ok: true, state: JSON.parse(JSON.stringify(stored)), updated: true };
+    }),
     constants: {
         promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
         promptTypes: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
@@ -178,7 +194,7 @@ installBrowserModuleContext(() => activeCtx);
 
 const { createWorkbenchRegistry } = await import(`${WORKBENCH_MOD}registry.js`);
 const { mountWorkbench } = await import(`${WORKBENCH_MOD}app.js`);
-const { createLukerSource, historyStorage, readSettings } = await import(`${WORKBENCH_MOD}source-luker.js`);
+const { createLukerSource, readSettings } = await import(`${WORKBENCH_MOD}source-luker.js`);
 const { createHistory } = await import(`${WORKBENCH_MOD}model/history.js`);
 const {
     SIMPLE_PRESET_BUNDLES,
@@ -301,6 +317,7 @@ function seedFreshSettings({
     functionCalling = false,
 } = {}) {
     state.firstRunAtBoot = firstRun;
+    state.globalStates.clear();
     replaceInPlace(state.powerUserSettings, { luker_onboarding_completed: [...onboardingCompleted] });
     replaceInPlace(state.chatCompletionSettings, {
         chat_completion_source: 'custom',
@@ -506,7 +523,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         const prompt = createQuickSetupPrompt({
             getContext: () => activeCtx,
             getRegistry: () => reg,
-            historyStorage: () => historyStorage(activeCtx),
         });
         expect(prompt.id).toBe(SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP);
         expect(prompt.shouldPrompt()).toBe(true);
@@ -595,7 +611,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         const promptA = createQuickSetupPrompt({
             getContext: () => activeCtx,
             getRegistry: () => regA,
-            historyStorage: () => historyStorage(activeCtx),
         });
         const preDismiss = structuredClone(state.extensionSettings);
 
@@ -634,7 +649,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         const promptReturning = createQuickSetupPrompt({
             getContext: () => activeCtx,
             getRegistry: () => regA,
-            historyStorage: () => historyStorage(activeCtx),
         });
         const returningRun = promptReturning.run();
         await flush();
@@ -658,7 +672,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         const promptB = createQuickSetupPrompt({
             getContext: () => activeCtx,
             getRegistry: () => regB,
-            historyStorage: () => historyStorage(activeCtx),
         });
 
         // If completion fails, workbench.uiMode and bundle changes both roll back cleanly
@@ -735,8 +748,8 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         expect(state.extensionSettings.orchestrator.enabled).toBe(true);
         expect(state.chatCompletionSettings.function_calling).toBe(true);
 
-        const storage = historyStorage(activeCtx);
-        const h1 = createHistory(storage, {
+        const h1 = createHistory({
+            getContext: () => activeCtx,
             undoHandlers: {
                 [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
                     getContext: () => activeCtx,
@@ -750,10 +763,12 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
             undoKind: WORKBENCH_MODULES_UNDO_KIND,
             undoData: { bundleId: 'all-in-director', changes: applyRes.changes },
         });
+        await h1.flush();
         h1.destroy();
 
-        // Simulate reload with a fresh history instance
-        const hReloaded = createHistory(storage, {
+        // Simulate reload with a fresh history instance hydrated from server Global State
+        const hReloaded = createHistory({
+            getContext: () => activeCtx,
             undoHandlers: {
                 [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
                     getContext: () => activeCtx,
@@ -761,8 +776,10 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
                 }),
             },
         });
+        await hReloaded.refresh({ turns: false, state: true });
         expect(hReloaded.canUndo(entryId)).toBe(true);
         await hReloaded.undo(entryId);
+        await hReloaded.flush();
         hReloaded.destroy();
 
         expect(matchSimplePresetBundle(reg)).toBe('pure-chat');
@@ -774,7 +791,8 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         await applySimplePresetBundle('long-story-memory', activeCtx, reg);
         const singleRes = await applyQuickModuleChange('orchestrator', { tier: 'director-memory' }, activeCtx, reg);
         expect(state.extensionSettings.memory_graph.managedByOrchestration).toBe(true);
-        const h2 = createHistory(storage, {
+        const h2 = createHistory({
+            getContext: () => activeCtx,
             undoHandlers: {
                 [WORKBENCH_MODULES_UNDO_KIND]: createWorkbenchModulesUndoHandler({
                     getContext: () => activeCtx,

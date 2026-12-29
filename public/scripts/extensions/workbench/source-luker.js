@@ -29,7 +29,6 @@ import { runRules } from './model/suggest.js';
 import { defaultRegistry } from './registry.js';
 import {
     DEFAULT_SETTINGS,
-    historyStorage,
     readSettings,
     subscribeWorkbenchBindingLifecycle,
     writeSettings,
@@ -66,7 +65,6 @@ function persistAndNotify(ctx, registry = defaultRegistry) {
 export {
     DEFAULT_SETTINGS,
     SourceError,
-    historyStorage,
     readSettings,
     subscribeWorkbenchBindingLifecycle,
     writeSettings,
@@ -265,6 +263,8 @@ export function subscribe(onChange) {
         'GENERATION_ENDED',
         'MESSAGE_DELETED',
         'SETTINGS_UPDATED',
+        'WORLDINFO_SETTINGS_UPDATED',
+        'VFS_MUTATED',
         'ITEMIZED_PROMPTS_SAVED',
         'OAI_PRESET_CHANGED_AFTER',
         'PRESET_CHANGED',
@@ -1072,7 +1072,6 @@ export function createLukerSource(registry = defaultRegistry) {
         writeSettings: (next) => writeSettings(next),
         loadSnapshot: () => loadSnapshot(registry),
         subscribe: (onChange) => subscribe(onChange),
-        historyStorage: () => historyStorage(),
         createSessions: () => createSessions(),
         runRules: (snap, opts) => runRules(snap, opts),
         listRequests: (opts) => listRequests(opts),

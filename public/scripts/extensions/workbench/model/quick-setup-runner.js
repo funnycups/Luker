@@ -4,7 +4,7 @@
 
 import { showChoiceOnboardingModal } from '../../../lens-shared/onboarding-modal.js';
 import { i18n, i18nFormat } from '../i18n.js';
-import { clearFirstRunSimpleDefault, defaultRegistry, markFirstRunSimpleDefault } from '../registry.js';
+import { defaultRegistry } from '../registry.js';
 import {
     SIMPLE_PRESET_BUNDLES,
     DEFAULT_RECOMMENDED_BUNDLE_ID,
@@ -66,17 +66,18 @@ async function completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback = fals
     ctx.saveSettingsDebounced?.();
 }
 
-function recordDurableQuickSetupHistory({ entry, getAppHistory, historyStorage }) {
+async function recordDurableQuickSetupHistory({ entry, getAppHistory, ctx }) {
     const liveHistory = typeof getAppHistory === 'function' ? getAppHistory() : null;
     if (liveHistory && typeof liveHistory.record === 'function') {
         liveHistory.record(entry);
+        await liveHistory.flush?.();
         return;
     }
-    const resolvedStorage = typeof historyStorage === 'function' ? historyStorage() : historyStorage;
-    if (!resolvedStorage) return;
-    const tmpHistory = createHistory(resolvedStorage);
+    if (typeof ctx?.updateGlobalState !== 'function') return;
+    const tmpHistory = createHistory({ getContext: () => ctx });
     try {
         tmpHistory.record(entry);
+        await tmpHistory.flush();
     } finally {
         tmpHistory.destroy();
     }
@@ -87,7 +88,6 @@ export async function runQuickSetupPrompt({
     ctx,
     registry = defaultRegistry,
     getAppHistory = null,
-    historyStorage = null,
     host = null,
     win = globalThis.window,
     onApplied = null,
@@ -114,13 +114,11 @@ export async function runQuickSetupPrompt({
         win,
         onDismiss: () => {
             const pin = prepareFirstRunSimplePin(ctx);
-            markFirstRunSimpleDefault(ctx);
             pin.apply();
             dismissPromise = (async () => {
                 try {
                     await completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback: pin.active });
                     if (pin.active) {
-                        clearFirstRunSimpleDefault(ctx);
                         registry?.notify?.();
                     }
                 } catch (err) {
@@ -135,7 +133,6 @@ export async function runQuickSetupPrompt({
             pin.apply();
             try {
                 await completeQuickSetupOnboarding(ctx, id, { shouldSaveFallback: pin.active });
-                clearFirstRunSimpleDefault(ctx);
             } catch (err) {
                 pin.rollback();
                 if (applyRes?.changes?.length) {
@@ -153,7 +150,7 @@ export async function runQuickSetupPrompt({
 
             const bundleTitle = applyRes?.bundle?.titleKey ? i18n(applyRes.bundle.titleKey) : '';
             if (applyRes.changes.length > 0) {
-                recordDurableQuickSetupHistory({
+                await recordDurableQuickSetupHistory({
                     entry: {
                         ws: 'simple',
                         title: i18nFormat('Quick setup · ${0}', bundleTitle),
@@ -166,7 +163,7 @@ export async function runQuickSetupPrompt({
                         },
                     },
                     getAppHistory,
-                    historyStorage,
+                    ctx,
                 });
             }
 

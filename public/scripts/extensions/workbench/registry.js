@@ -5,13 +5,11 @@
 // settings declarations, and deferred/live open() routing. Safe to use before
 // DOM ready or APP_READY.
 
-import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { createSettingsRegistry } from './model/settings-registry.js';
 import { validateAgentToolSpec } from './model/custom-tools.js';
 
 const SETTINGS_KEY = 'workbench';
 const LEGACY_SETTINGS_KEY = 'luker_workbench';
-const FIRST_RUN_SIMPLE_STORAGE_KEY = 'wb.firstRunSimple';
 const ENTRY_MODES = new Set(['topbar', 'pill', 'menu']);
 
 const defaultGetContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -31,24 +29,10 @@ function normalizeEntryMode(mode) {
     return ENTRY_MODES.has(mode) ? mode : 'topbar';
 }
 
-export function markFirstRunSimpleDefault(ctx = defaultGetContext()) {
-    const resolvedCtx = ctx || defaultGetContext();
-    if (resolvedCtx?.wasFirstRunAtBoot?.() !== true) return;
-    const raw = readRawWorkbenchSettings(resolvedCtx);
-    if (raw?.uiMode === 'simple' || raw?.uiMode === 'advanced') return;
-    accountLocalStorage(resolvedCtx)?.setItem?.(FIRST_RUN_SIMPLE_STORAGE_KEY, '1');
-}
-
-export function clearFirstRunSimpleDefault(ctx = defaultGetContext()) {
-    const resolvedCtx = ctx || defaultGetContext();
-    accountLocalStorage(resolvedCtx)?.removeItem?.(FIRST_RUN_SIMPLE_STORAGE_KEY);
-}
-
 export function resolveUiMode(ctx = defaultGetContext(), fallback = null) {
     const raw = readRawWorkbenchSettings(ctx);
     if (raw?.uiMode === 'simple' || raw?.uiMode === 'advanced') return raw.uiMode;
     if (ctx?.wasFirstRunAtBoot?.() === true) return 'simple';
-    if (accountLocalStorage(ctx)?.getItem?.(FIRST_RUN_SIMPLE_STORAGE_KEY) === '1') return 'simple';
     return fallback === 'simple' || fallback === 'advanced' ? fallback : 'advanced';
 }
 
@@ -207,7 +191,6 @@ export function createWorkbenchRegistry() {
         try {
             if (resolvedCtx) {
                 await persistWorkbenchSettings(resolvedCtx);
-                clearFirstRunSimpleDefault(resolvedCtx);
             }
             return next;
         } catch (err) {

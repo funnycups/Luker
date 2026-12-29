@@ -413,7 +413,6 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
                 writeSettings: (next) => { h.ctx.extensionSettings.workbench = next; },
                 readSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
                 subscribe: () => () => {},
-                historyStorage: () => null,
                 listQuickFeatures: () => [],
                 describeModules: () => ({}),
                 readSimpleControls: () => ({ functionCalling: false, auxiliaryProfile: '', auxiliaryPreset: '' }),

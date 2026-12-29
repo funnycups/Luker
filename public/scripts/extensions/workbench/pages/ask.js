@@ -337,7 +337,6 @@ export function createAskPage(app) {
     let renderedTurns = [];
     let liveState = null;
     const diffCardErrors = new Map();
-    const localUndoneTurnIds = new Set();
 
     const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
@@ -1064,7 +1063,12 @@ export function createAskPage(app) {
                     if (res.session?.id && isVisible()) app.dismissBackgroundNotification?.(`ask:${res.session.id}`);
                     paintHead();
                     paintBody({ scroll: 'bottom' });
-                    if (res.loaded) void reconcileInterruptedTurns(res.loaded, res.targetScope);
+                    if (res.loaded) {
+                        void reconcileInterruptedTurns(res.loaded, res.targetScope);
+                        if (res.loaded.turns?.some(t => t?.role === 'ai' && Array.isArray(t?.changes) && t.changes.length > 0 && t?.turnId)) {
+                            void app.history?.refresh?.({ turns: true, state: false });
+                        }
+                    }
                 } catch (err) {
                     if (pickVersion === -1 || pickVersion === sessionCtrl.getSelectionVersion()) {
                         app.toast(String(err?.message || err), { error: true });
@@ -1422,7 +1426,8 @@ export function createAskPage(app) {
     async function undoTurnDiff(turnObj) {
         const histId = String(turnObj?.historyId || '');
         const turnId = String(turnObj?.turnId || '');
-        const key = histId || turnId;
+        const turnHistoryId = turnId ? `turn:${turnId}` : '';
+        const key = turnId || histId;
         if (!key || undoingKey || currentBusy() || app.isWriteBusy?.()) return;
         diffCardErrors.delete(key);
         undoingKey = key;
@@ -1434,6 +1439,9 @@ export function createAskPage(app) {
                 : async (fn) => ({ busy: false, value: await fn() });
 
             const run = await runExclusive(async () => {
+                if (turnHistoryId && typeof app.history?.undo === 'function' && app.history.canUndo?.(turnHistoryId)) {
+                    return await app.history.undo(turnHistoryId);
+                }
                 if (histId && typeof app.history?.undo === 'function' && app.history.canUndo?.(histId)) {
                     return await app.history.undo(histId);
                 }
@@ -1446,6 +1454,21 @@ export function createAskPage(app) {
                     err.conflicts = res.conflicts;
                     throw err;
                 }
+                if (turnId) {
+                    const revertedAt = new Date().toISOString();
+                    if (typeof app.history?.applyTurnUpdate === 'function') {
+                        app.history.applyTurnUpdate({
+                            turnId,
+                            source: 'workbench',
+                            status: 'reverted',
+                            updatedAt: revertedAt,
+                            revertedAt,
+                            changes: Array.isArray(turnObj?.changes) ? turnObj.changes : [],
+                        });
+                    } else {
+                        turnObj.reverted = true;
+                    }
+                }
                 return res;
             });
 
@@ -1455,7 +1478,6 @@ export function createAskPage(app) {
                 app.toast?.(msg, { warn: true });
                 return;
             }
-            if (turnId) localUndoneTurnIds.add(turnId);
             app.toast?.(i18n('Undone'));
             if (typeof app.refresh === 'function') {
                 app.refresh();
@@ -1482,13 +1504,25 @@ export function createAskPage(app) {
 
         const histId = String(t.historyId || '');
         const turnId = String(t.turnId || '');
-        const key = histId || turnId;
+        const turnHistoryId = turnId ? `turn:${turnId}` : '';
+        const key = turnId || histId;
+        const turnState = turnId ? app.history?.getTurnStatus?.(turnId) || null : null;
         const histList = app.history?.list?.() || [];
-        const histEntry = histId ? histList.find(e => e?.id === histId) || null : null;
+        const histEntry = (turnHistoryId && histList.find(e => e?.id === turnHistoryId))
+            || (histId && histList.find(e => e?.id === histId))
+            || null;
         const isImported = Boolean(t.imported || sessionCtrl.getSession()?.imported);
-        const isUndone = Boolean(histEntry?.undone || (turnId && localUndoneTurnIds.has(turnId)));
-        const canUndo = !isImported && !isUndone && Boolean((histId && app.history?.canUndo?.(histId)) || turnId);
-        const isUndoing = Boolean(key && (undoingKey === key || (histId && app.history?.isUndoing?.(histId))));
+        const isUndone = Boolean(turnState?.status === 'reverted' || histEntry?.undone || (!app.history && t.reverted === true));
+        const canUndo = !isImported && !isUndone && Boolean(
+            (turnHistoryId && app.history?.canUndo?.(turnHistoryId))
+            || (histId && app.history?.canUndo?.(histId))
+            || turnId,
+        );
+        const isUndoing = Boolean(key && (
+            undoingKey === key
+            || (turnHistoryId && app.history?.isUndoing?.(turnHistoryId))
+            || (histId && app.history?.isUndoing?.(histId))
+        ));
         const isUndoLocked = Boolean(isUndoing || undoingKey || currentBusy() || app.isWriteBusy?.());
         const errState = key ? diffCardErrors.get(key) : null;
         const sig = `${isUndone ? 1 : 0}:${canUndo ? 1 : 0}:${isUndoing ? 1 : 0}:${isUndoLocked ? 1 : 0}:${errState ? `${errState.message}|${JSON.stringify(errState.conflicts || [])}` : ''}`;
@@ -1839,23 +1873,41 @@ export function createAskPage(app) {
         paintHead();
     }
 
-    function recordTurnChangesToHistory(turnId, changes) {
-        if (!Array.isArray(changes) || changes.length === 0 || typeof app.history?.record !== 'function') {
+    function syncTurnChangesToHistory(turnId, changes, summaryOverride = null) {
+        if (!turnId || (!Array.isArray(changes) || changes.length === 0)) {
             return '';
         }
-        const firstLabel = String(changes[0]?.label || changes[0]?.path || changes[0]?.resourceId || '');
-        const title = changes.length === 1
-            ? firstLabel
-            : i18nFormat('AI Assistant edits · ${0} changes', changes.length);
-        return app.history.record({
-            ws: 'ask',
-            title,
-            lines: changes.map(formatChangeLine),
-            from: translate('AI Assistant', 'wb_ai_assistant'),
-            undoKind: AI_VFS_TURN_UNDO_KIND,
-            undoData: { turnId },
-            changes,
-        });
+        const nowIso = new Date().toISOString();
+        const descriptor = summaryOverride && typeof summaryOverride === 'object'
+            ? { ...summaryOverride, turnId, changes }
+            : {
+                turnId,
+                source: 'workbench',
+                status: 'finalized',
+                updatedAt: nowIso,
+                finalizedAt: nowIso,
+                changes,
+            };
+        if (typeof app.history?.applyTurnUpdate === 'function') {
+            app.history.applyTurnUpdate(descriptor);
+            return `turn:${turnId}`;
+        }
+        if (typeof app.history?.record === 'function') {
+            const firstLabel = String(changes[0]?.label || changes[0]?.path || changes[0]?.resourceId || '');
+            const title = changes.length === 1
+                ? firstLabel
+                : i18nFormat('AI Assistant edits · ${0} changes', changes.length);
+            return app.history.record({
+                ws: 'ask',
+                title,
+                lines: changes.map(formatChangeLine),
+                from: translate('AI Assistant', 'wb_ai_assistant'),
+                undoKind: AI_VFS_TURN_UNDO_KIND,
+                undoData: { turnId },
+                changes,
+            });
+        }
+        return '';
     }
 
     async function send(sendOpts = {}) {
@@ -2027,7 +2079,7 @@ export function createAskPage(app) {
                 capturedPathsToGuard = Array.isArray(result.captureAttachmentPaths) ? result.captureAttachmentPaths : [];
                 finalCompactionEvents = Array.isArray(result.compactionEvents) ? result.compactionEvents : [];
 
-                const historyId = recordTurnChangesToHistory(result.turnId, result.changes);
+                const historyId = syncTurnChangesToHistory(result.turnId, result.changes);
                 turn = {
                     role: 'ai',
                     turnId: result.turnId,
@@ -2069,7 +2121,7 @@ export function createAskPage(app) {
                 finalCompactionEvents = Array.isArray(err?.compactionEvents) ? err.compactionEvents : [];
                 capturedPathsToGuard = Array.isArray(err?.captureAttachmentPaths) ? err.captureAttachmentPaths : [];
                 const historyId = partialChanges.length > 0 && finalTurnId
-                    ? recordTurnChangesToHistory(finalTurnId, partialChanges)
+                    ? syncTurnChangesToHistory(finalTurnId, partialChanges)
                     : '';
                 turn = {
                     role: 'ai',
@@ -2201,6 +2253,30 @@ export function createAskPage(app) {
         paintBody({ scroll: 'preserve' });
     }) || (() => {});
 
+    const liveCtxForVfs = getCtx();
+    const vfsEventName = liveCtxForVfs?.eventTypes?.VFS_MUTATED;
+    const onVfsMutated = (payload) => {
+        if (!isVisible()) return;
+        const mutations = Array.isArray(payload?.mutations) ? payload.mutations : [];
+        const touchedSessions = mutations.some((m) => {
+            const domain = String(m?.domain || '').trim().toLowerCase();
+            const tgt = String(m?.target || '').trim();
+            if (domain === 'global_state') {
+                return tgt === 'workbench_sessions' || tgt.startsWith('workbench_session_');
+            }
+            if (domain === 'settings') {
+                return tgt === 'global-state:workbench_sessions' || tgt.startsWith('global-state:workbench_session_');
+            }
+            return false;
+        });
+        if (touchedSessions) {
+            void refreshRecent();
+        }
+    };
+    if (liveCtxForVfs?.eventSource && vfsEventName) {
+        liveCtxForVfs.eventSource.on(vfsEventName, onVfsMutated);
+    }
+
     async function syncScopeChange({ fetchRecent = true } = {}) {
         const res = sessionCtrl.syncScopeChange();
         if (!res.changed) return;
@@ -2236,9 +2312,9 @@ export function createAskPage(app) {
                     const summary = await fetchAiVfsTurnSummary({ turnId: turnCopy.turnId, context: getCtx() });
                     if (summary && Array.isArray(summary.changes) && summary.changes.length > 0) {
                         turnCopy.changes = summary.changes;
-                        if (!turnCopy.historyId) {
-                            const historyId = recordTurnChangesToHistory(turnCopy.turnId, summary.changes);
-                            if (historyId) turnCopy.historyId = historyId;
+                        const historyId = syncTurnChangesToHistory(turnCopy.turnId, summary.changes, summary);
+                        if (historyId && !turnCopy.historyId) {
+                            turnCopy.historyId = historyId;
                         }
                     }
                 } catch (err) {
@@ -2337,6 +2413,9 @@ export function createAskPage(app) {
             if (shownSession?.id && isVisible()) {
                 app.dismissBackgroundNotification?.(`ask:${shownSession.id}`);
             }
+            if (shownSession?.turns?.some(t => t?.role === 'ai' && Array.isArray(t?.changes) && t.changes.length > 0 && t?.turnId)) {
+                void app.history?.refresh?.({ turns: true, state: false });
+            }
             syncInputPlaceholder();
             paintChips();
             paintSide();
@@ -2399,6 +2478,10 @@ export function createAskPage(app) {
             historySelectControl = null;
             unsubHistory();
             unsubWriteBusy();
+            if (liveCtxForVfs?.eventSource && vfsEventName) {
+                liveCtxForVfs.eventSource.removeListener?.(vfsEventName, onVfsMutated)
+                    ?? liveCtxForVfs.eventSource.off?.(vfsEventName, onVfsMutated);
+            }
             bodyScroll.destroy();
             attachmentTray.destroy();
             sessionCtrl.abortAllRuns();

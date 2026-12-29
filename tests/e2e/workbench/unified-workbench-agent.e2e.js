@@ -30,6 +30,7 @@ import {
 import {
     awaitMainUI,
     closeAnyOpenTopSettingsDrawer,
+    reloadAndAwait,
     selectCharacterByName,
     sendMessageAndAwaitReply,
 } from '../_lib/page.js';
@@ -283,8 +284,7 @@ test.describe('Unified Workbench Agent — real-server & real-browser E2E journe
 
             // Real full browser reload, resume Ash's persisted chat from the Welcome Screen,
             // reopen Workbench AI Assistant and select the persisted session.
-            await page.reload({ waitUntil: 'domcontentloaded' });
-            await awaitMainUI(page, server.baseURL);
+            await reloadAndAwait(page, server.baseURL);
             const recentChatRow = page.locator('.recentChat', { hasText: CHAR_NAME }).first();
             await expect(recentChatRow).toBeVisible({ timeout: 15_000 });
             await recentChatRow.click();

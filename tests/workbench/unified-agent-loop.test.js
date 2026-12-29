@@ -192,7 +192,7 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         expect(callsLog[0]).toBe('flush');
         expect(callsLog[1].url).toBe('/api/ai/turns/begin');
         expect(callsLog[1].headers['X-CSRF-Token']).toBe('csrf-123');
-        expect(callsLog[1].body).toEqual({ sessionId: 'sess_1', turnId: 'turn_1', tabId: 'tab_42', attachments: [] });
+        expect(callsLog[1].body).toEqual({ sessionId: 'sess_1', turnId: 'turn_1', source: 'workbench', tabId: 'tab_42', attachments: [] });
         expect(callsLog[2].url).toBe('/api/ai/vfs/bash');
         expect(callsLog[2].body).toEqual({
             sessionId: 'sess_1',
@@ -322,7 +322,9 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
             aiBridge: { getTabId: () => 'tab_u' },
         };
         const onReverted = jest.fn();
-        const history = createHistory(makeMemoryStorage(), {
+        const history = createHistory({
+            getContext: () => ctx,
+            fetchFn,
             undoHandlers: {
                 [AI_VFS_TURN_UNDO_KIND]: createAiVfsTurnUndoHandler({
                     getContext: () => ctx,
