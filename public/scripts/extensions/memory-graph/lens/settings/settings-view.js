@@ -576,6 +576,9 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                         },
                     })) : null,
                 rag ? toggle('ragUseRerank', i18n('Enable rerank')) : null,
+                rag ? h('div', { class: 'ml-settings-tip', role: 'note' },
+                    h('span', { class: 'ml-settings-tip-badge', text: i18n('Tip') }),
+                    h('span', { class: 'ml-settings-tip-text', text: i18n('Rerankers may rank context-relevant roleplay memories lower. Compare recall with rerank off and on before keeping it enabled.') })) : null,
                 rag && values.ragUseRerank ? pick('rerankProfileId', i18n('Rerank profile'), rerankProfileOptions()) : null,
                 rag ? toggle('ragUseQueryRewrite', i18n('Enable query rewrite (extra LLM call)')) : null,
                 rag && values.ragUseQueryRewrite ? fields(

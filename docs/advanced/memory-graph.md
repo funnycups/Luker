@@ -198,6 +198,8 @@ Swipes and regenerations on the same floor reuse the previous recall result, kee
 
 RAG recall uses vector search. Create an embedding profile under **Connection Profile → Embedding** in [API Connections](/core/connections#saving-connection-profiles), select an embedding model and connection, then select that profile in **Memory graph → Settings** and build the vector index before switching recall to RAG.
 
+During recall, candidates are bucketed by node type according to **Default per-type quota**, and **Min similarity threshold** filters out vector hits below the configured score when set above `0`. You can also turn on **Enable rerank** and select a rerank profile to re-score each bucket before applying its quota. Rerankers may rank context-relevant roleplay memories lower, so compare recall with rerank off and on before keeping it enabled.
+
 ## Related pages
 
 - [API Connections](/core/connections#saving-connection-profiles) — save chat and embedding connection profiles for Memory Graph

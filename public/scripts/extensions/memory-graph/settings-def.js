@@ -515,7 +515,7 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
                 { key: 'recallApiPresetName', type: 'connection-profile', label: T('Recall API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API'), visibleWhen: s => !isRag(s) },
                 { key: 'recallPresetName', type: 'preset-ref', label: T('Recall preset (params + prompt)'), builtin: 'plugin-only', visibleWhen: s => !isRag(s) },
                 { key: 'embeddingProfileId', type: 'connection-profile', profileKind: 'embedding', label: T('Embedding profile'), emptyLabel: () => i18n('Not configured'), visibleWhen: isRag },
-                { key: 'ragUseRerank', type: 'toggle', label: T('Enable rerank'), visibleWhen: isRag },
+                { key: 'ragUseRerank', type: 'toggle', label: T('Enable rerank'), visibleWhen: isRag, help: T('Rerankers may rank context-relevant roleplay memories lower. Compare recall with rerank off and on before keeping it enabled.') },
                 { key: 'rerankProfileId', type: 'connection-profile', profileKind: 'rerank', label: T('Rerank profile'), emptyLabel: () => i18n('Not configured'), visibleWhen: s => isRag(s) && Boolean(s.ragUseRerank) },
                 { key: 'ragUseQueryRewrite', type: 'toggle', label: T('Enable query rewrite (extra LLM call)'), visibleWhen: isRag },
                 { key: 'ragRewriteApiPresetName', type: 'connection-profile', label: T('Query rewrite API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API'), visibleWhen: s => isRag(s) && Boolean(s.ragUseQueryRewrite) },
