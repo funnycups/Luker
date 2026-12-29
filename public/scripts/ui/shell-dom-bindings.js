@@ -192,6 +192,7 @@ export function createShellDomBindings(host) {
                     // Toggle icon and drawer classes
                     $(openIcons).toggleClass('closedIcon openIcon');
                     $(openDrawers).toggleClass('closedDrawer openDrawer');
+                    host.onDrawersAutoClosed?.(openIcons);
                 }
             }
         });

@@ -427,7 +427,7 @@ import { initDebugMenuCapture } from './scripts/debug-menu-capture.js';
 import { initAndroidDebugTrail } from './scripts/luker-android-debug-trail.js';
 import { startupDiagnostics } from './scripts/lib/startup-diagnostics.js';
 import { runStartupTasks } from './scripts/lib/startup-runner.js';
-import { currentUser, getConfigValidationMessage, isAdmin, setUserControls } from './scripts/user.js';
+import { currentUser, getConfigValidationMessage, getCurrentUserHandle, isAdmin, setUserControls } from './scripts/user.js';
 import './scripts/sync-status.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup, fixToastrForDialogs } from './scripts/popup.js';
 import { renderTemplate, renderTemplateAsync } from './scripts/templates.js';
@@ -6265,7 +6265,7 @@ const settingsBootstrapController = createSettingsBootstrapController({
     captureCharacterBoundSettingsSave, compressRequest, eventSource, event_types, toastr, t,
     setFrontendConsoleDebugLoggingEnabled,
     get accountStorage() { return accountStorage; },
-    setUserControls, syncUpdateCenterControls,
+    setUserControls, getCurrentUserHandle, syncUpdateCenterControls,
     setRequestCompressionConfig, refreshSwipeButtons, loadKoboldSettings, loadNovelSettings,
     loadTextGenSettings, loadOpenAISettings, loadHordeSettings, loadPowerUserSettings, applyPowerUserSettings,
     loadTagsSettings, loadBackgroundSettings, loadProxyPresets, changeMainAPI, initUserAvatar,
@@ -6971,6 +6971,21 @@ function registerDeferredDrawerSelects(id, config) {
     deferredDrawerSelectRegistry.set(id, entry);
 }
 
+const NAV_DRAWER_OPEN_STORAGE_KEYS = Object.freeze({
+    leftNavDrawerIcon: 'LNavOpened',
+    rightNavDrawerIcon: 'NavOpened',
+    WIDrawerIcon: 'WINavOpened',
+});
+
+function syncClosedDrawerOpenStorage(icons) {
+    for (const iconEl of icons) {
+        const storageKey = NAV_DRAWER_OPEN_STORAGE_KEYS[iconEl?.id];
+        if (storageKey) {
+            accountStorage.setItem(storageKey, 'false');
+        }
+    }
+}
+
 /**
  * Event handler to open or close a navbar drawer when a navbar icon is clicked.
  * Handles click events on .drawer-toggle elements.
@@ -6991,6 +7006,7 @@ export async function doNavbarIconClick() {
         for (const el of openDrawers) {
             $(el).toggleClass('closedDrawer openDrawer');
         }
+        syncClosedDrawerOpenStorage(openIcons);
         if (openDrawers.length && animation_duration) {
             await delay(animation_duration);
         }
@@ -7314,6 +7330,7 @@ const shellDomBindings = createShellDomBindings({
     saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
     doDrawerOpenClick(...args) { return doDrawerOpenClick.apply(this, args); },
     doNavbarIconClick(...args) { return doNavbarIconClick.apply(this, args); },
+    onDrawersAutoClosed: syncClosedDrawerOpenStorage,
     resetScrollHeights,
     resetMovableStyles,
     flushPendingWorldEntries,

@@ -127,6 +127,7 @@ export function createSettingsBootstrapController(host) {
         t,
         setFrontendConsoleDebugLoggingEnabled,
         setUserControls,
+        getCurrentUserHandle = () => 'default-user',
         syncUpdateCenterControls,
         setRequestCompressionConfig,
         refreshSwipeButtons,
@@ -615,9 +616,11 @@ export function createSettingsBootstrapController(host) {
             }
 
             setFrontendConsoleDebugLoggingEnabled(Boolean(currentSettings?.power_user?.frontend_debug_logging), { announce: false });
-            host.accountStorage.init(currentSettings?.accountStorage);
             await setUserControls(data.enable_accounts);
             setUserControlsReady(true);
+            host.accountStorage.init(currentSettings?.accountStorage, {
+                accountHandle: getCurrentUserHandle(),
+            });
             syncUpdateCenterControls();
             setRequestCompressionConfig(data.request_compression);
 

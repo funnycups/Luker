@@ -1018,9 +1018,6 @@ export async function initRossMods() {
         OpenNavPanels();
     }, 300);
 
-    $(SelectedCharacterTab).on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_selected_ch'); });
-    $('#rm_button_characters').on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_characters'); });
-
     if (chatBlock instanceof HTMLElement && typeof ResizeObserver === 'function') {
         let lastClientHeight = chatBlock.clientHeight;
         let wasAtBottom = lastClientHeight > 0 && chatBlock.scrollHeight > 0
