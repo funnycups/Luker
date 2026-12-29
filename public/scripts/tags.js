@@ -525,8 +525,10 @@ function getTagBlock(tag, entities, hidden = 0, isUseless = false) {
     template.find('.bogus_folder_icon').addClass(tagFolder.fa_icon);
     if (isUseless) template.addClass('useless');
 
+    // downstream-limit(ui-layout): .bogus_folder_avatars_block is a single-row overflow:hidden strip of 30px inline avatars; at most 20 fit even on wide sidebars.
+    const BOGUS_FOLDER_AVATAR_PREVIEW_LIMIT = 20;
     // Fill inline character images
-    buildAvatarList(template.find('.bogus_folder_avatars_block'), entities);
+    buildAvatarList(template.find('.bogus_folder_avatars_block'), entities.slice(0, BOGUS_FOLDER_AVATAR_PREVIEW_LIMIT));
 
     return template;
 }
