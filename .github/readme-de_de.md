@@ -15,9 +15,9 @@
 [![License](https://img.shields.io/github/license/funnycups/Luker.svg?style=flat)](../LICENSE)
 [![Docs](https://img.shields.io/badge/docs-luker.cups.moe-orange?style=flat)](https://luker.cups.moe)
 [![Android APK](https://img.shields.io/badge/download-Android%20APK-3ddc84?style=flat&logo=android&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/guide/harmonyos)
+[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/getting-started/clients/harmonyos)
 [![iOS IPA](https://img.shields.io/badge/download-iOS%20IPA-000000?style=flat&logo=apple&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/guide/desktop)
+[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/getting-started/clients/desktop)
 
 </div>
 
@@ -25,72 +25,90 @@
 
 Luker ist eine Rollenspiel-Chatplattform der nächsten Generation.
 
-- Frühe Handlungsdetails werden zitiert, wenn eine Antwort sie braucht
+- Frühe Handlungsdetails werden gezielt erinnert, wenn eine Antwort sie braucht
 - Mehrere Agenten erkunden den Kontext und verfassen den Nachrichtentext
-- Charakterkarten im Dialog mit der KI bearbeiten, Änderungen per Diff einzeln freigegeben
+- Anfragen diagnostizieren und Charakterkarten, Weltbücher, Presets sowie Erinnerungen im Dialog bearbeiten — mit zeilenweisem Diff und Rückgängig-Funktion
 - Fan-Material und Original-Lore im Web nachschlagen, mitten im Rollenspiel
 
 ## Was ist Luker
 
-Luker ist eine eigens für Rollenspiele mit großen Sprachmodellen gebaute Umgebung. An Bord: eine einheitliche Workbench (`Alt+W`) für Prompt-Diagnose und KI-gestützte Abstimmung, ein graphbasiertes Langzeitgedächtnis, ein Multi-Agent-Szenenplaner mit wiederverwendbarer Skill-Bibliothek und Live-Run-Panel, ein KI-gestütztes Charakterkarten-Studio, ein Preset Assistant, native LAN-Sync-Unterstützung und eine echte Android-App, die das komplette Backend auf deinem Smartphone ausführt — alles in einer Installation, keine Drittanbieter-Erweiterungen nötig.
+Luker ist eine eigens für Rollenspiele mit großen Sprachmodellen gebaute Umgebung. An Bord: das adaptive **Lens**-Theme, eine einheitliche **Workbench** (`Alt+W`) mit integriertem **AI Assistant**, ein graphbasiertes Langzeitgedächtnis, ein Multi-Agent-Szenenplaner mit wiederverwendbarer Skill-Bibliothek und Live-Run-Panel, **CardApp Studio**, ein Bildstudio mit automatischer Szenen-Illustration, LAN- und verschlüsselter S3-Sync sowie native Desktop- und Mobil-Apps, die das komplette Backend lokal ausführen — alles in einer Installation, ohne Drittanbieter-Erweiterungen.
 
 Luker baut auf [SillyTavern](https://github.com/SillyTavern/SillyTavern) auf und bleibt **100 % datenkompatibel** damit. Charakterkarten, Weltinfos, Presets und Chats lassen sich in beide Richtungen verschieben — ohne Migrationsaufwand.
 
 ## Highlights
 
-### Workbench — Prüfen, diagnostizieren und feinabstimmen in einem Fenster
+### Workbench — konfigurieren, prüfen und verwalten in einem Fenster
 
-Öffne die **Workbench** (`Alt+W`, Zauberstab-Menü oder die Schaltfläche unten rechts) für Prompt-Token-Aufschlüsselungen, lokale Regelprüfungen ohne KI-Aufruf, schreibgeschützte Diagnose-Q&A sowie dialoggeführtes Bearbeiten von Presets, Charakterkarten, Weltbüchern, Speicherstrukturen und Orchestrator-Profilen mit Diff-Freigabe und Rücknahme.
+Öffne die **Workbench** (`Alt+W`, über die obere Leiste oder das Zauberstab-Menü) und wechsle zwischen dem **Easy**-Modus (Ein-Klick-Startprofile und Statusprüfungen) und dem **Expert**-Modus (Prompt-Token-Aufschlüsselung, lokale Diagnosevorschläge, zentrale API- und Preset-Verwaltung, Konfigurations-Snapshots, rückgängig machbare Änderungen über Neustarts hinweg sowie eingebettete Arbeitsbereiche für Memory Graph, Orchestration und Bildgenerierung).
 
-→ [Workbench-Dokumentation](https://luker.cups.moe/features/workbench)
+<img alt="Workbench-Übersicht mit Prompt-Token-Verteilung, Vorschlägen und Arbeitsbereichen" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/01-overview.png" width="720">
+
+→ [Workbench-Dokumentation](https://luker.cups.moe/advanced/workbench/)
+
+### AI Assistant — Live-Läufe diagnostizieren und Inhalte im Dialog bearbeiten
+
+Direkt in der **Workbench** integriert und über die **AI**-Schaltfläche in den Werkzeugleisten für Charakterkarten, Weltbücher, Presets und das Run-Panel erreichbar: Der **AI Assistant** prüft aktuelle Roh-Anfragen, Frontend- und Server-Logs, Prompt-Simulationen und den Live-UI-Zustand. Im selben Gespräch bearbeitet er Charakterkarten, Weltbücher, Chat-Completion-Presets, Regex-Skripte, Memory Graph, Orchestrator-Profile und Skills — mit aufklappbaren zeilenweisen Diffs und verlustfreiem **Undo** auch nach dem Neuladen.
+
+![AI-Assistant-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ai-assistant-demo.gif)
+
+→ [AI-Assistant-Dokumentation](https://luker.cups.moe/advanced/workbench/ai-assistant)
 
 ### Memory Graph — deine Charaktere erinnern sich wirklich
 
-Ein Langzeitgedächtnis auf Basis eines Wissensgraphen. Chat-Inhalte werden zu typisierten Knoten verdichtet (Charaktere, Orte, Ereignisse, Handlungsstränge), die untereinander verknüpft sind. Vor einer Antwort läuft ein Recall-Durchgang über den Graphen und injiziert die relevantesten Erinnerungen — wenn die Hauptfigur an einen früher besuchten Ort zurückkehrt, wird eine früh eingeführte Figur, die lange nicht aufgetreten ist, wieder hervorgeholt.
+Ein Langzeitgedächtnis auf Basis eines Wissensgraphen. Chat-Inhalte werden zu typisierten Knoten verdichtet (Charaktere, Orte, Ereignisse, Handlungsstränge), die untereinander verknüpft sind. Vor einer Antwort durchläuft LLM- oder RAG-Recall den Graphen und injiziert die relevantesten Erinnerungen — wenn die Hauptfigur an einen früher besuchten Ort zurückkehrt, werden längst abwesende Figuren und Details präzise erinnert.
 
 ![Memory-Graph-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/memory-graph-demo.gif)
 
-→ [Memory-Graph-Dokumentation](https://luker.cups.moe/features/memory-graph)
+→ [Memory-Graph-Dokumentation](https://luker.cups.moe/advanced/memory-graph)
 
 ### Multi-Agent-Orchestrator — mehrere Agenten erkunden den Kontext und verfassen den Nachrichtentext
 
-Ein frei konfigurierbares Agententeam läuft zuerst und übergibt an das schreibende LLM: distiller komprimiert den jüngsten Kontext, planner skizziert die nächste Szene, critic prüft. Die endgültige Antwort kommt mit einem Runtime-Trace, den du einsehen kannst. Wähle den Ausführungsmodus — Spec (eine feste Pipeline), Single Agent, Agenda (der Ablauf verteilt Agenten im laufenden Betrieb), Loop (ein einzelner Agent arbeitet Tool-Aufrufe iterativ ab, bis die Aufgabe abgeschlossen ist) oder Director (ein Haupt-Agent und ein Sub-Agent-Team erkunden den Kontext und verfassen den Nachrichtentext).
+Ein frei konfigurierbares Agententeam läuft vorab oder verfasst direkt: Scouts prüfen Lore und offene Fäden, Planer entwerfen die Szene, Kritiker kontrollieren Tonfall und Kontinuität. Der Fortschritt streamt live in das schwebende **Run Panel** und speichert vollständige Laufzeit-Traces in **Workbench → Orchestration**. Wähle zwischen **Pipeline (Spec)**, **Single Assistant**, **Dispatch (Agenda)**, **Research Loop** oder **Director Team**.
 
 ![Orchestrator-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/orchestrator-demo.gif)
 
-→ [Orchestrator-Dokumentation](https://luker.cups.moe/features/orchestrator/)
+→ [Orchestrator-Dokumentation](https://luker.cups.moe/advanced/orchestrator/)
 
 ### Skills — wiederverwendbare Wissenspakete, bei Bedarf geladen
 
-Wiederverwendbare Wissenspakete, die ein Agent bei Bedarf liest: Schreibregeln, Tonfall-Konventionen, Anti-Klischee-Checklisten. Das Format ist mit Claude Skills von Anthropic kompatibel. Das Standard-Director-Profil des Orchestrators bringt mitgelieferte Skills mit, und Skills lassen sich zusammen mit einer Charakterkarte oder einem Preset verteilen.
+Wiederverwendbare Wissenspakete, die ein Agent bei Bedarf liest: Schreibregeln, Tonfall-Konventionen, Anti-Klischee-Checklisten. Das Format ist mit Claude Skills von Anthropic kompatibel. Das Standard-Director-Profil und der Workbench AI Assistant bringen mitgelieferte Skills mit, und Skills lassen sich zusammen mit einer Charakterkarte oder einem Preset verteilen.
 
 <img alt="Skill-Manager mit installierten und mitgelieferten Skills" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/skills/manager-installed-tab.png" width="720">
 
-→ [Skills-Dokumentation](https://luker.cups.moe/features/skills/)
+→ [Skills-Dokumentation](https://luker.cups.moe/advanced/skills/)
 
-### CardApp Studio & AI Card Editor — Karten im Dialog mit einer KI bearbeiten
+### CardApp Studio — interaktive Charakterkarten entwickeln
 
-Bearbeite Charakterkarten und Weltbücher direkt in der **Workbench**, oder öffne **CardApp Studio** — eine vollwertige IDE für Charakterkarten mit CodeMirror-6-Editor, KI-Chat-Panel, Dateibaum, Live-Vorschau, Verlauf und diff-basierter Freigabe der Änderungen, einzeln bestätigt.
+Bearbeite reguläre Charakterkarten und Weltbücher direkt im **Workbench → AI Assistant**, oder öffne **CardApp Studio** für interaktive **CardApps** in Charakterkarten — mit CodeMirror-6-Editor, KI-Chat-Panel, Dateibaum, Live-Vorschau, Git-Verlauf und einzelner Diff-Freigabe.
 
 ![CardApp-Studio-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/cardapp-studio-demo.gif)
 
-→ [Card Editor Assistant](https://luker.cups.moe/features/card-editor/) · [CardApp Studio](https://luker.cups.moe/features/card-editor/studio)
+→ [CardApp-Übersicht](https://luker.cups.moe/advanced/cardapp/) · [CardApp Studio](https://luker.cups.moe/advanced/cardapp/studio)
 
-### Preset Assistant — ein Preset aus einer Beschreibung erstellen
+### Bildgenerierung & Studio — konversationelle Bilderstellung und Auto-Illustration
 
-Öffne **Workbench → AI iteration → Preset** (oder das Zauberstab-Symbol in der Preset-Werkzeugleiste) und sag dem Assistenten, was ein Chat-Completion-Preset tun soll. Er überarbeitet das Preset gemeinsam mit dir als Diff — liest Parameter, bearbeitet Prompt-Einträge, vergleicht mit einem Referenz-Preset und extrahiert wiederverwendbare Skills.
+Erzeuge Szenen-Illustrationen automatisch während des Rollenspiels oder gestalte Bilder im **Workbench → Image Studio** mit Referenzbildern, mehrstufiger Bearbeitung und einem globalen **Character Archive** für konsistentes Figurenaussehen.
 
-<img alt="Preset Assistant" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png" width="720">
+<img alt="Image Studio in der Workbench" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/image-generation/03-workbench-studio-gallery.png" width="720">
 
-→ [Preset-Assistant-Dokumentation](https://luker.cups.moe/features/preset-assistant)
+→ [Dokumentation zur Bildgenerierung](https://luker.cups.moe/extensions/image-generation)
+
+### Lens-Theme & Lesetypografie — für lange Lesesitzungen gemacht
+
+Luker enthält das integrierte **Lens**-Theme mit den Paletten **Night**, **Mist**, **Ink**, **Paper** und **Auto**, kombiniert mit rollenspezifischer Lesetypografie, Live-Vorschau und einer synchronisierten Bibliothek für lokale und Online-Schriftarten.
+
+<img alt="Lens-Theme und Einstellungen für die Lesetypografie" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/themes/01-theme-picker.png" width="720">
+
+→ [Theme-Dokumentation](https://luker.cups.moe/core/settings/themes)
 
 ### Native Android-APK — die komplette Plattform auf deinem Smartphone
 
-Das Luker-Backend läuft *innerhalb* einer Android-App. Installiere die APK, öffne sie, und du bekommst den kompletten Server samt UI auf einem einzigen Gerät — kein Termux, keine manuelle Node-Installation, kein Port-Forwarding. Der Backup-ZIP-Import im Erststart-Bildschirm macht die Migration schmerzlos.
+Das Luker-Backend läuft *innerhalb* einer Android-App. Installiere die APK, öffne sie, und du bekommst den kompletten Server samt UI auf einem einzigen Gerät — kein Termux, keine manuelle Node-Installation, kein Port-Forwarding. Der Backup-ZIP-Import im Erststart-Bildschirm erleichtert den Umstieg.
 
 ![Android-APK-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/android-apk-demo.gif)
 
-→ [Android-App-Anleitung](https://luker.cups.moe/guide/android)
+→ [Android-App-Anleitung](https://luker.cups.moe/getting-started/clients/android)
 
 ### Native HarmonyOS-App — die komplette Plattform auf deinem Gerät
 
@@ -98,7 +116,7 @@ Das Luker-Backend läuft ebenfalls *innerhalb* einer HarmonyOS-App. Baue die HAP
 
 ![HarmonyOS-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/harmonyos-demo.gif)
 
-→ [HarmonyOS-App-Anleitung](https://luker.cups.moe/guide/harmonyos)
+→ [HarmonyOS-App-Anleitung](https://luker.cups.moe/getting-started/clients/harmonyos)
 
 ### Native iOS-App — die komplette Plattform auf iPhone und iPad
 
@@ -106,33 +124,35 @@ Das Luker-Backend läuft ebenfalls *innerhalb* einer iOS-App. Installiere die un
 
 ![iOS-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ios-demo.gif)
 
-→ [iOS-App-Anleitung](https://luker.cups.moe/guide/ios)
+→ [iOS-App-Anleitung](https://luker.cups.moe/getting-started/clients/ios)
 
 ### Native Desktop-App — Windows, macOS und Linux
 
-Das Luker-Backend läuft ebenfalls *innerhalb* einer gepackten Desktop-App. Lade den Installer oder das Archiv für deine Plattform von Releases herunter, öffne ihn und erlaube unter macOS und Windows die Sicherheitswarnung beim ersten Start — der komplette Server samt UI läuft dann in einem nativen Fenster, ohne Terminal, ohne manuelle Node-Installation, ohne Port-Forwarding.
+Das Luker-Backend läuft ebenfalls *innerhalb* einer gepackten Desktop-App. Lade den Installer oder das Archiv für deine Plattform von Releases herunter, öffne es und nutze Server samt UI in einem nativen Fenster — ohne Terminal, ohne manuelle Node-Installation, ohne Port-Forwarding.
 
-→ [Desktop-App-Anleitung](https://luker.cups.moe/guide/desktop)
+![Desktop-App-Demo](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/desktop-app-demo.gif)
+
+→ [Desktop-App-Anleitung](https://luker.cups.moe/getting-started/clients/desktop)
 
 ### Search Tools — Charaktere können im Web suchen
 
 Gib dem schreibenden LLM ein Live-Websuchwerkzeug (DuckDuckGo, SearXNG, Brave) oder lass vor der Generierung einen Such-Agenten laufen, der die Ergebnisse in die Weltinfos schreibt, bevor die Antwort beginnt. Gestützt auf echte Suchmaschinen, nicht nur einen Blick in die Trainingsdaten.
 
-→ [Search-Tools-Dokumentation](https://luker.cups.moe/features/search-tools)
+→ [Search-Tools-Dokumentation](https://luker.cups.moe/extensions/search-tools)
 
-### LAN Sync
+### LAN- & S3-Sync
 
-Koppel zwei Luker-Instanzen im selben Netzwerk. Chats, Karten, Weltinfos und Einstellungen werden zwischen ihnen synchronisiert, sodass Desktop und Smartphone Schritt halten, ohne etwas in eine Cloud hochzuladen.
+Koppel zwei Luker-Instanzen im selben lokalen Netzwerk oder synchronisiere über verschlüsselten S3-kompatiblen Objektspeicher. Chats, Karten, Weltinfos und Einstellungen bleiben zwischen Desktop und Mobilgerät auf dem gleichen Stand.
 
-→ [LAN-Sync-Anleitung](https://luker.cups.moe/improvements/lan-sync)
+→ [Sync-Übersicht](https://luker.cups.moe/operations/sync/) · [LAN Sync](https://luker.cups.moe/operations/sync/lan-sync) · [S3 Sync](https://luker.cups.moe/operations/sync/s3-sync)
 
 ### Chats zusammenführen & aufteilen
 
-Teile einen langen Chat an beliebiger Stelle oder führe Chats zusammen; der Verzweigungsverlauf bleibt konsistent. Nützlich, wenn eine Szene ausgeufert ist und du die interessanten Teile abzweigen willst, ohne den Rest zu verlieren.
+Teile einen langen Chat an beliebiger Stelle oder führe Chats zusammen; der Verzweigungsverlauf bleibt konsistent.
 
 <img alt="Chats zusammenführen und aufteilen" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/chat-merge-split/07-split-dialog-three-segments.png" width="720">
 
-→ [Chat-Verwaltung](https://luker.cups.moe/basics/chat-management)
+→ [Chats zusammenführen & aufteilen](https://luker.cups.moe/core/chat/merge-split)
 
 ### TTS — NPC-Dialogen die passende Stimme zuordnen
 
@@ -140,69 +160,72 @@ Wenn TTS aktiviert ist, können zitierte Zeilen einer Antwort mit der Stimme des
 
 <img alt="Abspiel-Buttons für einzelne Zitate in einer Chat-Nachricht" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/tts-npc-attribution/03-inline-buttons-zoom.png" width="678">
 
-→ [TTS — NPC-Dialogen die passende Stimme zuordnen](https://luker.cups.moe/features/tts-npc-attribution)
+→ [TTS — NPC-Dialogen die passende Stimme zuordnen](https://luker.cups.moe/extensions/tts/npc-attribution)
 
 ### Modell wechseln, Prompt-Setup behalten
 
 In SillyTavern hängen API-Verbindungen und Chat-Completion-Presets zusammen, sodass ein Modellwechsel deine Prompt-Konfiguration mitzieht. Luker entkoppelt beides: Modell wechseln, ohne das Prompt-Setup neu aufzubauen; Preset wechseln, ohne die API-Schlüssel anzufassen.
 
+→ [Preset-Entkopplung](https://luker.cups.moe/operations/architecture/preset-decoupling)
+
 ### Tab schließen — die Antwort wird weitergeschrieben
 
 Die Generierung läuft auf dem Backend und wird per WebSocket an die UI gestreamt. Tab neu laden, Laptop zuklappen, WLAN verlieren — die Antwort wird auf dem Server weitergeschrieben und verbindet sich automatisch wieder mit deiner UI, sobald du zurück bist. Nichts geht verloren, nichts muss neu starten.
 
-→ [Backend-Speicher & Lebenszyklus](https://luker.cups.moe/improvements/backend-storage)
+→ [Backend-Speicher & Lebenszyklus](https://luker.cups.moe/operations/architecture/backend-storage)
 
 ---
 
-Eine lange Reihe kleiner Annehmlichkeiten rundet das Ganze ab — Gruppen für Presets und Prompts, in Charakterkarten mitgelieferte Personas, Rückgängig-Toasts, ein Trace, der zeigt, welche Weltinfo-Einträge ausgelöst wurden und warum, sowie Modelllisten, die live vom jeweiligen Anbieter abgerufen werden. All das ist in der [Dokumentation](https://luker.cups.moe) beschrieben.
+Eine lange Reihe kleiner Annehmlichkeiten rundet das Ganze ab — Gruppen für Presets und Prompts, in Charakterkarten eingebettete Personas und Presets, Rückgängig-Toasts, ein Trace für ausgelöste Weltinfo-Einträge, ein Live-Request-Inspector sowie Modelllisten direkt vom jeweiligen Anbieter. All das ist in der [Dokumentation](https://luker.cups.moe) beschrieben.
 
 ## Screenshots
 
 <table>
   <tr>
+    <td width="50%"><img alt="Workbench AI Assistant mit Diff und Rückgängig" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/02-ai-assistant.png"></td>
     <td width="50%"><img alt="Memory-Graph-Inspektor" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/memory-graph/memory-graph-view.png"></td>
-    <td width="50%"><img alt="Orchestrator-Runtime-Trace" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
   </tr>
   <tr>
+    <td width="50%"><img alt="Orchestrator-Runtime-Trace in der Workbench" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
     <td width="50%"><img alt="CardApp-Studio-Arbeitsbereich" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/cardapp-studio/studio-overview.png"></td>
-    <td width="50%"><img alt="Preset Assistant" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png"></td>
   </tr>
 </table>
 
 ## Erste Schritte
 
-- **Desktop (Node.js)** — `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`. Erfordert Node.js 24 oder neuer. → [Erste Schritte](https://luker.cups.moe/guide/getting-started)
-- **Desktop-App** — lade den Installer oder das Archiv für deine Plattform von der [Releases](https://github.com/funnycups/Luker/releases)-Seite herunter und installiere ihn. → [Desktop-App-Anleitung](https://luker.cups.moe/guide/desktop)
-- **Android APK** — lade die neueste signierte APK von der [Releases](https://github.com/funnycups/Luker/releases)-Seite herunter und installiere sie. → [Android-App-Anleitung](https://luker.cups.moe/guide/android)
-- **HarmonyOS HAP** — baue die unsignierte HAP aus dem Quellcode, signiere sie mit deinem Huawei-Entwicklerkonto und installiere sie. → [HarmonyOS-App-Anleitung](https://luker.cups.moe/guide/harmonyos)
-- **Docker** — `docker compose up` mit der Compose-Datei im Repository-Stammverzeichnis. → [Erste Schritte](https://luker.cups.moe/guide/getting-started)
+- **Desktop (Node.js)** — `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`. Erfordert Node.js 24 oder neuer. → [Schnellstart](https://luker.cups.moe/getting-started/quick-start)
+- **Desktop-App** — lade den Installer oder das Archiv für deine Plattform von der [Releases](https://github.com/funnycups/Luker/releases)-Seite herunter und installiere ihn. → [Desktop-App-Anleitung](https://luker.cups.moe/getting-started/clients/desktop)
+- **Android APK** — lade die neueste signierte APK von der [Releases](https://github.com/funnycups/Luker/releases)-Seite herunter und installiere sie. → [Android-App-Anleitung](https://luker.cups.moe/getting-started/clients/android)
+- **iOS IPA** — lade die unsignierte IPA von der [Releases](https://github.com/funnycups/Luker/releases)-Seite herunter und signiere sie mit AltStore oder SideStore. → [iOS-App-Anleitung](https://luker.cups.moe/getting-started/clients/ios)
+- **HarmonyOS HAP** — baue die unsignierte HAP aus dem Quellcode, signiere sie mit deinem Huawei-Entwicklerkonto und installiere sie. → [HarmonyOS-App-Anleitung](https://luker.cups.moe/getting-started/clients/harmonyos)
+- **Docker** — `docker compose up` mit der Compose-Datei im Repository-Stammverzeichnis. → [Schnellstart](https://luker.cups.moe/getting-started/quick-start)
 
 ## Umstieg von SillyTavern?
 
-Luker ist zu 100 % in beide Richtungen datenkompatibel mit SillyTavern. Kopiere deinen `data/`-Ordner herüber, und du bist fertig — Charakterkarten, Weltinfos, Presets, Chats, Personas, Einstellungen. Globale Drittanbieter-Erweiterungen liegen außerhalb von `data/`, in `public/scripts/extensions/third-party/`, also kopiere sie separat. Wenn du zurückwechseln willst, kopierst du ihn in die andere Richtung; Luker-exklusive Daten (Memory Graphs, Orchestrator-Konfigurationen) liegen in separaten State-Dateien, die SillyTavern ignoriert. **Mach vor der Migration trotzdem ein Backup.**
+Luker ist in beide Richtungen zu 100 % datenkompatibel mit SillyTavern. Kopiere einfach deinen `data/`-Ordner herüber — Karten, Weltinfos, Presets, Chats, Personas, Einstellungen. Globale Drittanbieter-Erweiterungen liegen außerhalb von `data/` in `public/scripts/extensions/third-party/` und müssen separat kopiert werden. Willst du zurück, kopierst du in die andere Richtung; Luker-eigene Daten (Memory Graphs, Orchestrator-Konfigurationen) liegen in separaten Zustandsdateien, die SillyTavern ignoriert. **Mach vor der Migration trotzdem ein Backup.**
 
-→ [Migrationsanleitung](https://luker.cups.moe/guide/migration)
+→ [Migrationsanleitung](https://luker.cups.moe/getting-started/migration/from-sillytavern)
 
 ## Community & Feedback
 
 - Fehlerberichte und Funktionswünsche: [GitHub Issues](https://github.com/funnycups/Luker/issues)
-- Lies die Dokumentation, bevor du ein Issue eröffnest: [luker.cups.moe](https://luker.cups.moe)
+- Bitte lies die Dokumentation, bevor du ein Issue eröffnest: [luker.cups.moe](https://luker.cups.moe)
 
 ## Mitwirken
 
-Pull Requests sind willkommen. Sieh dir [CONTRIBUTING.md](../CONTRIBUTING.md) an und suche bitte nach bestehenden Issues, bevor du ein neues eröffnest.
+Pull Requests sind willkommen. Siehe [CONTRIBUTING.md](../CONTRIBUTING.md) und prüfe bitte zuerst bestehende Issues, bevor du ein neues eröffnest.
 
 ## Lizenz und Danksagungen
 
-Lizenziert unter **AGPL-3.0**. Dieses Programm wird in der Hoffnung verteilt, dass es nützlich ist, jedoch OHNE JEGLICHE GARANTIE; siehe die [GNU Affero General Public License](../LICENSE) für Details.
+Lizenziert unter **AGPL-3.0**. Dieses Programm wird in der Hoffnung verteilt, dass es nützlich ist, aber OHNE JEGLICHE GEWÄHRLEISTUNG; Einzelheiten stehen in der [GNU Affero General Public License](../LICENSE).
 
-- Basiert auf **SillyTavern** von Cohee, RossAscends, Wolfsblvt und 300+ Mitwirkenden: <https://github.com/SillyTavern/SillyTavern>
+- Baut auf **SillyTavern** von Cohee, RossAscends, Wolfsblvt und über 300 Mitwirkenden auf: <https://github.com/SillyTavern/SillyTavern>
 - [TavernAI](https://github.com/TavernAI/TavernAI-v1) 1.2.8 von Humi (MIT-Lizenz)
-- Teile von CncAnons TavernAITurbo-Mod werden mit Genehmigung verwendet
+- Teile von CncAnons TavernAITurbo-Mod werden mit Erlaubnis verwendet
 - Visual Novel Mode inspiriert von [PepperTaco](https://github.com/peppertaco/Tavern/)
-- Noto-Sans-Schriftart von Google (OFL-Lizenz)
+- Schriftart Noto Sans von Google (OFL-Lizenz)
 - Lexer/Parser von [Chevrotain](https://github.com/chevrotain/chevrotain) (Apache-2.0)
-- Icon-Theme von [Font Awesome](https://fontawesome.com) (Icons CC BY 4.0, Fonts SIL OFL 1.1, Code MIT)
+- Icon-Theme von [Font Awesome](https://fontawesome.com) (Icons CC BY 4.0, Schriftarten SIL OFL 1.1, Code MIT)
 - Standard-Charakterinhalte von @OtisAlejandro (Seraphina) und @kallmeflocc
 - Docker-Anleitung von [@mrguymiah](https://github.com/mrguymiah) und [@Bronya-Rand](https://github.com/Bronya-Rand)
 - kokoro-js-Bibliothek von [@hexgrad](https://github.com/hexgrad) (Apache-2.0)

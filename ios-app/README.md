@@ -24,7 +24,7 @@ The clip starts at first-run setup and ends on the main screen served by the in-
 
 ## Distribution model
 
-Both CI flavors produce an **unsigned** IPA. Apple's App Store terms conflict with the AGPL free-redistribution requirements, so the app is not published to the App Store, and the project never ships a signed IPA. Users sign it with their own Apple ID via AltStore/SideStore (free Apple IDs expire after 7 days; keeping the Live Activity widget extension consumes 2 App IDs; paid developer accounts last a year). See `docs/guide/ios.md` for the user-facing install guide.
+Both CI flavors produce an **unsigned** IPA. Apple's App Store terms conflict with the AGPL free-redistribution requirements, so the app is not published to the App Store, and the project never ships a signed IPA. Users sign it with their own Apple ID via AltStore/SideStore (free Apple IDs expire after 7 days; keeping the Live Activity widget extension consumes 2 App IDs; paid developer accounts last a year). See `docs/getting-started/clients/ios.md` for the user-facing install guide.
 
 ## Local build
 

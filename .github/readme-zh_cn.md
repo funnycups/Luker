@@ -15,9 +15,9 @@
 [![License](https://img.shields.io/github/license/funnycups/Luker.svg?style=flat)](../LICENSE)
 [![Docs](https://img.shields.io/badge/docs-luker.cups.moe-orange?style=flat)](https://luker.cups.moe/zh-CN/)
 [![Android APK](https://img.shields.io/badge/download-Android%20APK-3ddc84?style=flat&logo=android&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/guide/harmonyos)
+[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/zh-CN/getting-started/clients/harmonyos)
 [![iOS IPA](https://img.shields.io/badge/download-iOS%20IPA-000000?style=flat&logo=apple&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/zh-CN/guide/desktop)
+[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/zh-CN/getting-started/clients/desktop)
 
 </div>
 
@@ -25,172 +25,195 @@
 
 Luker 是一款下一代角色扮演聊天平台。
 
-- 早期剧情的细节，回复时准确引用
-- 多 agent 探索上下文信息、创作正文
-- 与 AI 对话修改角色卡，改动以 diff 逐条批准
-- 扮演中联网查询同人资料、原作设定
+- 早期剧情细节在回复时准确召回
+- 多 agent 探索上下文信息并创作正文
+- 通过自然语言排查请求并修改角色卡、世界书、预设与记忆图，附带行级差异与撤销
+- 扮演中联网查询同人资料与原作设定
 
 ## Luker 是什么
 
-Luker 是一个为大语言模型角色扮演场景专门打造的平台。开箱即用，不需要装第三方扩展，内置了：统一工作台（`Alt+W`）、基于知识图谱的长期记忆、自带可复用技能库与实时运行面板的多智能体场景编排、AI 辅助的角色卡编辑工作台、聊天补全预设助手、局域网同步，以及可在手机上运行完整后端的原生 Android 应用。
+Luker 是面向大语言模型角色扮演场景打造的综合平台。开箱内置自适应 **Lens** 主题、统一**工作台**与全能 **AI 问问**、基于知识图谱的长期记忆、带可复用技能库与实时运行面板的多智能体编排、**CardApp Studio**、对话式图像生成与自动配图、局域网与加密 S3 同步，以及将完整后端内嵌于本地运行的原生桌面与移动客户端，均无需安装第三方扩展。
 
-Luker 基于 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 深度重构而来，与其保持**双向 100% 数据兼容**。角色卡、世界书、预设、聊天记录均可以在两者之间无损搬迁，零迁移成本。
+Luker 基于 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 深度重构，与其保持**双向 100% 数据兼容**。角色卡、世界书、预设与聊天记录均可在两者之间无损迁移。
 
 ## 核心亮点
 
-### 工作台 —— 在一个窗口里排查与迭代调优
+### 工作台 —— 在一个窗口里配置、排查与管理
 
-按 `Alt+W`、从魔杖菜单打开或点击右下角常驻入口进入**工作台**：查看最近一次提示词的 token 分解与零 AI 本地小建议，向只读诊断助手「问问」排查报错或回复跑偏的原因，并在同一对话流中通过差异清单和撤销记录修改预设、角色卡、世界书、记忆结构与编排方案。
+按 `Alt+W`、点击顶栏**工作台**按钮或从魔杖菜单进入**工作台**，可在**简易版**的一键开箱方案与健康检查，以及**进阶版**的提示词 token 分解、本地小建议、集中式 **API 与预设**管理、配置快照备份与跨刷新撤销之间自由切换，并嵌入记忆图、编排与图像生成完整工作区。
 
-→ [工作台文档](https://luker.cups.moe/zh-CN/features/workbench)
+<img alt="工作台总览：展示提示词 token 分布、本地建议与嵌入工作区" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/01-overview.png" width="720">
+
+→ [工作台文档](https://luker.cups.moe/zh-CN/advanced/workbench/)
+
+### AI 问问 —— 在同一对话中实时排障并修改各类配置
+
+内置于**工作台**，并可从角色卡编辑器、世界书、预设工具栏的 **AI** 按钮或编排悬浮**运行面板**一键直达。**AI 问问**按需读取原始模型请求、前后端日志、免上游请求的提示词模拟与实时页面状态，并以自然语言直接编辑角色卡、世界书、对话补全预设、正则脚本、记忆图、多 agent 编排与 Skill，每次写入均附带可展开的行级差异卡片与跨刷新三路无损**撤销**。
+
+![AI 问问演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ai-assistant-demo.gif)
+
+→ [AI 问问文档](https://luker.cups.moe/zh-CN/advanced/workbench/ai-assistant)
 
 ### 记忆图 —— 让角色真的记得住
 
-一套基于知识图谱的长期记忆。聊天内容会被提取成带类型的节点（角色、地点、事件、剧情线），节点之间互相连边。回复前，召回环节会在图上游走，把最相关的记忆注入上下文——主角返回先前到访的地点时，长期没有登场的早期角色会被回忆起来。
+基于知识图谱的长期记忆。聊天内容提取为带类型的关联节点，覆盖角色、地点、事件与剧情线。回复前，通过 LLM 召回或 RAG 召回在图上游走并注入最相关的记忆——主角返回先前到访的地点时，长期未登场的早期角色与细节会被准确回忆起来。
 
 ![记忆图演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/memory-graph-demo.gif)
 
-→ [记忆图文档](https://luker.cups.moe/zh-CN/features/memory-graph)
+→ [记忆图文档](https://luker.cups.moe/zh-CN/advanced/memory-graph)
 
-### 多智能体编排 —— 多 agent 探索上下文信息、创作正文
+### 多智能体编排 —— 多 agent 探索上下文信息并创作正文
 
-可自由配置的多 agent 先行执行，写作 LLM 随后接手：distiller 压缩最近上下文，planner 草拟接下来的剧情，critic 做最后审校。最终回复出来的同时，附带可展开检查的运行时 trace。执行模式任选：Spec（固定流水线）、单 Agent、Agenda（流程动态派发 agent）、Loop（单一 agent 进行循环迭代）、Director（主 agent 与子 agent 团队探索上下文信息、创作正文）。
+可自由配置的 agent 团队先行探索上下文并协作规划：侦察 agent 查阅世界书与剧情线索，规划 agent 梳理场景走向，审校 agent 把关口吻与连贯性。运行进度实时流式展示在悬浮**运行面板**中，完整运行轨迹记录在**工作台 → 编排**中。支持 **Spec**、**单 Agent**、**Agenda**、**Loop** 与 **Director** 执行模式。
 
 ![多智能体编排演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/orchestrator-demo.gif)
 
-→ [多智能体编排文档](https://luker.cups.moe/zh-CN/features/orchestrator/)
+→ [多智能体编排文档](https://luker.cups.moe/zh-CN/advanced/orchestrator/)
 
 ### 技能 —— 按需读取的可复用知识包
 
-agent 按需读取的可复用知识包：写作规则、口吻约定、反八股清单。格式兼容 Anthropic Claude Skills。编排器默认的 Director profile 自带内置技能，技能还可以随角色卡或预设一起分发。
+agent 按需读取的可复用知识包，用于沉淀写作规则、口吻约定与反八股清单，格式兼容 Anthropic Claude Skills。编排器默认 Director 配置与工作台 AI 问问均自带内置技能，技能还可随角色卡或预设分发。
 
 <img alt="技能管理器：已安装与内置技能" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/skills/manager-installed-tab.png" width="720">
 
-→ [技能文档](https://luker.cups.moe/zh-CN/features/skills/)
+→ [技能文档](https://luker.cups.moe/zh-CN/advanced/skills/)
 
-### CardApp Studio 与角色卡编辑助手 —— 通过和 AI 对话来编辑角色卡
+### CardApp Studio —— 构建交互式角色卡
 
-在**工作台**中直接通过对话修改角色卡和世界书，或打开专为带 **CardApp**（内嵌在角色卡里的迷你应用）的卡片设计的 **CardApp Studio**：集成了 CodeMirror 6 代码编辑器、AI 聊天面板、文件树、实时预览、历史记录，改动均以 diff 形式逐条批准。
+日常角色卡与世界书编辑直接在**工作台 → AI 问问**完成；构建内嵌于角色卡的交互式 **CardApp** 时，打开全屏 **CardApp Studio**，集成 CodeMirror 6 代码编辑器、AI 对话面板、文件树、实时预览、提交历史与逐条 diff 审批。
 
 ![CardApp Studio 演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/cardapp-studio-demo.gif)
 
-→ [角色卡编辑助手](https://luker.cups.moe/zh-CN/features/card-editor/) · [CardApp Studio](https://luker.cups.moe/zh-CN/features/card-editor/studio)
+→ [CardApp 概览](https://luker.cups.moe/zh-CN/advanced/cardapp/) · [CardApp Studio](https://luker.cups.moe/zh-CN/advanced/cardapp/studio)
 
-### 聊天补全预设助手 —— 通过描述构建预设
+### 图像生成与画室 —— 对话式生图与正文自动配图
 
-在**工作台 → AI 迭代 → 预设**（或点击预设工具栏的魔杖按钮）告诉助手你想让某个聊天补全预设做什么，它会与你迭代改进，改动以 diff 形式供你审阅，直至符合预期——读取参数、编辑提示词条目、与参考预设对比，并抽取可复用的技能。
+在角色扮演中自动生成场景插图，或在**工作台 → 图像生成**画室中以参考图和多轮对话自由创作，并借助全局共享**角色库**保持角色外观在不同场景下的一致性。
 
-<img alt="聊天补全预设助手" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png" width="720">
+<img alt="工作台内的图像生成画室" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/image-generation/03-workbench-studio-gallery.png" width="720">
 
-→ [聊天补全预设助手文档](https://luker.cups.moe/zh-CN/features/preset-assistant)
+→ [图像生成文档](https://luker.cups.moe/zh-CN/extensions/image-generation)
+
+### Lens 主题与阅读排版 —— 专为长篇阅读打磨
+
+默认内置 **Lens** 主题，提供 Night、Mist、Ink、Paper 与 Auto 配色方案，配合按角色自定义的阅读排版、实时预览以及跨设备同步的本地与在线字体库。
+
+<img alt="Lens 主题与阅读排版设置" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/themes/01-theme-picker.png" width="720">
+
+→ [主题文档](https://luker.cups.moe/zh-CN/core/settings/themes)
 
 ### 原生 Android 应用 —— 把整个平台装进手机
 
-Luker 的后端**内嵌于** Android 应用运行。安装 APK 并打开，即可在一部设备上获得完整的服务端与界面——无需 Termux、无需手动安装 Node、无需端口转发。首次启动界面支持备份 ZIP 导入，迁移便捷。
+Luker 后端**内嵌于** Android 应用运行。安装 APK 并打开，即可在单台设备上获得完整的服务端与界面——无需 Termux、无需手动安装 Node、无需端口转发。首次启动界面支持导入备份 ZIP。
 
 ![Android APK 演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/android-apk-demo.gif)
 
-→ [Android 应用指南](https://luker.cups.moe/zh-CN/guide/android)
+→ [Android 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/android)
 
 ### 原生 HarmonyOS 应用 —— 把整个平台装进设备
 
-Luker 的后端同样**内嵌于** HarmonyOS 应用运行。用 DevEco Studio 从源码构建 HAP，再用自己的华为开发者账号签名并安装，即可在一部设备上获得完整的服务端与界面——无需终端工具、无需手动安装 Node。
+Luker 后端同样**内嵌于** HarmonyOS 应用运行。使用 DevEco Studio 从源码构建 HAP，以华为开发者账号签名并安装，即可在单台设备上运行完整的服务端与界面。
 
 ![HarmonyOS 演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/harmonyos-demo.gif)
 
-→ [HarmonyOS 应用指南](https://luker.cups.moe/zh-CN/guide/harmonyos)
+→ [HarmonyOS 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/harmonyos)
 
 ### 原生 iOS 应用 —— 把整个平台装进 iPhone 与 iPad
 
-Luker 的后端同样**内嵌于** iOS 应用运行。安装未签名 IPA，用 AltStore 或 SideStore 以你自己的 Apple ID 签名，即可在一部设备上获得完整的服务端与界面——无需终端、无需手动安装 Node、无需端口转发。
+Luker 后端同样**内嵌于** iOS 应用运行。下载未签名 IPA，通过 AltStore 或 SideStore 使用个人 Apple ID 签名，即可在单台设备上运行完整的服务端与界面。
 
 ![iOS 演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ios-demo.gif)
 
-→ [iOS 应用指南](https://luker.cups.moe/zh-CN/guide/ios)
+→ [iOS 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/ios)
 
 ### 原生桌面应用 —— Windows、macOS、Linux
 
-Luker 的后端同样**内嵌于**打包好的桌面应用运行。从 Releases 下载对应平台的安装包或压缩包，打开，在 macOS 与 Windows 上放行首次启动的安全提示，即可在原生窗口中运行完整的服务端与界面——无需终端、无需手动安装 Node、无需端口转发。
+Luker 后端同样**内嵌于**打包好的桌面应用运行。从 Releases 下载对应平台的安装包或压缩包并打开，即可在原生窗口中运行完整的服务端与界面。
 
-→ [桌面版应用指南](https://luker.cups.moe/zh-CN/guide/desktop)
+![原生桌面应用演示](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/desktop-app-demo.gif)
+
+→ [桌面端应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/desktop)
 
 ### 搜索插件 —— 角色也能联网搜索
 
-为写作 LLM 提供一个实时联网搜索工具（DuckDuckGo、SearXNG、Brave），或者让搜索作为预请求 agent 在生成前自动执行，把结果写入世界书。这些结果来自真正的搜索引擎，而非训练语料中的记忆。
+为写作模型提供 DuckDuckGo、SearXNG、Brave 等实时联网搜索工具，或作为预请求 agent 在生成前自动检索并将结果写入世界书。
 
-→ [搜索插件文档](https://luker.cups.moe/zh-CN/features/search-tools)
+→ [搜索插件文档](https://luker.cups.moe/zh-CN/extensions/search-tools)
 
-### 局域网同步
+### 局域网与 S3 同步
 
-同一局域网内两台 Luker 实例互相配对，聊天记录、角色卡、世界书、设置在两者之间自动同步。桌面端和手机端保持一致，不用推任何东西到云上。
+配对同一局域网内的两台 Luker 实例，或通过加密 S3 兼容对象存储同步所选聊天记录、角色卡、世界书与设置，让桌面端与移动端保持一致。
 
-→ [局域网同步指南](https://luker.cups.moe/zh-CN/improvements/lan-sync)
+→ [同步总览](https://luker.cups.moe/zh-CN/operations/sync/) · [局域网同步](https://luker.cups.moe/zh-CN/operations/sync/lan-sync) · [S3 同步](https://luker.cups.moe/zh-CN/operations/sync/s3-sync)
 
 ### 聊天合并与拆分
 
-任意位置拆分长聊天，或将聊天合并；分支历史保持一致。适用于剧情失控、希望保留精彩片段并拆分另开分支的场景。
+在任意楼层拆分长聊天，或将多段聊天合并为一条对话，分支历史保持一致。
 
 <img alt="聊天合并与拆分" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/chat-merge-split/07-split-dialog-three-segments.png" width="720">
 
-→ [聊天管理](https://luker.cups.moe/zh-CN/basics/chat-management)
+→ [聊天合并与拆分](https://luker.cups.moe/zh-CN/core/chat/merge-split)
 
 ### TTS NPC 对白归属
 
-开启 TTS 之后，回复里的引号台词均可以用说话者自己的声音念出来。后台会有一个 AI 环节判断台词归属——它发现的 NPC 会自动出现在语音映射里；你事先手动加进去的名字，从首次播放起就能被识别。
+开启 TTS 后，回复中的引号台词均可以说话者各自的声线朗读。后台识别每句台词的说话人，自动将新发现的 NPC 加入语音映射；提前添加的名称从首次播放起即可识别。
 
-<img alt="消息里台词旁的播放按钮" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/tts-npc-attribution/03-inline-buttons-zoom.png" width="678">
+<img alt="消息中台词旁的播放按钮" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/tts-npc-attribution/03-inline-buttons-zoom.png" width="678">
 
-→ [TTS NPC 对白归属](https://luker.cups.moe/zh-CN/features/tts-npc-attribution)
+→ [TTS NPC 对白归属](https://luker.cups.moe/zh-CN/extensions/tts/npc-attribution)
 
 ### 换模型不必重配提示词
 
-SillyTavern 中 API 连接与聊天补全预设是联动的，切换模型会连带变更你的提示词配置。Luker 把两者解耦：换模型不用重新配提示词，换预设不用重新填 API key。
+SillyTavern 中 API 连接与聊天补全预设联动，切换模型会连带变更提示词配置。Luker 将两者解耦：切换模型保持提示词配置不变，切换预设不改动 API 凭据。
+
+→ [预设解耦](https://luker.cups.moe/zh-CN/operations/architecture/preset-decoupling)
 
 ### 关掉标签页，回复照样在写
 
-生成在后端运行，通过 WebSocket 流式推送给界面。刷新标签页、合上笔记本盖、丢失 Wi-Fi——后端上的这次回复会继续写下去，你回来的那一刻自动重连到界面。没有丢失，没有重启。
+生成任务在后端执行，通过 WebSocket 流式推送给界面。刷新标签页、合上笔记本或切换网络时，后端持续完成生成并在回到页面后自动重连。
 
-→ [后端存储与生命周期](https://luker.cups.moe/zh-CN/improvements/backend-storage)
+→ [后端实时存储](https://luker.cups.moe/zh-CN/operations/architecture/backend-storage)
 
 ---
 
-此外还有一长串小便利功能：预设与提示词的分组、角色卡携带的人设、撤销 Toast、能看到世界书条目因何激活的追踪、从各提供商实时拉取的模型列表。详见[文档](https://luker.cups.moe/zh-CN/)。
+此外还提供预设与提示词分组、角色卡绑定预设与人设、撤销 Toast、世界书激活链路追踪、请求检查器与提供商实时模型列表等实用能力。详见[文档](https://luker.cups.moe/zh-CN/)。
 
 ## 界面截图
 
 <table>
   <tr>
+    <td width="50%"><img alt="工作台 AI 问问：行级差异与撤销" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/02-ai-assistant.png"></td>
     <td width="50%"><img alt="记忆图检查器" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/memory-graph/memory-graph-view.png"></td>
-    <td width="50%"><img alt="多智能体编排运行时 trace" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
   </tr>
   <tr>
+    <td width="50%"><img alt="多智能体编排运行轨迹" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
     <td width="50%"><img alt="CardApp Studio 工作台" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/cardapp-studio/studio-overview.png"></td>
-    <td width="50%"><img alt="聊天补全预设助手" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png"></td>
   </tr>
 </table>
 
 ## 开始使用
 
-- **桌面（Node.js）** —— `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`。需要 Node.js 24 或更新版本。→ [快速开始](https://luker.cups.moe/zh-CN/guide/getting-started)
-- **桌面版应用** —— 从 [Releases](https://github.com/funnycups/Luker/releases) 页面下载对应平台的安装包或压缩包，安装即用。→ [桌面版应用指南](https://luker.cups.moe/zh-CN/guide/desktop)
-- **Android APK** —— 从 [Releases](https://github.com/funnycups/Luker/releases) 页面下载最新签名 APK，安装即用。→ [Android 应用指南](https://luker.cups.moe/zh-CN/guide/android)
-- **HarmonyOS HAP** —— 从源码构建未签名 HAP，用华为开发者账号签名后安装。→ [HarmonyOS 应用指南](https://luker.cups.moe/zh-CN/guide/harmonyos)
-- **Docker** —— 用仓库根目录的 compose 文件执行 `docker compose up`。→ [快速开始](https://luker.cups.moe/zh-CN/guide/getting-started)
+- **桌面（Node.js）** —— `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`，需要 Node.js 24 或更新版本。→ [快速开始](https://luker.cups.moe/zh-CN/getting-started/quick-start)
+- **桌面端应用** —— 从 [Releases](https://github.com/funnycups/Luker/releases) 页面下载对应平台的安装包或压缩包并安装。→ [桌面端应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/desktop)
+- **Android APK** —— 从 [Releases](https://github.com/funnycups/Luker/releases) 页面下载最新签名 APK 并安装。→ [Android 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/android)
+- **iOS IPA** —— 从 [Releases](https://github.com/funnycups/Luker/releases) 页面下载未签名 IPA，使用 AltStore 或 SideStore 签名安装。→ [iOS 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/ios)
+- **HarmonyOS HAP** —— 从源码构建未签名 HAP，使用华为开发者账号签名后安装。→ [HarmonyOS 应用指南](https://luker.cups.moe/zh-CN/getting-started/clients/harmonyos)
+- **Docker** —— 使用仓库根目录的 compose 文件执行 `docker compose up`。→ [快速开始](https://luker.cups.moe/zh-CN/getting-started/quick-start)
 
 ## 从 SillyTavern 迁移过来？
 
-Luker 与 SillyTavern 保持双向 100% 数据兼容。把 `data/` 目录整个拷过来即可——角色卡、世界书、预设、聊天记录、人设、设置全部无损。全局第三方扩展存放在 `data/` 之外，位于 `public/scripts/extensions/third-party/`，需要单独复制。想回去也是一样，反向拷回来；Luker 独家数据（记忆图、多智能体编排配置）存在独立状态文件里，SillyTavern 会自动忽略。**迁移前无论如何都请先做备份。**
+Luker 与 SillyTavern 保持双向 100% 数据兼容。将 `data/` 目录完整复制过来即可迁移角色卡、世界书、预设、聊天记录、人设与设置；全局第三方扩展位于 `public/scripts/extensions/third-party/`，需单独复制。Luker 独有数据保存在独立状态文件中，SillyTavern 会自动忽略。**迁移前请务必先做备份。**
 
-→ [迁移指南](https://luker.cups.moe/zh-CN/guide/migration)
+→ [迁移指南](https://luker.cups.moe/zh-CN/getting-started/migration/from-sillytavern)
 
 ## 社区与反馈
 
-- Bug 反馈和功能请求：[GitHub Issues](https://github.com/funnycups/Luker/issues)
-- 提交 Issue 之前请先阅读文档：[luker.cups.moe](https://luker.cups.moe/zh-CN/)
+- Bug 反馈与功能请求：[GitHub Issues](https://github.com/funnycups/Luker/issues)
+- 提交 Issue 前请先查阅文档：[luker.cups.moe](https://luker.cups.moe/zh-CN/)
 
 ## 参与贡献
 
-欢迎 PR。请先阅读 [CONTRIBUTING.md](../CONTRIBUTING.md)；提交 Issue 之前请先检索是否已有相同问题。
+欢迎 PR。请先阅读 [CONTRIBUTING.md](../CONTRIBUTING.md)；提交 Issue 前请先检索是否已有相同问题。
 
 ## 许可与鸣谢
 

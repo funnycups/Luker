@@ -15,9 +15,9 @@
 [![License](https://img.shields.io/github/license/funnycups/Luker.svg?style=flat)](../LICENSE)
 [![Docs](https://img.shields.io/badge/docs-luker.cups.moe-orange?style=flat)](https://luker.cups.moe)
 [![Android APK](https://img.shields.io/badge/download-Android%20APK-3ddc84?style=flat&logo=android&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/guide/harmonyos)
+[![HarmonyOS HAP](https://img.shields.io/badge/build-HarmonyOS%20HAP-000000?style=flat)](https://luker.cups.moe/getting-started/clients/harmonyos)
 [![iOS IPA](https://img.shields.io/badge/download-iOS%20IPA-000000?style=flat&logo=apple&logoColor=white)](https://github.com/funnycups/Luker/releases)
-[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/guide/desktop)
+[![Desktop app](https://img.shields.io/badge/download-Windows%2C%20macOS%20%26%20Linux-0078d4?style=flat)](https://luker.cups.moe/getting-started/clients/desktop)
 
 </div>
 
@@ -25,72 +25,90 @@
 
 Luker は次世代のロールプレイチャットプラットフォームです。
 
-- 序盤の物語の細部を、必要な場面で正確に引用する
+- 序盤の物語の細部を、必要な場面で正確に想起する
 - 複数のエージェントがコンテキストを探索し、メッセージ本文を執筆する
-- AI と対話してキャラクターカードを編集し、変更は diff で一つずつ承認する
+- 自然言語でリクエストを診断し、キャラクターカード・ワールド情報・プリセット・記憶を行単位の diff と元に戻す機能付きで編集する
 - ロールプレイ中に Web で二次創作資料や原作設定を調べる
 
 ## Luker とは
 
-Luker は大規模言語モデルとのロールプレイのために専用設計された環境です。統合ワークベンチ（`Alt+W`）、グラフベースの長期記憶、再利用できるスキルライブラリとライブ実行パネルを備えたマルチエージェント場面プランナー、AI 支援のキャラクターカードスタジオ、Preset Assistant、ネイティブな LAN Sync、そしてバックエンド全体をスマートフォン上で動かせる本物の Android アプリを搭載。すべてが 1 回のインストールに収まっており、サードパーティの拡張機能は必要ありません。
+Luker は大規模言語モデルとのロールプレイのために専用設計された環境です。アダプティブな **Lens** テーマ、**AI Assistant** を内蔵した統合 **Workbench**（`Alt+W`）、グラフベースの長期記憶、再利用できるスキルライブラリとライブ実行パネルを備えたマルチエージェント編排、**CardApp Studio**、自動挿絵付きの画像スタジオ、LAN 同期および暗号化 S3 同期、そしてバックエンド全体をローカルで動かすネイティブデスクトップ・モバイルアプリを搭載。すべてが 1 回のインストールに収まっており、サードパーティの拡張機能は必要ありません。
 
 Luker は [SillyTavern](https://github.com/SillyTavern/SillyTavern) をベースに構築されており、SillyTavern との **100% のデータ互換性**を保っています。キャラクターカード、ワールド情報、プリセット、チャットは双方向にそのまま移行でき、移行コストはゼロです。
 
 ## ハイライト
 
-### Workbench — 1 つのウィンドウで診断と対話型チューニング
+### Workbench — 1 つのウィンドウで設定・診断・管理まで
 
-`Alt+W`、ワンドメニュー、または右下のエントリーピルから **Workbench** を開くと、プロンプトのトークン内訳やローカルの健全性チェック、読み取り専用の診断 Q&A を確認できるほか、プリセット・キャラクターカード・ワールド情報・記憶構造・オーケストレーター構成を diff レビューとロールバック付きで対話的に調整できます。
+`Alt+W`、トップバーのボタン、またはワンドメニューから **Workbench** を開くと、ワンクリックのスターター構成とヘルスチェックを備えた **Easy** モードと、プロンプトのトークン内訳・ローカル診断提案・API とプリセットの一元管理・設定スナップショット・リロードをまたぐ元に戻す履歴・記憶グラフ／オーケストレーター／画像生成の統合ワークスペースを備えた **Expert** モードを自在に切り替えられます。
 
-→ [Workbench のドキュメント](https://luker.cups.moe/features/workbench)
+<img alt="プロンプトトークン内訳・提案・統合ワークスペースを表示した Workbench 概要" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/01-overview.png" width="720">
+
+→ [Workbench のドキュメント](https://luker.cups.moe/advanced/workbench/)
+
+### AI Assistant — リアルタイム診断と自然言語でのあらゆる設定編集
+
+**Workbench** に組み込まれ、キャラクターカード・ワールド情報・プリセット・実行パネルの **AI** ボタンからも直接起動できる **AI Assistant** は、直近の生リクエスト、フロントエンドおよびサーバーログ、プロンプト組み立てシミュレーション、現在の UI 状態を自在に調査します。そのまま同じ会話でキャラクターカード、ワールド情報、チャット補完プリセット、正規表現スクリプト、記憶グラフ、オーケストレーター設定、スキルを編集し、展開可能な行単位の diff カードとリロード後も有効な **Undo** を表示します。
+
+![AI Assistant のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ai-assistant-demo.gif)
+
+→ [AI Assistant のドキュメント](https://luker.cups.moe/advanced/workbench/ai-assistant)
 
 ### Memory Graph — キャラクターが本当に覚えている
 
-知識グラフによる長期記憶です。チャットの内容は、型付きのノード（キャラクター、場所、イベント、プロットライン）とそれらをつなぐリンクに抽出されます。返信の前に想起パスがグラフをたどり、最も関連性の高い記憶を注入します。主人公が以前訪れた場所に戻ると、長く登場していなかった序盤のキャラクターが想起されます。
+知識グラフによる長期記憶です。チャットの内容は、型付きのノード（キャラクター、場所、イベント、プロットライン）とそれらをつなぐリンクに抽出されます。返信の前に LLM または RAG リコールがグラフをたどり、最も関連性の高い記憶を注入します。主人公が以前訪れた場所に戻ると、長く登場していなかった序盤のキャラクターや細部が正確に想起されます。
 
 ![Memory Graph のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/memory-graph-demo.gif)
 
-→ [Memory Graph のドキュメント](https://luker.cups.moe/features/memory-graph)
+→ [Memory Graph のドキュメント](https://luker.cups.moe/advanced/memory-graph)
 
 ### Multi-Agent Orchestrator — 複数のエージェントがコンテキストを探索し、メッセージ本文を執筆する
 
-自由に構成できる複数のエージェントが先に動き、書き手の LLM が引き継ぎます。distiller が直近のコンテキストを圧縮し、planner が次の場面の下書きを作り、critic がレビューします。最終的な返信には、いつでも確認できるランタイムトレースが付いてきます。実行モードから選べます — Spec（固定パイプライン）、Single Agent、Agenda（進行に応じてエージェントを派遣）、Loop（単一のエージェントが完了するまでツール呼び出しを反復処理する）、Director（メインエージェントとサブエージェントチームがコンテキストを探索し、メッセージ本文を執筆する）です。
+自由に構成できるエージェントチームが先行して探索・計画・執筆を担います。スカウトが設定や伏線を確認し、プランナーが場面を設計し、クリティックが口調と整合性を検品します。進行状況はフローティングの **Run Panel** にリアルタイムで表示され、完全な実行トレースが **Workbench → Orchestration** に残ります。**Pipeline (Spec)**、**Single Assistant**、**Dispatch (Agenda)**、**Research Loop**、**Director Team** の各モードから選べます。
 
 ![Orchestrator のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/orchestrator-demo.gif)
 
-→ [Orchestrator のドキュメント](https://luker.cups.moe/features/orchestrator/)
+→ [Orchestrator のドキュメント](https://luker.cups.moe/advanced/orchestrator/)
 
 ### Skills — 必要なときに読み込む再利用可能な知識パック
 
-エージェントが必要なときに読み込む、再利用可能な知識パックです。執筆ルール、口調の取り決め、決まり文句を避けるためのチェックリストなど。フォーマットは Anthropic の Claude Skills と互換性があります。オーケストレーターのデフォルト Director プロファイルにはスキルが同梱されており、スキルはキャラクターカードやプリセットに添えて配布することもできます。
+エージェントが必要なときに読み込む、再利用可能な知識パックです。執筆ルール、口調の取り決め、決まり文句を避けるためのチェックリストなどを収めます。フォーマットは Anthropic の Claude Skills と互換性があります。デフォルトの Director プロファイルや Workbench AI Assistant にスキルが同梱されており、キャラクターカードやプリセットに添えて配布することもできます。
 
 <img alt="インストール済みスキルと同梱スキルを表示したスキルマネージャー" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/skills/manager-installed-tab.png" width="720">
 
-→ [Skills のドキュメント](https://luker.cups.moe/features/skills/)
+→ [Skills のドキュメント](https://luker.cups.moe/advanced/skills/)
 
-### CardApp Studio と AI Card Editor — AI と話しながらカードを編集する
+### CardApp Studio — インタラクティブなキャラクターカードを構築する
 
-**Workbench** 内でキャラクターカードやワールド情報を AI と対話しながら直接編集できるほか、**CardApp**（カード内に埋め込まれたミニアプリ）を含むカード向けには CodeMirror-6 エディター、AI チャットパネル、ファイルツリー、ライブプレビュー、履歴を備えたフル IDE の **CardApp Studio** を利用できます。変更はすべて diff で一つずつ承認できます。
+通常のキャラクターカードやワールド情報の編集は **Workbench → AI Assistant** で直接行え、カード内に埋め込むインタラクティブな **CardApp** の開発には **CardApp Studio** を利用できます。CodeMirror 6 コードエディター、AI アシスタントパネル、ファイルツリー、ライブプレビュー、Git コミット履歴、項目ごとの diff 承認を備えています。
 
 ![CardApp Studio のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/cardapp-studio-demo.gif)
 
-→ [カード編集アシスタント](https://luker.cups.moe/features/card-editor/) · [CardApp Studio](https://luker.cups.moe/features/card-editor/studio)
+→ [CardApp 概要](https://luker.cups.moe/advanced/cardapp/) · [CardApp Studio](https://luker.cups.moe/advanced/cardapp/studio)
 
-### Preset Assistant — 説明からプリセットを構築する
+### 画像生成とスタジオ — 対話型の画像作成とシーン自動挿絵
 
-**Workbench → AI iteration → Preset**（またはプリセットツールバーのワンドアイコン）から、チャット補完プリセットに何をさせたいかをアシスタントに伝えてください。パラメータの読み取り、プロンプト項目の編集、参照プリセットとの比較、再利用可能なスキルの抽出まで、diff を確認しながらあなたと一緒にプリセットを練り上げます。
+ロールプレイ中にシーンの挿絵を自動生成できるほか、**Workbench → Image Studio** で参照画像や複数ターンの対話を使って自由に画像を仕上げられます。共有の **Character Archive** により、場面をまたいでもキャラクターの外見を一貫して保てます。
 
-<img alt="Preset Assistant" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png" width="720">
+<img alt="Workbench 内の Image Studio" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/image-generation/03-workbench-studio-gallery.png" width="720">
 
-→ [Preset Assistant のドキュメント](https://luker.cups.moe/features/preset-assistant)
+→ [画像生成のドキュメント](https://luker.cups.moe/extensions/image-generation)
+
+### Lens テーマと読書タイポグラフィ — 長時間の読書に最適化
+
+**Night**・**Mist**・**Ink**・**Paper**・**Auto** の各パレットを備えた **Lens** テーマを標準搭載。ロールごとの読書タイポグラフィ調整、ライブプレビュー、端末間で同期されるローカル／オンラインフォントライブラリに対応しています。
+
+<img alt="Lens テーマと読書タイポグラフィ設定" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/themes/01-theme-picker.png" width="720">
+
+→ [テーマのドキュメント](https://luker.cups.moe/core/settings/themes)
 
 ### ネイティブ Android APK — プラットフォーム全体をスマートフォンに
 
-Luker のバックエンドは Android アプリの*中*で動きます。APK をインストールして開けば、1 台の端末で完全なサーバーと UI が手に入ります。Termux も、手動での Node インストールも、ポートフォワーディングも不要です。初回起動画面ではバックアップ ZIP をインポートできるので、移行も苦になりません。
+Luker のバックエンドは Android アプリの*中*で動きます。APK をインストールして開けば、1 台の端末で完全なサーバーと UI が手に入ります。Termux も、手動での Node インストールも、ポートフォワーディングも不要です。初回起動画面ではバックアップ ZIP をインポートできます。
 
 ![Android APK のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/android-apk-demo.gif)
 
-→ [Android アプリガイド](https://luker.cups.moe/guide/android)
+→ [Android アプリガイド](https://luker.cups.moe/getting-started/clients/android)
 
 ### ネイティブ HarmonyOS アプリ — プラットフォーム全体を端末に
 
@@ -98,7 +116,7 @@ Luker のバックエンドは HarmonyOS アプリの*中*でも動きます。D
 
 ![HarmonyOS のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/harmonyos-demo.gif)
 
-→ [HarmonyOS アプリガイド](https://luker.cups.moe/guide/harmonyos)
+→ [HarmonyOS アプリガイド](https://luker.cups.moe/getting-started/clients/harmonyos)
 
 ### ネイティブ iOS アプリ — プラットフォーム全体を iPhone と iPad に
 
@@ -106,103 +124,108 @@ Luker のバックエンドは iOS アプリの*中*でも動きます。署名�
 
 ![iOS のデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/ios-demo.gif)
 
-→ [iOS アプリガイド](https://luker.cups.moe/guide/ios)
+→ [iOS アプリガイド](https://luker.cups.moe/getting-started/clients/ios)
 
 ### ネイティブデスクトップアプリ — Windows、macOS、Linux
 
-Luker のバックエンドはパッケージ化されたデスクトップアプリの*中*でも動きます。Releases からお使いのプラットフォーム向けのインストーラーまたはアーカイブを入手して開き、macOS と Windows では初回起動時のセキュリティ警告を許可すれば、完全なサーバーと UI がネイティブウィンドウで動作します。ターミナルも、手動での Node インストールも、ポートフォワーディングも不要です。
+Luker のバックエンドはパッケージ化されたデスクトップアプリの*中*でも動きます。Releases からお使いのプラットフォーム向けのインストーラーまたはアーカイブを入手して開けば、完全なサーバーと UI がネイティブウィンドウで動作します。
 
-→ [デスクトップアプリガイド](https://luker.cups.moe/guide/desktop)
+![デスクトップアプリのデモ](https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/branding/desktop-app-demo.gif)
+
+→ [デスクトップアプリガイド](https://luker.cups.moe/getting-started/clients/desktop)
 
 ### Search Tools — キャラクターが Web を検索できる
 
 書き手の LLM にリアルタイムの Web 検索ツール（DuckDuckGo、SearXNG、Brave）を持たせるか、生成前に検索エージェントを実行して、返信が始まる前に結果をワールド情報へ書き込ませることができます。本物の検索エンジンによる結果であり、学習データの記憶ではありません。
 
-→ [Search Tools のドキュメント](https://luker.cups.moe/features/search-tools)
+→ [Search Tools のドキュメント](https://luker.cups.moe/extensions/search-tools)
 
-### LAN Sync
+### LAN 同期と S3 同期
 
-同じネットワーク上にある 2 つの Luker インスタンスをペアリングできます。チャット、カード、ワールド情報、設定が両者の間で同期されるので、デスクトップとスマートフォンが歩調を合わせたまま、クラウドには何もアップロードする必要がありません。
+同じネットワーク上にある 2 つの Luker インスタンスをペアリングするか、暗号化された S3 互換オブジェクトストレージ経由で同期できます。チャット、カード、ワールド情報、設定をデスクトップとモバイル間で常に最新に保てます。
 
-→ [LAN Sync ガイド](https://luker.cups.moe/improvements/lan-sync)
+→ [同期の概要](https://luker.cups.moe/operations/sync/) · [LAN 同期](https://luker.cups.moe/operations/sync/lan-sync) · [S3 同期](https://luker.cups.moe/operations/sync/s3-sync)
 
 ### チャットの結合と分割
 
-長いチャットを任意のターンで分割したり、チャットを結合したりできます。分岐履歴は一貫したまま保たれます。場面が収拾つかなくなって、残りを失わずに面白い部分だけを分岐させたいときに便利です。
+長いチャットを任意のターンで分割したり、チャットを結合したりできます。分岐履歴は一貫したまま保たれます。
 
 <img alt="チャットの結合と分割" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/chat-merge-split/07-split-dialog-three-segments.png" width="720">
 
-→ [チャット管理](https://luker.cups.moe/basics/chat-management)
+→ [チャットの結合と分割](https://luker.cups.moe/core/chat/merge-split)
 
 ### TTS による NPC セリフの話者割り当て
 
-TTS を有効にすると、返信内の引用されたセリフをそれぞれの話者の声で再生できます。バックグラウンド処理がセリフの話者を割り出します — 検出された NPC はボイスマップに自動で追加され、あらかじめ登録しておいた名前は最初の再生から認識されます。
+TTS を有効にすると、返信内の引用されたセリフをそれぞれの話者の声で再生できます。バックグラウンド処理がセリフの話者を割り出し、検出された NPC はボイスマップに自動で追加されます。あらかじめ登録しておいた名前は最初の再生から認識されます。
 
 <img alt="チャットメッセージ内のセリフの再生ボタン" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/tts-npc-attribution/03-inline-buttons-zoom.png" width="678">
 
-→ [TTS による NPC セリフの話者割り当て](https://luker.cups.moe/features/tts-npc-attribution)
+→ [TTS による NPC セリフの話者割り当て](https://luker.cups.moe/extensions/tts/npc-attribution)
 
 ### モデルを変えても、プロンプト設定はそのまま
 
 SillyTavern では API 接続とチャット補完プリセットが一体で動くため、モデルを切り替えるとプロンプト設定も一緒に引っ張られます。Luker はこの 2 つを分離しました。プロンプト設定を組み直さずにモデルを差し替え、API キーに触れずにプリセットを差し替えられます。
 
+→ [プリセット分離](https://luker.cups.moe/operations/architecture/preset-decoupling)
+
 ### タブを閉じても、返信は書き続けられる
 
 生成はバックエンド上で実行され、WebSocket で UI にストリーミングされます。タブを再読み込みしても、ノートパソコンの蓋を閉じても、Wi-Fi が切れても、返信はサーバー上で書き続けられ、戻ってきた瞬間に UI へ再接続します。失われるものも、やり直すものもありません。
 
-→ [バックエンドのストレージとライフサイクル](https://luker.cups.moe/improvements/backend-storage)
+→ [バックエンドのストレージとライフサイクル](https://luker.cups.moe/operations/architecture/backend-storage)
 
 ---
 
-その仕上げとして、プリセットやプロンプトのグループ化、キャラクターカードに同梱されるペルソナ、元に戻すトースト、どのワールド情報エントリがなぜ発火したかのトレース、各プロバイダーからライブで取得するモデルリストなど、小さな便利機能が数多く揃っています。これらについては[ドキュメント](https://luker.cups.moe)を参照してください。
+その仕上げとして、プリセットやプロンプトのグループ化、キャラクターカードに同梱されるペルソナとプリセット、元に戻すトースト、ワールド情報の発火トレース、ライブの Request Inspector、各プロバイダーからリアルタイム取得するモデルリストなど、便利な機能が数多く揃っています。詳細は[ドキュメント](https://luker.cups.moe)を参照してください。
 
 ## スクリーンショット
 
 <table>
   <tr>
+    <td width="50%"><img alt="行単位の diff と Undo を備えた Workbench AI Assistant" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/workbench/02-ai-assistant.png"></td>
     <td width="50%"><img alt="Memory Graph インスペクター" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/memory-graph/memory-graph-view.png"></td>
-    <td width="50%"><img alt="Orchestrator のランタイムトレース" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
   </tr>
   <tr>
+    <td width="50%"><img alt="Workbench 内の Orchestrator 実行トレース" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/orchestrator/orch-runtime-trace.png"></td>
     <td width="50%"><img alt="CardApp Studio のワークスペース" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/cardapp-studio/studio-overview.png"></td>
-    <td width="50%"><img alt="Preset Assistant" src="https://raw.githubusercontent.com/funnycups/Luker/release/docs/public/images/preset-assistant/cpa-overview.png"></td>
   </tr>
 </table>
 
 ## はじめに
 
-- **デスクトップ（Node.js）** — `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`。Node.js 24 以降が必要です。→ [はじめに](https://luker.cups.moe/guide/getting-started)
-- **デスクトップアプリ** — Releases ページからお使いのプラットフォーム向けのインストーラーまたはアーカイブを入手してインストールしてください。→ [デスクトップアプリガイド](https://luker.cups.moe/guide/desktop)
-- **Android APK** — [Releases](https://github.com/funnycups/Luker/releases) ページから最新の署名済み APK を入手してインストールしてください。→ [Android アプリガイド](https://luker.cups.moe/guide/android)
-- **HarmonyOS HAP** — ソースから未署名 HAP をビルドし、ご自身の Huawei 開発者アカウントで署名してインストールしてください。→ [HarmonyOS アプリガイド](https://luker.cups.moe/guide/harmonyos)
-- **Docker** — リポジトリルートにある compose ファイルを使って `docker compose up`。→ [はじめに](https://luker.cups.moe/guide/getting-started)
+- **デスクトップ（Node.js）** — `git clone https://github.com/funnycups/Luker.git && cd Luker && npm install && node server.js`。Node.js 24 以降が必要です。→ [クイックスタート](https://luker.cups.moe/getting-started/quick-start)
+- **デスクトップアプリ** — [Releases](https://github.com/funnycups/Luker/releases) ページからお使いのプラットフォーム向けのインストーラーまたはアーカイブを入手してインストールしてください。→ [デスクトップアプリガイド](https://luker.cups.moe/getting-started/clients/desktop)
+- **Android APK** — [Releases](https://github.com/funnycups/Luker/releases) ページから最新の署名済み APK を入手してインストールしてください。→ [Android アプリガイド](https://luker.cups.moe/getting-started/clients/android)
+- **iOS IPA** — [Releases](https://github.com/funnycups/Luker/releases) ページから未署名 IPA を入手し、AltStore または SideStore で署名してインストールしてください。→ [iOS アプリガイド](https://luker.cups.moe/getting-started/clients/ios)
+- **HarmonyOS HAP** — ソースから未署名 HAP をビルドし、ご自身の Huawei 開発者アカウントで署名してインストールしてください。→ [HarmonyOS アプリガイド](https://luker.cups.moe/getting-started/clients/harmonyos)
+- **Docker** — リポジトリルートにある compose ファイルを使って `docker compose up`。→ [クイックスタート](https://luker.cups.moe/getting-started/quick-start)
 
 ## SillyTavern からの移行
 
-Luker は SillyTavern と双方向で 100% データ互換です。`data/` フォルダーをコピーすればそれで完了 — キャラクターカード、ワールド情報、プリセット、チャット、ペルソナ、設定すべて。グローバルなサードパーティの拡張機能は `data/` の外、`public/scripts/extensions/third-party/` に保存されるため、別途コピーしてください。戻したくなったら、逆方向にコピーするだけです。Luker 独自のデータ（Memory Graph、オーケストレーターの設定）は別の状態ファイルに入っており、SillyTavern はそれを無視します。**移行する前に、いずれにせよバックアップを。**
+Luker は SillyTavern と双方向で 100% のデータ互換性があります。`data/` フォルダーを丸ごとコピーするだけで完了します — カード、ワールド情報、プリセット、チャット、ペルソナ、設定すべてそのままです。グローバルなサードパーティ拡張は `data/` の外にある `public/scripts/extensions/third-party/` に保存されているため、別途コピーしてください。元に戻したくなったら逆方向にコピーするだけです。Luker 独自のデータ（記憶グラフ、オーケストレーター設定）は別の状態ファイルに保存され、SillyTavern 側では無視されます。**移行前には念のため必ずバックアップを取ってください。**
 
-→ [移行ガイド](https://luker.cups.moe/guide/migration)
+→ [移行ガイド](https://luker.cups.moe/getting-started/migration/from-sillytavern)
 
 ## コミュニティとフィードバック
 
-- バグ報告・機能リクエスト：[GitHub Issues](https://github.com/funnycups/Luker/issues)
-- Issue を作成する前にドキュメントをお読みください：[luker.cups.moe](https://luker.cups.moe)
+- バグ報告と機能リクエスト：[GitHub Issues](https://github.com/funnycups/Luker/issues)
+- Issue を立てる前にドキュメントをご確認ください：[luker.cups.moe](https://luker.cups.moe)
 
 ## コントリビューション
 
-プルリクエスト歓迎です。[CONTRIBUTING.md](../CONTRIBUTING.md) をご覧ください。新しい Issue を立てる前に、既存の Issue を検索してください。
+プルリクエストを歓迎します。[CONTRIBUTING.md](../CONTRIBUTING.md) を参照し、新しく Issue を立てる前に既存の Issue を検索してください。
 
 ## ライセンスとクレジット
 
-**AGPL-3.0** の下でライセンスされています。本プログラムは有用であることを願って配布されていますが、いかなる保証も伴いません。詳しくは [GNU Affero General Public License](../LICENSE) をご覧ください。
+**AGPL-3.0** ライセンスの下で公開されています。本プログラムは有用であることを願って配布されますが、無保証です。詳細は [GNU Affero General Public License](../LICENSE) を参照してください。
 
-- **SillyTavern** をベースに構築 — Cohee、RossAscends、Wolfsblvt ほか 300 人以上のコントリビューターによる：<https://github.com/SillyTavern/SillyTavern>
-- [TavernAI](https://github.com/TavernAI/TavernAI-v1) 1.2.8 by Humi（MIT License）
-- CncAnon の TavernAITurbo mod の一部を許可を得て使用
-- Visual Novel Mode は [PepperTaco](https://github.com/peppertaco/Tavern/) に着想を得たものです
+- **SillyTavern** を基盤に構築（Cohee、RossAscends、Wolfsblvt、および 300 人以上のコントリビューター）：<https://github.com/SillyTavern/SillyTavern>
+- [TavernAI](https://github.com/TavernAI/TavernAI-v1) 1.2.8 by Humi（MIT ライセンス）
+- CncAnon の TavernAITurbo mod の一部を許諾を得て使用
+- Visual Novel Mode は [PepperTaco](https://github.com/peppertaco/Tavern/) に着想を得ています
 - Noto Sans フォント by Google（OFL ライセンス）
-- 字句解析／構文解析に [Chevrotain](https://github.com/chevrotain/chevrotain)（Apache-2.0）
-- アイコンテーマ by [Font Awesome](https://fontawesome.com)（アイコン CC BY 4.0、フォント SIL OFL 1.1、コード MIT）
+- Lexer/Parser by [Chevrotain](https://github.com/chevrotain/chevrotain)（Apache-2.0）
+- アイコンテーマ by [Font Awesome](https://fontawesome.com)（Icons CC BY 4.0、Fonts SIL OFL 1.1、Code MIT）
 - デフォルトキャラクターコンテンツ by @OtisAlejandro（Seraphina）および @kallmeflocc
 - Docker ガイド by [@mrguymiah](https://github.com/mrguymiah) および [@Bronya-Rand](https://github.com/Bronya-Rand)
 - kokoro-js ライブラリ by [@hexgrad](https://github.com/hexgrad)（Apache-2.0）
