@@ -6,10 +6,11 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.11.0-rc.2 (2026-12-29)
 
-<details>
-<summary>Detailed changes</summary>
+### Workbench
+
+- Added global custom HTTP header support for `luker-cli` and the built-in MCP server via CLI flags, environment variables, and origin-scoped configuration with cross-origin redirect protection and reverse-proxy authentication diagnostics.
 
 ### Memory Graph
 
@@ -19,7 +20,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed Android app upgrades failing to start the embedded server when updated runtime files shared the same byte length as the previous version.
 
-</details>
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0-rc.1...v2.11.0-rc.2
 
 ## v2.11.0-rc.1 (2026-12-29)
 
