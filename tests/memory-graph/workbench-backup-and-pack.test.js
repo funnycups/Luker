@@ -135,6 +135,7 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
         mg.recallMethod = 'rag';
         mg.vectorTopK = 30;
         mg.ragDefaultPerTypeK = 5;
+        mg.ragScoreThreshold = 0.35;
         state.extensionSettings.memory_lens = {
             tagFilter: {
                 enabled: true,
@@ -153,6 +154,7 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
         expect(extracted.recallMethod).toBe('rag');
         expect(extracted.vectorTopK).toBe(30);
         expect(extracted.ragDefaultPerTypeK).toBe(5);
+        expect(extracted.ragScoreThreshold).toBe(0.35);
         expect(extracted.presetBindings).toEqual({
             extract: 'Mystery Extract',
             recall: 'Mystery Recall',

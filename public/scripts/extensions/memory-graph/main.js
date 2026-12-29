@@ -88,7 +88,7 @@ import {
 import { buildToolSchemaMap } from '../../lib/tool-call-validation.js';
 import { getConnectionProfileNames, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
-import { runRagRecall, hasRecallableNodes } from './retriever.js';
+import { runRagRecall, hasRecallableNodes, normalizeScoreThreshold } from './retriever.js';
 import {
     getVectorConfigFromSettings,
     getRerankProfileFromSettings,
@@ -574,6 +574,10 @@ export function ensureSettings() {
     extension_settings[MODULE_NAME].ragDefaultPerTypeK = Math.max(
         0,
         Math.floor(Number.isFinite(ragDefaultPerTypeKRaw) ? ragDefaultPerTypeKRaw : defaultSettings.ragDefaultPerTypeK),
+    );
+    extension_settings[MODULE_NAME].ragScoreThreshold = normalizeScoreThreshold(
+        extension_settings[MODULE_NAME].ragScoreThreshold,
+        defaultSettings.ragScoreThreshold,
     );
     extension_settings[MODULE_NAME].nodeTypeSchema = normalizeNodeTypeSchema(extension_settings[MODULE_NAME].nodeTypeSchema);
 
@@ -8438,9 +8442,11 @@ async function collectRecallSelection(context, store, payload, settings, {
         const alwaysInjectSet = new Set(alwaysInjectNodes.map(n => n?.id).filter(Boolean));
         const excludeNodeIds = new Set(alwaysInjectSet);
 
+        const ragScoreThreshold = normalizeScoreThreshold(settings.ragScoreThreshold, defaultSettings.ragScoreThreshold);
         const ragResult = await runRagRecall(store, queryText, chatKey, settings, {
             maxResults: Number(settings.hybridMaxResults) || 15,
             vectorTopK: Number(settings.vectorTopK) || 20,
+            scoreThreshold: ragScoreThreshold,
             useRerank,
             rerankProfile,
             rewrittenQuery,
@@ -8509,6 +8515,7 @@ async function collectRecallSelection(context, store, payload, settings, {
                     },
                     vector: {
                         topKRequested: Number(settings.vectorTopK) || 20,
+                        scoreThreshold: ragScoreThreshold,
                         hits: ragResult.meta?.vectorHits ?? 0,
                         excludedBeforeBucketing: ragResult.meta?.excludedHits ?? 0,
                     },
@@ -9731,6 +9738,10 @@ const MEMORY_SETTING_RULES = {
         read: (v) => Math.max(0, Math.floor(Number.isFinite(Number(v)) ? Number(v) : defaultSettings.ragDefaultPerTypeK)),
         recall: true,
     },
+    ragScoreThreshold: {
+        read: (v) => normalizeScoreThreshold(v, defaultSettings.ragScoreThreshold),
+        recall: true,
+    },
     embeddingProfileId: { read: (v) => String(v || ''), recall: true },
     rerankProfileId: { read: (v) => String(v || ''), recall: true },
     ragUseRerank: { read: Boolean, recall: true },
@@ -10241,6 +10252,7 @@ export async function runRecallDebug(context, query = '') {
         const ragResult = await runRagRecall(store, queryText, chatKey, effectiveSettings, {
             maxResults: Number(effectiveSettings.hybridMaxResults) || 15,
             vectorTopK: Number(effectiveSettings.vectorTopK) || 20,
+            scoreThreshold: normalizeScoreThreshold(effectiveSettings.ragScoreThreshold, defaultSettings.ragScoreThreshold),
             useRerank,
             rerankProfile,
             rewrittenQuery,

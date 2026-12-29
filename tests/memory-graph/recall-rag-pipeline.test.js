@@ -622,6 +622,25 @@ describe('recall-rag-pipeline', () => {
         });
     });
 
+    describe('runRagRecall — scoreThreshold', () => {
+        test('passes normalized scoreThreshold to findSimilarNodes (defaults to 0, clamps to [0, 1])', async () => {
+            const { runRagRecall } = await retrieverModulePromise;
+            findSimilarNodesMock.mockResolvedValue([]);
+
+            await runRagRecall(makeStore(), 'q', 'chat-1', {});
+            expect(findSimilarNodesMock.mock.calls[0][4].threshold).toBe(0);
+
+            await runRagRecall(makeStore(), 'q', 'chat-1', {}, { scoreThreshold: 0.35 });
+            expect(findSimilarNodesMock.mock.calls[1][4].threshold).toBe(0.35);
+
+            await runRagRecall(makeStore(), 'q', 'chat-1', {}, { scoreThreshold: -0.5 });
+            expect(findSimilarNodesMock.mock.calls[2][4].threshold).toBe(0);
+
+            await runRagRecall(makeStore(), 'q', 'chat-1', {}, { scoreThreshold: 1.8 });
+            expect(findSimilarNodesMock.mock.calls[3][4].threshold).toBe(1);
+        });
+    });
+
     describe('runRagRecall abort handling', () => {
         test('an aborted signal rejects with a DOMException AbortError', async () => {
             const { runRagRecall } = await retrieverModulePromise;

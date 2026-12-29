@@ -25,6 +25,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Memory Graph
 
 - Fixed bucketed RAG recall applying per-type quotas before reranking instead of reranking each full bucket first.
+- Added a configurable minimum vector similarity threshold for RAG recall.
 
 ### Platform
 

@@ -86,6 +86,9 @@ const TOP_LEVEL_NUMERIC_RULES = Object.freeze({
     hybridMaxResults: { min: 1 },
     ragDefaultPerTypeK: { min: 0 },
 });
+const TOP_LEVEL_FLOAT_RULES = Object.freeze({
+    ragScoreThreshold: { min: 0, max: 1 },
+});
 
 const ctx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
@@ -189,6 +192,24 @@ function validateConfigInt(key, rawValue, path, errors) {
         return undefined;
     }
     return num;
+}
+
+function validateConfigFloat(key, rawValue, path, errors) {
+    const def = TOP_LEVEL_FLOAT_RULES[key] || null;
+    const num = Number(rawValue);
+    if (rawValue === '' || rawValue === null || typeof rawValue === 'boolean' || !Number.isFinite(num)) {
+        errors.push({ code: 'invalid_number', path, message: i18nFormat('Field "${0}" must be a number.', key) });
+        return undefined;
+    }
+    if (def && Number.isFinite(def.min) && num < def.min) {
+        errors.push({ code: 'out_of_range', path, message: i18nFormat('Field "${0}" must be at least ${1}.', key, def.min) });
+        return undefined;
+    }
+    if (def && Number.isFinite(def.max) && num > def.max) {
+        errors.push({ code: 'out_of_range', path, message: i18nFormat('Field "${0}" must be at most ${1}.', key, def.max) });
+        return undefined;
+    }
+    return Math.round(num * 10000) / 10000;
 }
 
 function validateNodeTypeSchema(rawSchema, path, errors, stripped) {
@@ -317,6 +338,12 @@ function validateMemoryPackPayload(raw, { path = 'payload', errors = [], warning
     for (const key of intKeys) {
         if (safe[key] !== undefined) {
             const num = validateConfigInt(key, safe[key], `${path}.${key}`, errors);
+            if (num !== undefined) out[key] = num;
+        }
+    }
+    for (const key of Object.keys(TOP_LEVEL_FLOAT_RULES)) {
+        if (safe[key] !== undefined) {
+            const num = validateConfigFloat(key, safe[key], `${path}.${key}`, errors);
             if (num !== undefined) out[key] = num;
         }
     }
@@ -449,6 +476,10 @@ function extractMemoryPackPayload(_store, { stripped = [] } = {}) {
     for (const key of intKeys) {
         if (Number.isFinite(Number(mg[key]))) out[key] = Math.trunc(Number(mg[key]));
     }
+    for (const key of Object.keys(TOP_LEVEL_FLOAT_RULES)) {
+        const val = Number(mg[key]);
+        if (Number.isFinite(val)) out[key] = Math.round(val * 10000) / 10000;
+    }
     for (const key of PROMPT_KEYS) {
         if (typeof mg[key] === 'string' && mg[key] !== defaultSettings[key]) {
             out.prompts[key] = mg[key];
@@ -499,6 +530,9 @@ async function applyMemoryPackPayload(_store, payload, { ctx: overrideCtx = null
         ...Object.keys(TOP_LEVEL_NUMERIC_RULES),
     ];
     for (const key of intKeys) {
+        if (payload[key] !== undefined) mg[key] = payload[key];
+    }
+    for (const key of Object.keys(TOP_LEVEL_FLOAT_RULES)) {
         if (payload[key] !== undefined) mg[key] = payload[key];
     }
     if (Array.isArray(payload.schema)) {

@@ -212,6 +212,8 @@ export const defaultSettings = {
     hybridMaxResults: 15,
     // RAG per-type bucketing: default quota per node type (0 disables bucketing).
     ragDefaultPerTypeK: 3,
+    // Minimum vector similarity score in [0, 1] (0 disables threshold filtering).
+    ragScoreThreshold: 0,
     ragUseRerank: false,
     ragUseQueryRewrite: false,
     ragRewriteApiPresetName: '',

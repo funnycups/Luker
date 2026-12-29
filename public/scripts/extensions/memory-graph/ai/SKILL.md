@@ -26,7 +26,7 @@ Underlying chat states: `memory_graph__floor_log` (Floor State commit log) and `
 
 - **Lifecycle**: `enabled`, `autoExtractionEnabled`, `autoCompressionEnabled`, `updateEvery` (default `2`), `extractBatchTurns` (`2`), `extractContextTurns` (`2`), `extractExcludeRecentTurns` (`0`), `extractMode` (`'oneshot' | 'crawl'`), `extractMaxContinuations` (`3`), `extractIncludeWorldInfo` (`true`), `managedByOrchestration`.
 - **Recall & Injection**: `recallEnabled`, `recallMethod` (`'llm'` or RAG/hybrid), `recallInjectPosition` (`world_info_position`, default `4` `atDepth`), `recallInjectDepth` (`9999`), `recallInjectRole` (`0` `SYSTEM`), `recallMaxIterations` (`3`), `recallQueryMessages` (`2`), `recallIncludeWorldInfo` (`true`), `llmVisibleRecentMessages` (`5`; `0` disables hiding).
-- **Embeddings & RAG**: `embeddingProfileId`, `rerankProfileId`, `vectorTopK` (`20`), `hybridMaxResults` (`15`), `ragDefaultPerTypeK` (`3`), `ragUseRerank`, `ragUseQueryRewrite`, `ragRewriteApiPresetName`, `ragRewriteLlmPresetName`.
+- **Embeddings & RAG**: `embeddingProfileId`, `rerankProfileId`, `vectorTopK` (`20`), `hybridMaxResults` (`15`), `ragDefaultPerTypeK` (`3`), `ragScoreThreshold` (`0`), `ragUseRerank`, `ragUseQueryRewrite`, `ragRewriteApiPresetName`, `ragRewriteLlmPresetName`.
 - **Node Types (`nodeTypeSchema[]`)**: built-in types are `event` (`event_table`, `alwaysInject: true`, hierarchical compression), `character_sheet` (`character_table`, `latestOnly: true`), `location_state` (`location_table`, `latestOnly: true`), and `thread` (`thread_table`, `alwaysInject: true`, `latestOnly: true`).
 
 ### `memory_lens.json` (`extension_settings.memory_lens`) — Active `tagFilter` Preset Rule

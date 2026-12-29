@@ -557,6 +557,7 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
                 { key: 'vectorTopK', type: 'number', label: T('Vector pre-filter Top-K'), min: 5, max: 100, visibleWhen: isRag },
                 { key: 'hybridMaxResults', type: 'number', label: T('Max recall results'), min: 3, max: 50, visibleWhen: isRag },
                 { key: 'ragDefaultPerTypeK', type: 'number', label: T('Default per-type quota'), min: 0, visibleWhen: isRag },
+                { key: 'ragScoreThreshold', type: 'number', label: T('Min similarity threshold (0 = off)'), min: 0, max: 1, step: 0.05, visibleWhen: isRag, help: T('Minimum vector similarity score required for a node to enter RAG recall. Set to 0 to disable filtering — cosine score scales differ across embedding models.') },
                 {
                     key: 'recallInjectPosition',
                     type: 'select',

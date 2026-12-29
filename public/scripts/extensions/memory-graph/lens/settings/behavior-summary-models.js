@@ -29,6 +29,16 @@ function safeInt(raw, fallback, { min = -Infinity, max = Infinity } = {}) {
     return value;
 }
 
+function safeFloat(raw, fallback, { min = -Infinity, max = Infinity } = {}) {
+    const isBlank = raw === '' || raw === null || raw === undefined
+        || (typeof raw === 'string' && raw.trim() === '');
+    const num = isBlank ? NaN : Number(raw);
+    let value = Number.isFinite(num) ? num : fallback;
+    if (Number.isFinite(min)) value = Math.max(min, value);
+    if (Number.isFinite(max)) value = Math.min(max, value);
+    return Math.round(value * 10000) / 10000;
+}
+
 function connectionToken(field, rawValue, list, fallbackLabelKey) {
     const value = String(rawValue || '').trim();
     if (!value) {
@@ -488,6 +498,7 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
         const vectorTopK = safeInt(values?.vectorTopK, 20, { min: 5, max: 100 });
         const hybridMaxResults = safeInt(values?.hybridMaxResults, 15, { min: 3, max: 50 });
         const ragDefaultPerTypeK = safeInt(values?.ragDefaultPerTypeK, 3, { min: 0 });
+        const ragScoreThreshold = safeFloat(values?.ragScoreThreshold, 0, { min: 0, max: 1 });
         const useRerank = Boolean(values?.ragUseRerank);
         const rerankProfileId = String(values?.rerankProfileId || '').trim();
         const useRewrite = Boolean(values?.ragUseQueryRewrite);
@@ -496,6 +507,11 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
             recallMethod: { field: 'recallMethod', text: i18n('RAG Vector Recall'), tone: 'active' },
             embeddingProfileId: profileToken('embeddingProfileId', embeddingProfileId, options?.embeddingProfiles),
             vectorTopK: { field: 'vectorTopK', text: String(vectorTopK), tone: 'active' },
+            ragScoreThreshold: {
+                field: 'ragScoreThreshold',
+                text: ragScoreThreshold > 0 ? i18nFormat('score ≥ ${0}', ragScoreThreshold) : i18n('no score threshold'),
+                tone: ragScoreThreshold > 0 ? 'active' : 'off',
+            },
             hybridMaxResults: { field: 'hybridMaxResults', text: String(hybridMaxResults), tone: 'active' },
             ragDefaultPerTypeK: {
                 field: 'ragDefaultPerTypeK',
@@ -524,13 +540,13 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
 
         let template;
         if (useRerank && useRewrite) {
-            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank} via ${rerankProfileId}, ${ragUseQueryRewrite} via ${ragRewriteApiPresetName} + ${ragRewriteLlmPresetName}.');
+            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} (${ragScoreThreshold}) then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank} via ${rerankProfileId}, ${ragUseQueryRewrite} via ${ragRewriteApiPresetName} + ${ragRewriteLlmPresetName}.');
         } else if (useRerank) {
-            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank} via ${rerankProfileId}, ${ragUseQueryRewrite}.');
+            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} (${ragScoreThreshold}) then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank} via ${rerankProfileId}, ${ragUseQueryRewrite}.');
         } else if (useRewrite) {
-            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank}, ${ragUseQueryRewrite} via ${ragRewriteApiPresetName} + ${ragRewriteLlmPresetName}.');
+            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} (${ragScoreThreshold}) then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank}, ${ragUseQueryRewrite} via ${ragRewriteApiPresetName} + ${ragRewriteLlmPresetName}.');
         } else {
-            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank}, ${ragUseQueryRewrite}.');
+            template = i18n('${recallMethod} via ${embeddingProfileId} — pre-filters top ${vectorTopK} (${ragScoreThreshold}) then picks up to ${hybridMaxResults} (${ragDefaultPerTypeK}), ${ragUseRerank}, ${ragUseQueryRewrite}.');
         }
 
         recallRow = {
@@ -595,6 +611,7 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
             'vectorTopK',
             'hybridMaxResults',
             'ragDefaultPerTypeK',
+            'ragScoreThreshold',
             'ragUseRerank',
             'rerankProfileId',
             'ragUseQueryRewrite',

@@ -259,12 +259,21 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         return field;
     };
     const setValue2 = (key, value) => (setValue(key, value), view.values[key]);
-    const number = (key, label, min, max) => fieldWrap(key, formField(label, h('input', {
-        class: 'ml-schema-input', type: 'number', min, max, step: 1, value: String(view.values[key] ?? ''),
-        onChange: (event) => {
-            event.target.value = String(setValue2(key, event.target.value));
-        },
-    })));
+    const number = (key, label, min, max, { step = 1, help = null } = {}) => {
+        const field = fieldWrap(key, formField(label, h('input', {
+            class: 'ml-schema-input', type: 'number', min, max, step, value: String(view.values[key] ?? ''),
+            onChange: (event) => {
+                event.target.value = String(setValue2(key, event.target.value));
+            },
+        })));
+        if (help) {
+            field.querySelector('.lw-field-label').append(renderFieldHelpButtonElement({
+                title: help.title,
+                bodyHtml: escapeHtml(help.body),
+            }));
+        }
+        return field;
+    };
 
     function onAdvancedFieldMutated() {
         advancedRevision += 1;
@@ -558,7 +567,14 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     pick('embeddingProfileId', i18n('Embedding profile'), embeddingProfileOptions()),
                     number('vectorTopK', i18n('Vector pre-filter Top-K'), 5, 100),
                     number('hybridMaxResults', i18n('Max recall results'), 3, 50),
-                    number('ragDefaultPerTypeK', i18n('Default per-type quota'), 0)) : null,
+                    number('ragDefaultPerTypeK', i18n('Default per-type quota'), 0),
+                    number('ragScoreThreshold', i18n('Min similarity threshold (0 = off)'), 0, 1, {
+                        step: 0.05,
+                        help: {
+                            title: i18n('Min similarity threshold (0 = off)'),
+                            body: i18n('Minimum vector similarity score required for a node to enter RAG recall. Set to 0 to disable filtering — cosine score scales differ across embedding models.'),
+                        },
+                    })) : null,
                 rag ? toggle('ragUseRerank', i18n('Enable rerank')) : null,
                 rag && values.ragUseRerank ? pick('rerankProfileId', i18n('Rerank profile'), rerankProfileOptions()) : null,
                 rag ? toggle('ragUseQueryRewrite', i18n('Enable query rewrite (extra LLM call)')) : null,
