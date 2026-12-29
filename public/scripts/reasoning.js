@@ -21,6 +21,7 @@ import { isSummaryResourceEntry, readPresetDocument } from './named-resource-rea
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { joinReasoningDetailsText } from './lib/reasoning-details.js';
 import { applyCodeBlockWrapSafety } from './lib/code-block-wrap.js';
+import { morphMessageHtml } from './lib/message-dom-morph.js';
 
 /**
  * @typedef {object} ReasoningTemplate
@@ -853,7 +854,7 @@ export class ReasoningHandler {
         if (power_user.stream_fade_in) {
             applyStreamFadeIn(this.messageReasoningContentDom, displayReasoning);
         } else {
-            this.messageReasoningContentDom.innerHTML = displayReasoning;
+            morphMessageHtml(this.messageReasoningContentDom, displayReasoning);
         }
         if (this.state === ReasoningState.Thinking) {
             applyCodeBlockWrapSafety(this.messageReasoningContentDom);

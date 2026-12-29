@@ -16,6 +16,7 @@ import {
     resolveShowMoreWithPendingRender,
     stepProgressiveBatch,
 } from '../lib/chat-render-scheduler.js';
+import { morphMessageHtml } from '../lib/message-dom-morph.js';
 import {
     characters,
     default_avatar,
@@ -526,7 +527,13 @@ export function createMessageRenderer(host) {
         const hasActiveEditor = messageElement.find('.edit_textarea').length > 0;
         if (rerenderMessage && !hasActiveEditor) {
             const text = message?.extra?.display_text ?? message.mes;
-            messageElement.find('.mes_text').html(messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false));
+            const formattedHtml = messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false);
+            const messageTextElement = messageElement.find('.mes_text').get(0);
+            if (messageTextElement instanceof HTMLElement) {
+                morphMessageHtml(messageTextElement, formattedHtml);
+            } else {
+                messageElement.find('.mes_text').html(formattedHtml);
+            }
         }
 
         host.updateReasoningUI(messageElement);
