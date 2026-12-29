@@ -25,6 +25,7 @@ Use `luker-cli` to inspect, create, edit, debug, and profile data on a running L
      ```
    - Local single-user loopback servers (`http://127.0.0.1:8000` with `enableUserAccounts: false`) authenticate automatically via CSRF handshake without a token.
    - For CI or pre-provisioned automation, override credentials per invocation with `--token` / `LUKER_TOKEN`, isolate config files with `LUKER_CONFIG_PATH`, or store a token with `luker-cli auth login --url <URL> --token <lkr_...>`.
+   - If the server sits behind Cloudflare Access or another reverse-proxy auth layer, pass proxy headers via repeatable `-H "Name: Value"` / `--header` or `LUKER_HEADERS` (JSON object, e.g. `{"CF-Access-Client-Id":"...","CF-Access-Client-Secret":"..."}`). Explicit `-H` headers supplied to `auth login` (including `start` → `finish`) are persisted alongside credentials with `0600` permissions and scoped to the saved origin (use `--clear-headers` to clear/replace saved headers without logging out), while `LUKER_HEADERS` applies per-invocation without being written to disk. Custom headers are never forwarded across cross-origin redirects; never ask the user to paste secrets into chat if they can set `LUKER_HEADERS` or run `luker-cli auth login` locally.
 4. Discover domain and enabled extension skills before editing unfamiliar schemas:
    ```bash
    luker-cli skill list

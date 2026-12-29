@@ -7,6 +7,167 @@ import process from 'node:process';
 
 export const DEFAULT_LUKER_URL = 'http://127.0.0.1:8000';
 
+// RFC 9110 §5.6.2 HTTP field-name token characters
+const HEADER_NAME_REGEX = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// Disallow ASCII control characters except HTAB (0x09) and reject non-Latin-1 (> 0xFF) ByteString values
+// eslint-disable-next-line no-control-regex
+const HEADER_VALUE_CONTROL_REGEX = /[\x00-\x08\x0A-\x1F\x7F]/;
+const HEADER_VALUE_NON_LATIN1_REGEX = /[^\u0000-\u00FF]/;
+
+function assertValidHeaderEntry(rawName, rawValue, sourceLabel) {
+    const name = String(rawName ?? '').trim();
+    if (!name || !HEADER_NAME_REGEX.test(name)) {
+        throw new Error(`Invalid HTTP header name "${name}" in ${sourceLabel}`);
+    }
+    if (typeof rawValue !== 'string') {
+        throw new Error(`HTTP header "${name}" in ${sourceLabel} must have a string value`);
+    }
+    const value = rawValue.trim();
+    if (HEADER_VALUE_CONTROL_REGEX.test(value)) {
+        throw new Error(`HTTP header "${name}" in ${sourceLabel} contains invalid control characters`);
+    }
+    if (HEADER_VALUE_NON_LATIN1_REGEX.test(value)) {
+        throw new Error(`HTTP header "${name}" in ${sourceLabel} must contain only Latin-1 characters`);
+    }
+    return [name, value];
+}
+
+/**
+ * Validate and deduplicate a plain header map (case-insensitive by name,
+ * keeping the last occurrence's casing and value).
+ *
+ * @param {unknown} raw
+ * @param {string} [sourceLabel]
+ * @returns {Record<string, string>}
+ */
+export function normalizeHeadersObject(raw, sourceLabel = 'headers') {
+    if (raw === undefined || raw === null) {
+        return {};
+    }
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error(`Expected a JSON object for ${sourceLabel}`);
+    }
+    const entries = new Map();
+    for (const [k, v] of Object.entries(raw)) {
+        const [name, value] = assertValidHeaderEntry(k, v, sourceLabel);
+        entries.set(name.toLowerCase(), [name, value]);
+    }
+    return Object.fromEntries([...entries.values()]);
+}
+
+/**
+ * Parse repeatable CLI `"Name: Value"` header flags into a normalized map.
+ *
+ * @param {unknown} rawHeaders
+ * @param {string} [sourceLabel]
+ * @returns {Record<string, string>}
+ */
+export function parseHeaderFlags(rawHeaders, sourceLabel = '--header') {
+    const list = Array.isArray(rawHeaders)
+        ? rawHeaders
+        : (rawHeaders !== undefined && rawHeaders !== null && rawHeaders !== '' ? [rawHeaders] : []);
+    const entries = new Map();
+    for (const item of list) {
+        const str = String(item ?? '');
+        const idx = str.indexOf(':');
+        if (idx <= 0) {
+            throw new Error(`Invalid header "${str}" in ${sourceLabel} (expected "Name: Value")`);
+        }
+        const [name, value] = assertValidHeaderEntry(str.slice(0, idx), str.slice(idx + 1), sourceLabel);
+        entries.set(name.toLowerCase(), [name, value]);
+    }
+    return Object.fromEntries([...entries.values()]);
+}
+
+/**
+ * Parse `LUKER_HEADERS` JSON object from the environment.
+ *
+ * @param {string | undefined} rawEnv
+ * @returns {Record<string, string>}
+ */
+export function parseEnvHeaders(rawEnv) {
+    const trimmed = String(rawEnv ?? '').trim();
+    if (!trimmed) {
+        return {};
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch (err) {
+        throw new Error(`Invalid JSON in LUKER_HEADERS: ${err?.message || err}`);
+    }
+    return normalizeHeadersObject(parsed, 'LUKER_HEADERS');
+}
+
+/**
+ * Merge header maps from lowest to highest precedence (case-insensitive by name).
+ *
+ * @param {...(Record<string, string> | null | undefined)} sources
+ * @returns {Record<string, string>}
+ */
+export function mergeHeaders(...sources) {
+    const merged = new Map();
+    for (const src of sources) {
+        if (!src || typeof src !== 'object' || Array.isArray(src)) {
+            continue;
+        }
+        for (const [name, value] of Object.entries(src)) {
+            if (value === undefined || value === null) continue;
+            merged.set(String(name).toLowerCase(), [String(name), String(value)]);
+        }
+    }
+    return Object.fromEntries([...merged.values()]);
+}
+
+/**
+ * Return true when a header map already contains `targetName` (case-insensitive).
+ *
+ * @param {Record<string, string> | null | undefined} headers
+ * @param {string} targetName
+ * @returns {boolean}
+ */
+export function hasHeader(headers, targetName) {
+    if (!headers || typeof headers !== 'object') return false;
+    const lower = String(targetName || '').toLowerCase();
+    return Object.keys(headers).some((k) => k.toLowerCase() === lower);
+}
+
+/**
+ * Return true when two URLs share the same origin (`protocol + host + port`).
+ *
+ * @param {string} urlA
+ * @param {string} urlB
+ * @returns {boolean}
+ */
+export function hasSameOrigin(urlA, urlB) {
+    try {
+        return new URL(urlA).origin === new URL(urlB).origin;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Return true when `targetUrl` shares the origin of `savedUrl` (falling back
+ * to `DEFAULT_LUKER_URL` when `savedUrl` is omitted). Malformed saved URLs
+ * fail closed (`false`) instead of throwing or leaking headers across origins.
+ *
+ * @param {string} targetUrl
+ * @param {string | undefined | null} savedUrl
+ * @returns {boolean}
+ */
+export function isSameSavedOrigin(targetUrl, savedUrl) {
+    const rawSaved = String(savedUrl || '').trim();
+    if (!rawSaved) {
+        return hasSameOrigin(targetUrl, DEFAULT_LUKER_URL);
+    }
+    try {
+        return hasSameOrigin(targetUrl, normalizeBaseUrl(rawSaved));
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Resolve the config file path for `luker-cli`.
  * Honors `LUKER_CONFIG_PATH`, then `XDG_CONFIG_HOME/luker/config.json`,
@@ -224,10 +385,23 @@ export function resolveCliConnection(overrides = {}) {
         ?? 'luker-cli',
     ).trim();
 
+    const sameSavedOrigin = isSameSavedOrigin(url, saved.url);
+    const savedHeaders = (sameSavedOrigin && saved.headers !== undefined)
+        ? normalizeHeadersObject(saved.headers, `config "${configPath}" headers`)
+        : {};
+    const envHeaders = parseEnvHeaders(process.env.LUKER_HEADERS);
+    const cliHeaders = overrides.headers !== undefined
+        ? (Array.isArray(overrides.headers) || typeof overrides.headers === 'string'
+            ? parseHeaderFlags(overrides.headers, '--header')
+            : normalizeHeadersObject(overrides.headers, '--header'))
+        : {};
+    const headers = mergeHeaders(savedHeaders, envHeaders, cliHeaders);
+
     return {
         configPath,
         url,
         token,
+        headers,
         turnId,
         tabId,
         sessionId,

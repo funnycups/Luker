@@ -2,7 +2,18 @@
 
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
-import { isLoopbackUrl, normalizeBaseUrl } from './config.js';
+import {
+    hasHeader,
+    isLoopbackUrl,
+    mergeHeaders,
+    normalizeBaseUrl,
+    normalizeHeadersObject,
+} from './config.js';
+
+// downstream-limit(protocol): WHATWG Fetch standard aborts HTTP redirect chains after 20 hops
+const FETCH_REDIRECT_LIMIT = 20;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const PROXY_AUTH_HINT = ' If this Luker server is behind an authenticating reverse proxy or login gate, pass the required proxy headers via --header / LUKER_HEADERS.';
 
 function shellSingleQuote(value) {
     return `'${String(value).replace(/'/g, '\'\\\'\'')}'`;
@@ -130,6 +141,7 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
  * @param {{
  *   url: string,
  *   token?: string,
+ *   headers?: Record<string, string>,
  *   sessionId?: string,
  *   turnId?: string | null,
  *   tabId?: string | null,
@@ -139,13 +151,16 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
 export function createLukerClient({
     url,
     token = '',
+    headers: initialHeaders = {},
     sessionId = 'luker-cli',
     turnId = null,
     tabId = null,
     fetchFn = globalThis.fetch,
 } = {}) {
     const baseUrl = normalizeBaseUrl(url);
+    const baseOrigin = new URL(baseUrl).origin;
     const cleanToken = String(token || '').trim();
+    const defaultHeaders = normalizeHeadersObject(initialHeaders, 'headers');
     const defaultSessionId = String(sessionId || 'luker-cli').trim();
     const defaultTurnId = turnId ? String(turnId).trim() : null;
     const defaultTabId = tabId ? String(tabId).trim() : null;
@@ -156,6 +171,225 @@ export function createLukerClient({
 
     let csrfToken = '';
     let cookieJar = '';
+
+    function buildRequestHeaders(extraHeaders = {}, { reserved = null, includeCookieJar = false, omitDefaultHeaders = null } = {}) {
+        const omitSet = Array.isArray(omitDefaultHeaders) && omitDefaultHeaders.length > 0
+            ? new Set(omitDefaultHeaders.map((k) => String(k).toLowerCase()))
+            : null;
+        const filteredDefaults = omitSet
+            ? Object.fromEntries(Object.entries(defaultHeaders).filter(([k]) => !omitSet.has(k.toLowerCase())))
+            : defaultHeaders;
+        const normalizedExtra = normalizeHeadersObject(extraHeaders, 'request headers');
+        const merged = mergeHeaders(filteredDefaults, normalizedExtra, reserved || {});
+        if (includeCookieJar && cookieJar) {
+            const existingCookieKey = Object.keys(merged).find((k) => k.toLowerCase() === 'cookie');
+            const combined = existingCookieKey
+                ? mergeCookieHeader(merged[existingCookieKey], cookieJar)
+                : cookieJar;
+            if (existingCookieKey && existingCookieKey !== 'Cookie') {
+                delete merged[existingCookieKey];
+            }
+            merged.Cookie = combined;
+        }
+        return merged;
+    }
+
+    function formatSafeRedirectTarget(rawUrl) {
+        try {
+            const parsed = new URL(rawUrl);
+            return `${parsed.origin}${parsed.pathname}`;
+        } catch {
+            return rawUrl;
+        }
+    }
+
+    /**
+     * Execute an outbound fetch with `redirect: 'manual'` so custom headers
+     * are never forwarded to cross-origin redirect targets (WHATWG Fetch only
+     * strips `Authorization` and `Cookie` across origins, not custom headers).
+     * Same-origin 3xx redirects are followed up to the Fetch standard limit.
+     *
+     * @param {string} initialUrl
+     * @param {{ method?: string, headers?: Record<string, string>, body?: any, signal?: AbortSignal | null }} [init]
+     * @param {{ contextLabel?: string, captureCookies?: boolean }} [opts]
+     */
+    async function fetchSameOrigin(initialUrl, init = {}, { contextLabel = 'request', captureCookies = false } = {}) {
+        let currentUrl = initialUrl;
+        let currentMethod = String(init.method || 'GET').toUpperCase();
+        let currentHeaders = { ...(init.headers || {}) };
+        let currentBody = init.body;
+        const signal = init.signal ?? null;
+        let redirected = false;
+
+        for (let hop = 0; hop <= FETCH_REDIRECT_LIMIT; hop += 1) {
+            const res = await fetchFn(currentUrl, {
+                method: currentMethod,
+                headers: currentHeaders,
+                ...(currentBody !== undefined ? { body: currentBody } : {}),
+                ...(signal ? { signal } : {}),
+                redirect: 'manual',
+            });
+
+            if (captureCookies) {
+                const newCookie = extractCookieHeader(res.headers);
+                if (newCookie) {
+                    cookieJar = mergeCookieHeader(cookieJar, newCookie);
+                }
+            }
+
+            const location = res?.headers?.get?.('location');
+            if (REDIRECT_STATUS_CODES.has(res.status) && location) {
+                await res.body?.cancel?.().catch(() => {});
+                let nextUrl;
+                try {
+                    nextUrl = new URL(location, currentUrl);
+                } catch {
+                    throw new LukerCliHttpError(
+                        `Invalid redirect Location "${location}" from ${currentUrl} (${contextLabel})`,
+                        { status: res.status, code: 'invalid_redirect', url: currentUrl },
+                    );
+                }
+
+                if ((nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') || nextUrl.origin !== baseOrigin) {
+                    const safeTarget = formatSafeRedirectTarget(nextUrl.toString());
+                    throw new LukerCliHttpError(
+                        `Request to ${initialUrl} (${contextLabel}) was redirected cross-origin to ${safeTarget} (HTTP ${res.status}).${PROXY_AUTH_HINT}`,
+                        { status: res.status, code: 'proxy_auth_required', url: safeTarget },
+                    );
+                }
+
+                if (hop === FETCH_REDIRECT_LIMIT) {
+                    throw new LukerCliHttpError(
+                        `Too many redirects (${FETCH_REDIRECT_LIMIT}) while requesting ${initialUrl} (${contextLabel})`,
+                        { status: res.status, code: 'too_many_redirects', url: currentUrl },
+                    );
+                }
+
+                // Follow Fetch standard method/body rules for 303 and POST 301/302
+                if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
+                    currentMethod = 'GET';
+                    currentBody = undefined;
+                    for (const key of Object.keys(currentHeaders)) {
+                        const lower = key.toLowerCase();
+                        if (lower === 'content-type' || lower === 'content-length') {
+                            delete currentHeaders[key];
+                        }
+                    }
+                }
+                if (captureCookies && cookieJar) {
+                    const existingCookieKey = Object.keys(currentHeaders).find((k) => k.toLowerCase() === 'cookie');
+                    const combined = existingCookieKey
+                        ? mergeCookieHeader(currentHeaders[existingCookieKey], cookieJar)
+                        : cookieJar;
+                    if (existingCookieKey && existingCookieKey !== 'Cookie') {
+                        delete currentHeaders[existingCookieKey];
+                    }
+                    currentHeaders.Cookie = combined;
+                }
+                currentUrl = nextUrl.toString();
+                redirected = true;
+                continue;
+            }
+
+            const effectiveRedirected = redirected || Boolean(res?.redirected);
+            const effectiveFinalUrl = redirected
+                ? currentUrl
+                : (res?.redirected && typeof res?.url === 'string' && res.url ? res.url : currentUrl);
+
+            return {
+                res,
+                finalUrl: effectiveFinalUrl,
+                redirected: effectiveRedirected,
+            };
+        }
+    }
+
+    function detectProxyLoginGate(res, { finalUrl = '', redirected = false } = {}) {
+        const wwwAuth = String(res?.headers?.get?.('www-authenticate') || '').trim();
+        const contentType = String(res?.headers?.get?.('content-type') || '');
+        const isHtml = /text\/html/i.test(contentType);
+        const isRedirected = Boolean(redirected || res?.redirected);
+        const redirectedUrl = isRedirected
+            ? (finalUrl || (typeof res?.url === 'string' ? res.url : ''))
+            : '';
+        let crossOriginRedirect = false;
+        if (redirectedUrl) {
+            try {
+                crossOriginRedirect = new URL(redirectedUrl).origin !== baseOrigin;
+            } catch {
+                crossOriginRedirect = false;
+            }
+        }
+        // Luker API/OAuth/VFS endpoints do not emit Www-Authenticate headers,
+        // so their presence alongside HTML or non-Bearer schemes signals a proxy gate.
+        const hasProxyWwwAuth = Boolean(wwwAuth) && (!/^bearer\b/i.test(wwwAuth) || isHtml);
+        const redirectedToHtml = isRedirected && isHtml;
+        return {
+            matched: crossOriginRedirect || hasProxyWwwAuth || redirectedToHtml,
+            isHtml,
+            hasProxyWwwAuth,
+            redirectedUrl,
+        };
+    }
+
+    function buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta = {}) {
+        const gate = detectProxyLoginGate(res, redirectMeta);
+        const redirectPart = gate.redirectedUrl ? `, redirected to ${formatSafeRedirectTarget(gate.redirectedUrl)}` : '';
+        const ctPart = contentType || 'non-JSON response';
+        const looksLikeProxyGate = gate.matched || gate.isHtml;
+        const hint = looksLikeProxyGate ? PROXY_AUTH_HINT : '';
+        return {
+            code: looksLikeProxyGate ? 'proxy_auth_required' : 'invalid_json_response',
+            message: `Expected JSON from ${fullUrl} (${contextLabel}), but received ${ctPart} (HTTP ${res.status}${redirectPart}).${hint}`,
+        };
+    }
+
+    function assertNotProxyLoginGate(res, fullUrl, contextLabel, redirectMeta = {}) {
+        const gate = detectProxyLoginGate(res, redirectMeta);
+        if (!gate.matched) return;
+        const contentType = String(res.headers?.get?.('content-type') || '');
+        const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta);
+        throw new LukerCliHttpError(message, {
+            status: res.status || 401,
+            code,
+            url: gate.redirectedUrl ? formatSafeRedirectTarget(gate.redirectedUrl) : fullUrl,
+        });
+    }
+
+    async function maybeThrowProxyRejectionError(res, fullUrl, contextLabel, redirectMeta = {}) {
+        const gate = detectProxyLoginGate(res, redirectMeta);
+        const isProxyStatusHtml = (res.status === 401 || res.status === 403) && gate.isHtml;
+        if (!gate.matched && !isProxyStatusHtml) return;
+        await res.body?.cancel?.().catch(() => {});
+        const contentType = String(res.headers?.get?.('content-type') || '') || 'non-JSON response';
+        const redirectPart = gate.redirectedUrl ? `, redirected to ${formatSafeRedirectTarget(gate.redirectedUrl)}` : '';
+        throw new LukerCliHttpError(
+            `HTTP ${res.status} (${fullUrl}) during ${contextLabel}: blocked by reverse-proxy authentication (${contentType}${redirectPart}).${PROXY_AUTH_HINT}`,
+            {
+                status: res.status,
+                code: 'proxy_auth_required',
+                url: gate.redirectedUrl ? formatSafeRedirectTarget(gate.redirectedUrl) : fullUrl,
+            },
+        );
+    }
+
+    async function parseJsonResponseOrThrow(res, fullUrl, contextLabel, redirectMeta = {}) {
+        const contentType = String(res.headers?.get?.('content-type') || '');
+        const rawText = await res.text();
+        try {
+            return JSON.parse(rawText);
+        } catch {
+            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta);
+            const targetUrl = redirectMeta.redirected && redirectMeta.finalUrl
+                ? formatSafeRedirectTarget(redirectMeta.finalUrl)
+                : ((res.redirected && res.url) ? formatSafeRedirectTarget(res.url) : fullUrl);
+            throw new LukerCliHttpError(message, {
+                status: res.status,
+                code,
+                url: targetUrl,
+            });
+        }
+    }
 
     function assertAuthPrecondition() {
         if (!cleanToken && !isLoopbackUrl(baseUrl)) {
@@ -172,18 +406,18 @@ export function createLukerClient({
         if (!forceRefresh && csrfToken) return;
 
         const targetUrl = `${baseUrl}/csrf-token`;
-        const headers = {};
-        if (cookieJar) {
-            headers.Cookie = cookieJar;
-        }
-        const res = await fetchFn(targetUrl, {
+        // Strip body-specific headers (e.g. Content-Type from `api -H`) on the bodyless CSRF handshake GET
+        const headers = buildRequestHeaders({}, {
+            includeCookieJar: true,
+            omitDefaultHeaders: ['content-type', 'content-length'],
+        });
+        const { res, finalUrl, redirected } = await fetchSameOrigin(targetUrl, {
             method: 'GET',
             headers,
             ...(signal ? { signal } : {}),
-        });
-        const newCookie = extractCookieHeader(res.headers);
-        if (newCookie) {
-            cookieJar = mergeCookieHeader(cookieJar, newCookie);
+        }, { contextLabel: 'CSRF handshake', captureCookies: true });
+        if (!res.ok) {
+            await maybeThrowProxyRejectionError(res, targetUrl, 'CSRF handshake', { finalUrl, redirected });
         }
         if (res.status === 401) {
             throw new LukerCliHttpError(
@@ -198,13 +432,14 @@ export function createLukerClient({
                 { status: res.status, code: 'csrf_handshake_failed', url: targetUrl },
             );
         }
-        const data = await res.json();
+        const data = await parseJsonResponseOrThrow(res, targetUrl, 'CSRF handshake', { finalUrl, redirected });
         csrfToken = typeof data?.token === 'string' ? data.token : '';
     }
 
     async function requestRaw(method, reqPath, {
         body = undefined,
         headers: extraHeaders = {},
+        omitDefaultHeaders = null,
         signal = null,
         retryCsrf = true,
     } = {}) {
@@ -218,29 +453,24 @@ export function createLukerClient({
             await ensureLocalCsrfHandshake({ signal });
         }
 
-        const headers = { ...extraHeaders };
+        const reserved = {};
         if (cleanToken) {
-            headers.Authorization = `Bearer ${cleanToken}`;
-        } else {
-            if (cookieJar) headers.Cookie = cookieJar;
-            if (needsCsrf && csrfToken && csrfToken !== 'disabled') {
-                headers['x-csrf-token'] = csrfToken;
-            }
+            reserved.Authorization = `Bearer ${cleanToken}`;
+        } else if (needsCsrf && csrfToken && csrfToken !== 'disabled') {
+            reserved['x-csrf-token'] = csrfToken;
         }
+        const headers = buildRequestHeaders(extraHeaders, {
+            reserved,
+            includeCookieJar: !cleanToken,
+            omitDefaultHeaders,
+        });
 
-        const res = await fetchFn(fullUrl, {
+        const { res, finalUrl, redirected } = await fetchSameOrigin(fullUrl, {
             method: upperMethod,
             headers,
             ...(body !== undefined ? { body } : {}),
             ...(signal ? { signal } : {}),
-        });
-
-        if (!cleanToken) {
-            const newCookie = extractCookieHeader(res.headers);
-            if (newCookie) {
-                cookieJar = mergeCookieHeader(cookieJar, newCookie);
-            }
-        }
+        }, { contextLabel: `${upperMethod} ${normalizedPath}`, captureCookies: !cleanToken });
 
         // Refresh CSRF once if the server rotated the session cookie
         if (needsCsrf && retryCsrf && res.status === 403) {
@@ -250,16 +480,18 @@ export function createLukerClient({
                 return await requestRaw(upperMethod, normalizedPath, {
                     body,
                     headers: extraHeaders,
+                    omitDefaultHeaders,
                     signal,
                     retryCsrf: false,
                 });
             }
         }
 
-        return { res, fullUrl };
+        return { res, fullUrl, finalUrl, redirected };
     }
 
-    async function parseErrorAndThrow(res, fullUrl) {
+    async function parseErrorAndThrow(res, fullUrl, { contextLabel = 'request', finalUrl = '', redirected = false } = {}) {
+        await maybeThrowProxyRejectionError(res, fullUrl, contextLabel, { finalUrl, redirected });
         const contentType = String(res.headers.get('content-type') || '');
         let payload = null;
         let detail = '';
@@ -300,16 +532,22 @@ export function createLukerClient({
             reqHeaders['Content-Type'] = 'application/json';
             body = JSON.stringify(jsonBody);
         }
-        const { res, fullUrl } = await requestRaw(method, reqPath, { body, headers: reqHeaders, signal });
+        const contextLabel = `${method} ${reqPath}`;
+        const { res, fullUrl, finalUrl, redirected } = await requestRaw(method, reqPath, { body, headers: reqHeaders, signal });
         if (!res.ok) {
-            await parseErrorAndThrow(res, fullUrl);
+            await parseErrorAndThrow(res, fullUrl, { contextLabel, finalUrl, redirected });
         }
         if (res.status === 204) {
             return { ok: true };
         }
+        assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
         const contentType = String(res.headers.get('content-type') || '');
         if (contentType.includes('application/json')) {
-            return await res.json();
+            return await parseJsonResponseOrThrow(res, fullUrl, contextLabel, { finalUrl, redirected });
+        }
+        if (contentType.includes('text/html')) {
+            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, { finalUrl, redirected });
+            throw new LukerCliHttpError(message, { status: res.status, code, url: fullUrl });
         }
         return await res.text();
     }
@@ -362,12 +600,13 @@ export function createLukerClient({
         if (tid) params.set('turnId', tid);
         if (tab) params.set('tabId', tab);
 
-        const { res, fullUrl } = await requestRaw('GET', `/api/ai/vfs/raw?${params.toString()}`, {
+        const { res, fullUrl, finalUrl, redirected } = await requestRaw('GET', `/api/ai/vfs/raw?${params.toString()}`, {
             signal: opts.signal,
         });
         if (!res.ok) {
-            await parseErrorAndThrow(res, fullUrl);
+            await parseErrorAndThrow(res, fullUrl, { contextLabel: `VFS read ${vfsPath}`, finalUrl, redirected });
         }
+        assertNotProxyLoginGate(res, fullUrl, `VFS read ${vfsPath}`, { finalUrl, redirected });
         const arrayBuf = await res.arrayBuffer();
         return {
             path: decodeURIComponent(res.headers.get('x-luker-vfs-path') || vfsPath),
@@ -396,15 +635,16 @@ export function createLukerClient({
         if (tab) params.set('tabId', tab);
 
         const body = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-        const { res, fullUrl } = await requestRaw('PUT', `/api/ai/vfs/raw?${params.toString()}`, {
+        const { res, fullUrl, finalUrl, redirected } = await requestRaw('PUT', `/api/ai/vfs/raw?${params.toString()}`, {
             body,
             headers: { 'Content-Type': 'application/octet-stream' },
             signal: opts.signal,
         });
         if (!res.ok) {
-            await parseErrorAndThrow(res, fullUrl);
+            await parseErrorAndThrow(res, fullUrl, { contextLabel: `VFS write ${vfsPath}`, finalUrl, redirected });
         }
-        return await res.json();
+        assertNotProxyLoginGate(res, fullUrl, `VFS write ${vfsPath}`, { finalUrl, redirected });
+        return await parseJsonResponseOrThrow(res, fullUrl, `VFS write ${vfsPath}`, { finalUrl, redirected });
     }
 
     async function edit(vfsPath, { old_string, new_string, replace_all = false, edits, ...opts } = {}) {
@@ -499,20 +739,25 @@ export function createLukerClient({
         const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
         const reqHeaders = { ...headers };
         let reqBody = body;
-        if (body !== undefined && body !== null && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array) && !(body instanceof FormData)) {
-            if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type')) {
+        const isFormData = body instanceof FormData;
+        if (body !== undefined && body !== null && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array) && !isFormData) {
+            if (!hasHeader(defaultHeaders, 'content-type') && !hasHeader(reqHeaders, 'content-type')) {
                 reqHeaders['Content-Type'] = 'application/json';
             }
             reqBody = JSON.stringify(body);
         }
-        const { res, fullUrl } = await requestRaw(method, normalizedPath, {
+        const contextLabel = `${String(method || 'GET').toUpperCase()} ${normalizedPath}`;
+        const { res, fullUrl, finalUrl, redirected } = await requestRaw(method, normalizedPath, {
             body: reqBody,
             headers: reqHeaders,
+            // Do not let a default Content-Type override FormData's generated multipart boundary
+            omitDefaultHeaders: isFormData ? ['content-type', 'content-length'] : null,
             signal,
         });
         if (!res.ok) {
-            await parseErrorAndThrow(res, fullUrl);
+            await parseErrorAndThrow(res, fullUrl, { contextLabel, finalUrl, redirected });
         }
+        assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
         if (rawResponse) {
             const buf = Buffer.from(await res.arrayBuffer());
             return {
@@ -527,7 +772,7 @@ export function createLukerClient({
         }
         const contentType = String(res.headers.get('content-type') || '');
         if (contentType.includes('application/json')) {
-            return await res.json();
+            return await parseJsonResponseOrThrow(res, fullUrl, contextLabel, { finalUrl, redirected });
         }
         return await res.text();
     }
@@ -536,7 +781,17 @@ export function createLukerClient({
 
     async function getEnv(opts = {}) {
         const raw = await readRaw('/env.json', opts);
-        return JSON.parse(raw.buffer.toString('utf8'));
+        const text = raw.buffer.toString('utf8');
+        try {
+            return JSON.parse(text);
+        } catch {
+            const looksHtml = /text\/html/i.test(raw.mime) || /^\s*<!doctype|^\s*<html/i.test(text);
+            const hint = looksHtml ? PROXY_AUTH_HINT : '';
+            throw new LukerCliHttpError(
+                `Expected JSON from /env.json, but received ${raw.mime || 'non-JSON'}.${hint}`,
+                { status: 502, code: looksHtml ? 'proxy_auth_required' : 'invalid_json_response', url: `${baseUrl}/api/ai/vfs/raw?path=%2Fenv.json` },
+            );
+        }
     }
 
     async function listSkills({ scope = 'all', ...opts } = {}) {
@@ -680,12 +935,13 @@ export function createLukerClient({
      */
     async function discoverOAuthServer(opts = {}) {
         const metadataUrl = `${baseUrl}/.well-known/oauth-authorization-server`;
-        const res = await fetchFn(metadataUrl, {
+        const { res, finalUrl, redirected } = await fetchSameOrigin(metadataUrl, {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: buildRequestHeaders({ Accept: 'application/json' }),
             ...(opts.signal ? { signal: opts.signal } : {}),
-        });
+        }, { contextLabel: 'OAuth discovery' });
         if (!res.ok) {
+            await maybeThrowProxyRejectionError(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
             const text = await res.text().catch(() => '');
             const hint = res.status === 404
                 ? ' Check --url and verify the target Luker server supports RFC 8414/8628 device authorization.'
@@ -695,7 +951,8 @@ export function createLukerClient({
                 { status: res.status, code: 'oauth_discovery_failed', url: metadataUrl },
             );
         }
-        const meta = await res.json();
+        assertNotProxyLoginGate(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
+        const meta = await parseJsonResponseOrThrow(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
         const deviceAuthorizationEndpoint = assertSameOriginOAuthUrl(
             meta?.device_authorization_endpoint,
             'device_authorization_endpoint',
@@ -746,17 +1003,26 @@ export function createLukerClient({
             form.set('expires_in_days', String(expiresInDays));
         }
 
-        const res = await fetchFn(authorizeUrl, {
+        const { res, finalUrl, redirected } = await fetchSameOrigin(authorizeUrl, {
             method: 'POST',
-            headers: {
+            headers: buildRequestHeaders({
                 'Content-Type': 'application/x-www-form-urlencoded',
                 Accept: 'application/json',
-            },
+            }),
             body: form.toString(),
             ...(signal ? { signal } : {}),
-        });
+        }, { contextLabel: 'Device authorization start' });
+        if (!res.ok) {
+            await maybeThrowProxyRejectionError(res, authorizeUrl, 'Device authorization start', { finalUrl, redirected });
+        } else {
+            assertNotProxyLoginGate(res, authorizeUrl, 'Device authorization start', { finalUrl, redirected });
+        }
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.device_code || !data?.user_code) {
+            if (res.ok && data === null) {
+                const { code, message } = buildProxyHintMessage(res, authorizeUrl, 'Device authorization start', String(res.headers.get('content-type') || ''), { finalUrl, redirected });
+                throw new LukerCliHttpError(message, { status: res.status, code, url: authorizeUrl });
+            }
             const detail = data?.error_description || data?.error || res.statusText || 'Unknown error';
             throw new LukerCliHttpError(
                 `Device authorization start failed (HTTP ${res.status}): ${detail}`,
@@ -802,16 +1068,25 @@ export function createLukerClient({
             form.set('client_id', String(clientId));
         }
 
-        const res = await fetchFn(targetUrl, {
+        const { res, finalUrl, redirected } = await fetchSameOrigin(targetUrl, {
             method: 'POST',
-            headers: {
+            headers: buildRequestHeaders({
                 'Content-Type': 'application/x-www-form-urlencoded',
                 Accept: 'application/json',
-            },
+            }),
             body: form.toString(),
             ...(signal ? { signal } : {}),
-        });
+        }, { contextLabel: 'Device token polling' });
+        if (!res.ok) {
+            await maybeThrowProxyRejectionError(res, targetUrl, 'Device token polling', { finalUrl, redirected });
+        } else {
+            assertNotProxyLoginGate(res, targetUrl, 'Device token polling', { finalUrl, redirected });
+        }
         const data = await res.json().catch(() => null);
+        if (res.ok && data === null) {
+            const { code, message } = buildProxyHintMessage(res, targetUrl, 'Device token polling', String(res.headers.get('content-type') || ''), { finalUrl, redirected });
+            throw new LukerCliHttpError(message, { status: res.status, code, url: targetUrl });
+        }
         if (res.ok && data?.access_token) {
             return { status: 'approved', ...data };
         }

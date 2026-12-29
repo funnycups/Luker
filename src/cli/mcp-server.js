@@ -419,9 +419,9 @@ export function createLukerMcpServer({ client, version = readPackageVersion() })
 /**
  * Build a ready-to-paste `mcpServers` JSON config snippet for MCP clients.
  *
- * @param {{ url?: string, includeEnv?: boolean, useNpx?: boolean }} [options]
+ * @param {{ url?: string, includeEnv?: boolean, useNpx?: boolean, headerNames?: string[] }} [options]
  */
-export function buildMcpConfigSnippet({ url = '', includeEnv = false, useNpx = false } = {}) {
+export function buildMcpConfigSnippet({ url = '', includeEnv = false, useNpx = false, headerNames = [] } = {}) {
     const entry = useNpx
         ? {
             command: 'npx',
@@ -436,6 +436,14 @@ export function buildMcpConfigSnippet({ url = '', includeEnv = false, useNpx = f
             LUKER_URL: url || 'http://127.0.0.1:8000',
             LUKER_TOKEN: '<your-lkr-token>',
         };
+        const cleanNames = Array.isArray(headerNames)
+            ? headerNames.map((n) => String(n || '').trim()).filter(Boolean)
+            : [];
+        if (cleanNames.length > 0) {
+            entry.env.LUKER_HEADERS = JSON.stringify(
+                Object.fromEntries(cleanNames.map((name) => [name, `<${name}>`])),
+            );
+        }
     }
     return {
         mcpServers: {

@@ -237,7 +237,19 @@ luker-cli auth login --url https://luker.example.com --token lkr_...
 
 ![Account API Tokens panel listing active tokens with creation timestamps, expiration dates, Create API Token, and per-token Revoke buttons](/images/cli-and-mcp/03-account-api-tokens.png)
 
-Credentials are saved in `~/.config/luker/config.json` and can be overridden via `LUKER_URL` and `LUKER_TOKEN` environment variables or per-command `--url` and `--token` flags. Personal Access Tokens stay active across browser password changes and session sign-outs; they stop working when revoked under **User Settings → Account → API Tokens**, when they expire, when account data is reset, or when the account is disabled or deleted.
+Credentials are saved in `~/.config/luker/config.json` and can be overridden via `LUKER_URL`, `LUKER_TOKEN`, and `LUKER_HEADERS` environment variables or per-command `--url`, `--token`, and `-H` / `--header` flags. Personal Access Tokens stay active across browser password changes and session sign-outs; they stop working when revoked under **User Settings → Account → API Tokens**, when they expire, when account data is reset, or when the account is disabled or deleted.
+
+### Reverse Proxy & Cloudflare Access Headers
+
+When Luker is deployed behind Cloudflare Access (Service Tokens) or another reverse-proxy authentication layer, pass the required proxy headers with repeatable `-H` / `--header` flags during login:
+
+```bash
+luker-cli auth login --url https://luker.example.com \
+  -H "CF-Access-Client-Id: <client-id>" \
+  -H "CF-Access-Client-Secret: <client-secret>"
+```
+
+Saved headers are persisted in `~/.config/luker/config.json` (`0600` permissions), sent on every CLI and MCP request including RFC 8628 discovery and token polling, and isolated to the saved origin so switching `--url` or following cross-origin redirects never leaks proxy credentials. Pass `--clear-headers` to `auth login` to remove or replace previously saved headers without logging out. For headless or MCP clients, set `LUKER_HEADERS` as a JSON object; it applies only to the current invocation and is never written to `config.json` (precedence: `--header` > `LUKER_HEADERS` > saved config). Luker's own `Authorization: Bearer <token>` and CSRF headers are never overwritten by custom headers, and `auth status` / `mcp print-config` only display header names without exposing secret values.
 
 Token management commands:
 
@@ -251,7 +263,7 @@ luker-cli auth logout
 
 ## CLI Command Reference
 
-In addition to letting an AI drive the CLI, you can run `luker-cli` directly for manual inspection and scripting. Every command accepts `--url`, `--token`, `--turn <turnId>`, `--tab <tabId>`, `--session <sessionId>`, and `--json`.
+In addition to letting an AI drive the CLI, you can run `luker-cli` directly for manual inspection and scripting. Every command accepts `--url`, `--token`, `-H` / `--header`, `--turn <turnId>`, `--tab <tabId>`, `--session <sessionId>`, and `--json`.
 
 ### Environment & Skills
 

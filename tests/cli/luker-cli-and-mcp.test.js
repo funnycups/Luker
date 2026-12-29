@@ -16,9 +16,16 @@ import { createAiPageBridgeHub } from '../../src/ai/page-bridge.js';
 import { createAiService } from '../../src/ai/service.js';
 import { createTurnLedgerManager } from '../../src/ai/turn-ledger.js';
 import { createLukerClient } from '../../src/cli/client.js';
+import {
+    mergeHeaders,
+    normalizeHeadersObject,
+    parseEnvHeaders,
+    parseHeaderFlags,
+    resolveCliConnection,
+} from '../../src/cli/config.js';
 import { copyEndpoint, resolveSafeLocalChild } from '../../src/cli/cp.js';
 import { runCli } from '../../src/cli/index.js';
-import { createLukerMcpServer, MCP_TOOL_DEFINITIONS } from '../../src/cli/mcp-server.js';
+import { buildMcpConfigSnippet, createLukerMcpServer, MCP_TOOL_DEFINITIONS } from '../../src/cli/mcp-server.js';
 import { createAiRouter } from '../../src/endpoints/ai.js';
 import { createRendererCaptureRouter } from '../../src/endpoints/renderer-capture.js';
 import { router as usersPublicRouter } from '../../src/endpoints/users-public.js';
@@ -684,6 +691,487 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(installedSkill).toContain('luker-cli auth login start');
         } finally {
             await srv.close();
+        }
+    });
+
+    test('custom headers validate syntax, merge by precedence, and isolate across origins', () => {
+        expect(parseHeaderFlags([
+            'CF-Access-Client-Id: id-1',
+            'cf-access-client-id: id-2',
+            'CF-Access-Client-Secret: sec:with:colons',
+        ])).toEqual({
+            'cf-access-client-id': 'id-2',
+            'CF-Access-Client-Secret': 'sec:with:colons',
+        });
+
+        expect(mergeHeaders(
+            { 'CF-Access-Client-Id': 'saved', 'X-Keep': 'yes' },
+            { 'cf-access-client-id': 'from-env' },
+            { 'CF-Access-Client-Id': 'from-cli' },
+        )).toEqual({
+            'CF-Access-Client-Id': 'from-cli',
+            'X-Keep': 'yes',
+        });
+
+        expect(() => parseHeaderFlags(['MissingColon'])).toThrow(/Invalid header/);
+        expect(() => parseHeaderFlags(['Bad Name: val'])).toThrow(/Invalid HTTP header name/);
+        expect(() => parseHeaderFlags(['X-Inject: ok\r\nEvil: 1'])).toThrow(/control characters/);
+        expect(() => parseHeaderFlags(['X-Ctrl: ok\x07bell'])).toThrow(/control characters/);
+        expect(() => parseHeaderFlags(['X-NonAscii: 中文'])).toThrow(/Latin-1/);
+        expect(() => normalizeHeadersObject({ 'X-Num': 123 })).toThrow(/string value/);
+        expect(() => parseEnvHeaders('{not-json')).toThrow(/Invalid JSON in LUKER_HEADERS/);
+
+        const cfgPath = path.join(localTmp, 'origin-isolation-config.json');
+        fs.writeFileSync(cfgPath, JSON.stringify({
+            url: 'https://server-a.example.com',
+            token: 'lkr_fake',
+            headers: { 'CF-Access-Client-Secret': 'secret-a' },
+        }), 'utf8');
+
+        const missingUrlCfgPath = path.join(localTmp, 'missing-url-config.json');
+        fs.writeFileSync(missingUrlCfgPath, JSON.stringify({
+            headers: { 'CF-Access-Client-Secret': 'default-only-secret' },
+        }), 'utf8');
+
+        const malformedUrlCfgPath = path.join(localTmp, 'malformed-url-config.json');
+        fs.writeFileSync(malformedUrlCfgPath, JSON.stringify({
+            url: 'not-a-valid-url',
+            headers: { 'CF-Access-Client-Secret': 'broken-url-secret' },
+        }), 'utf8');
+
+        const prevEnvHeaders = process.env.LUKER_HEADERS;
+        try {
+            delete process.env.LUKER_HEADERS;
+            const sameOrigin = resolveCliConnection({ configPath: cfgPath, url: 'https://server-a.example.com' });
+            expect(sameOrigin.headers).toEqual({ 'CF-Access-Client-Secret': 'secret-a' });
+
+            // Switching to a different origin must never leak saved proxy headers
+            const otherOrigin = resolveCliConnection({ configPath: cfgPath, url: 'https://server-b.example.com' });
+            expect(otherOrigin.headers).toEqual({});
+
+            // Missing saved.url scopes headers to DEFAULT_LUKER_URL only (fail closed for other origins)
+            expect(resolveCliConnection({ configPath: missingUrlCfgPath }).headers).toEqual({
+                'CF-Access-Client-Secret': 'default-only-secret',
+            });
+            expect(resolveCliConnection({ configPath: missingUrlCfgPath, url: 'https://other.example.com' }).headers).toEqual({});
+
+            // Malformed saved.url fails closed without breaking explicit --url overrides
+            expect(resolveCliConnection({ configPath: malformedUrlCfgPath, url: 'https://valid.example.com' }).headers).toEqual({});
+
+            // LUKER_HEADERS env overlays saved headers, and CLI --header takes highest precedence
+            process.env.LUKER_HEADERS = JSON.stringify({ 'CF-Access-Client-Secret': 'from-env', 'X-Env': '1' });
+            const overlaid = resolveCliConnection({
+                configPath: cfgPath,
+                url: 'https://server-a.example.com',
+                headers: ['X-Env: from-cli'],
+            });
+            expect(overlaid.headers).toEqual({
+                'CF-Access-Client-Secret': 'from-env',
+                'X-Env': 'from-cli',
+            });
+        } finally {
+            if (prevEnvHeaders === undefined) {
+                delete process.env.LUKER_HEADERS;
+            } else {
+                process.env.LUKER_HEADERS = prevEnvHeaders;
+            }
+        }
+    });
+
+    test('custom headers pass through Cloudflare Access-style reverse proxy across device auth, CLI, and MCP without leaking secrets', async () => {
+        defaultDeviceAuthManager.clear();
+        const backend = await startRealServer({ tmpRoot, enableAccounts: true });
+        const configPath = path.join(localTmp, 'cf-proxy-config.json');
+        const EXPECTED_ID = 'cf-client-id-test';
+        const EXPECTED_SECRET = 'cf-client-secret-top-secret';
+
+        // Fronting reverse proxy simulating Cloudflare Access:
+        // requests without valid service token headers are 302-redirected to an HTML login page.
+        const proxyApp = express();
+        proxyApp.get('/cdn-cgi/access/login', (_req, res) => {
+            res.setHeader('Www-Authenticate', 'Cloudflare-Access');
+            res.type('text/html').status(200).send('<!DOCTYPE html><html><body>Cloudflare Access Sign In</body></html>');
+        });
+        proxyApp.use(async (req, res) => {
+            const cfId = req.get('cf-access-client-id');
+            const cfSecret = req.get('cf-access-client-secret');
+            const isBrowserApprove = req.path === '/__test/login' || req.path === '/api/users/device-auth/approve' || req.path === '/csrf-token';
+            if (!isBrowserApprove && (cfId !== EXPECTED_ID || cfSecret !== EXPECTED_SECRET)) {
+                res.setHeader('Www-Authenticate', 'Cloudflare-Access');
+                return res.redirect(302, '/cdn-cgi/access/login');
+            }
+            const chunks = [];
+            for await (const c of req) chunks.push(c);
+            const fwdHeaders = {};
+            for (const [k, v] of Object.entries(req.headers)) {
+                if (k.toLowerCase() === 'host' || k.toLowerCase() === 'content-length') continue;
+                if (typeof v === 'string') fwdHeaders[k] = v;
+            }
+            const upstream = await fetch(`${backend.baseUrl}${req.originalUrl}`, {
+                method: req.method,
+                headers: fwdHeaders,
+                ...(chunks.length > 0 && !['GET', 'HEAD'].includes(req.method) ? { body: Buffer.concat(chunks) } : {}),
+            });
+            res.status(upstream.status);
+            upstream.headers.forEach((v, k) => {
+                if (k.toLowerCase() !== 'transfer-encoding' && k.toLowerCase() !== 'content-length') {
+                    res.setHeader(k, v);
+                }
+            });
+            const setCookies = typeof upstream.headers.getSetCookie === 'function' ? upstream.headers.getSetCookie() : [];
+            if (setCookies.length > 0) {
+                res.setHeader('set-cookie', setCookies);
+            }
+            const ct = String(upstream.headers.get('content-type') || '');
+            if (ct.includes('application/json')) {
+                const text = (await upstream.text()).replaceAll(backend.baseUrl, proxyUrl);
+                return res.send(text);
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            return res.send(buf);
+        });
+
+        const proxyServer = await new Promise((resolve) => {
+            const s = http.createServer(proxyApp);
+            s.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        const proxyUrl = `http://127.0.0.1:${proxyServer.address().port}`;
+
+        try {
+            // 1. Without proxy headers, device auth fails with an actionable proxy diagnostic (not raw JSON syntax error)
+            const blockedRun = createCaptureIo();
+            expect(await runCli(['auth', 'login', 'start', '--url', proxyUrl, '--json'], { ...blockedRun.io, configPath })).toBe(1);
+            expect(blockedRun.getErr()).toMatch(/Cloudflare Access|--header|LUKER_HEADERS/);
+            expect(blockedRun.getErr()).not.toMatch(/Unexpected token '</);
+
+            // 2. Two-step RFC 8628 login with -H passes proxy and saves headers into pending + final config
+            const startRun = createCaptureIo();
+            expect(await runCli([
+                'auth', 'login', 'start',
+                '--url', proxyUrl,
+                '-H', `CF-Access-Client-Id: ${EXPECTED_ID}`,
+                '-H', `CF-Access-Client-Secret: ${EXPECTED_SECRET}`,
+                '--json',
+            ], { ...startRun.io, configPath })).toBe(0);
+            expect(startRun.getOut()).not.toContain(EXPECTED_SECRET);
+            const startData = JSON.parse(startRun.getOut());
+
+            // Browser user approves the code
+            const jar = new Map();
+            const absorb = (r) => {
+                for (const raw of r.headers.getSetCookie()) {
+                    const pair = raw.split(';')[0];
+                    const eq = pair.indexOf('=');
+                    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+                }
+            };
+            const jarHeader = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+            const csrfRes = await fetch(`${proxyUrl}/csrf-token`);
+            const csrfToken = (await csrfRes.json()).token;
+            absorb(csrfRes);
+            const loginRes = await fetch(`${proxyUrl}/__test/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Cookie: jarHeader(), 'x-csrf-token': csrfToken },
+                body: JSON.stringify({ handle: 'boss' }),
+            });
+            expect(loginRes.ok).toBe(true);
+            absorb(loginRes);
+            const approveRes = await fetch(`${proxyUrl}/api/users/device-auth/approve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Cookie: jarHeader(), 'x-csrf-token': csrfToken },
+                body: JSON.stringify({ user_code: startData.userCode, label: 'CF Proxy CLI' }),
+            });
+            expect(approveRes.ok).toBe(true);
+
+            // Finish reuses pending headers without needing -H again, persists headers, never leaks secret
+            const finishRun = createCaptureIo();
+            expect(await runCli(['auth', 'login', 'finish', '--json'], { ...finishRun.io, configPath })).toBe(0);
+            const finishOut = finishRun.getOut();
+            expect(finishOut).not.toContain(EXPECTED_SECRET);
+            expect(finishOut).not.toContain('lkr_');
+            const finishData = JSON.parse(finishOut);
+            expect(finishData.ok).toBe(true);
+            expect(finishData.headerNames).toEqual(['CF-Access-Client-Id', 'CF-Access-Client-Secret']);
+
+            // 3. Subsequent CLI & auth status & MCP print-config work transparently without re-passing -H
+            const statusRun = createCaptureIo();
+            expect(await runCli(['auth', 'status', '--json'], { ...statusRun.io, configPath })).toBe(0);
+            expect(statusRun.getOut()).not.toContain(EXPECTED_SECRET);
+            const statusData = JSON.parse(statusRun.getOut());
+            expect(statusData.isAdmin).toBe(true);
+            expect(statusData.headerNames).toEqual(['CF-Access-Client-Id', 'CF-Access-Client-Secret']);
+
+            const mcpCfgRun = createCaptureIo();
+            expect(await runCli(['mcp', 'print-config', '--include-env'], { ...mcpCfgRun.io, configPath })).toBe(0);
+            expect(mcpCfgRun.getOut()).not.toContain(EXPECTED_SECRET);
+            const mcpCfg = JSON.parse(mcpCfgRun.getOut());
+            expect(JSON.parse(mcpCfg.mcpServers.luker.env.LUKER_HEADERS)).toEqual({
+                'CF-Access-Client-Id': '<CF-Access-Client-Id>',
+                'CF-Access-Client-Secret': '<CF-Access-Client-Secret>',
+            });
+
+            // 4. Bearer token is never overridden by custom Authorization header, and MCP server forwards headers
+            const savedCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+            const mcpLukerClient = createLukerClient({
+                url: proxyUrl,
+                token: savedCfg.token,
+                headers: {
+                    ...savedCfg.headers,
+                    Authorization: 'Basic should-not-override-bearer',
+                },
+            });
+            const mcpServer = createLukerMcpServer({ client: mcpLukerClient, version: '1.0.0-test' });
+            const mcpClient = new Client({ name: 'cf-proxy-mcp', version: '1.0.0' });
+            const [cTrans, sTrans] = InMemoryTransport.createLinkedPair();
+            await Promise.all([mcpServer.connect(sTrans), mcpClient.connect(cTrans)]);
+            try {
+                const envRes = await mcpClient.readResource({ uri: 'luker://env' });
+                expect(JSON.parse(envRes.contents[0].text).isAdmin).toBe(true);
+            } finally {
+                await mcpClient.close();
+                await mcpServer.close();
+            }
+
+            // 5. LUKER_HEADERS env var works standalone without saved config headers, and api -H preserves Content-Type
+            const envOnlyCfgPath = path.join(localTmp, 'env-only-config.json');
+            const prevEnvHeaders = process.env.LUKER_HEADERS;
+            try {
+                process.env.LUKER_HEADERS = JSON.stringify({
+                    'CF-Access-Client-Id': EXPECTED_ID,
+                    'CF-Access-Client-Secret': EXPECTED_SECRET,
+                });
+                const envHeaderRun = createCaptureIo();
+                expect(await runCli(['env', '--url', proxyUrl, '--token', savedCfg.token, '--json'], { ...envHeaderRun.io, configPath: envOnlyCfgPath })).toBe(0);
+                expect(JSON.parse(envHeaderRun.getOut()).isAdmin).toBe(true);
+
+                // Per-command -H on `api` (e.g. non-JSON Content-Type) overlays saved/env headers without dropping them
+                let observedCt = '';
+                let observedCfId = '';
+                let observedRawBody = '';
+                const customCtRun = createCaptureIo();
+                expect(await runCli([
+                    'api', 'POST', '/api/custom-plain',
+                    '--url', proxyUrl,
+                    '--token', savedCfg.token,
+                    '-H', 'Content-Type: text/plain',
+                    '-d', 'hello raw text',
+                ], {
+                    ...customCtRun.io,
+                    configPath: envOnlyCfgPath,
+                    fetchFn: async (_u, init) => {
+                        observedCt = init.headers['Content-Type'] || init.headers['content-type'] || '';
+                        observedCfId = init.headers['CF-Access-Client-Id'] || '';
+                        observedRawBody = String(init.body ?? '');
+                        return new Response(JSON.stringify({ ok: true }), {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/json' },
+                        });
+                    },
+                })).toBe(0);
+                expect(observedCt).toBe('text/plain');
+                expect(observedCfId).toBe(EXPECTED_ID);
+                expect(observedRawBody).toBe('hello raw text');
+            } finally {
+                if (prevEnvHeaders === undefined) {
+                    delete process.env.LUKER_HEADERS;
+                } else {
+                    process.env.LUKER_HEADERS = prevEnvHeaders;
+                }
+            }
+
+            // 6. buildMcpConfigSnippet helper omits LUKER_HEADERS when no headers are configured
+            const plainSnippet = buildMcpConfigSnippet({ url: proxyUrl, includeEnv: true });
+            expect(plainSnippet.mcpServers.luker.env.LUKER_HEADERS).toBeUndefined();
+
+            // 7. auth logout removes both token and saved headers
+            const logoutRun = createCaptureIo();
+            expect(await runCli(['auth', 'logout', '--json'], { ...logoutRun.io, configPath })).toBe(0);
+            const afterLogout = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+            expect(afterLogout.token).toBeUndefined();
+            expect(afterLogout.headers).toBeUndefined();
+
+            // 8. `api` fails cleanly (not exit 0 with raw HTML) when blocked by same-origin proxy login redirect
+            const blockedApiRun = createCaptureIo();
+            expect(await runCli(['api', 'GET', '/api/users/me', '--url', proxyUrl, '--token', savedCfg.token], { ...blockedApiRun.io, configPath })).toBe(1);
+            expect(blockedApiRun.getErr()).toMatch(/--header|LUKER_HEADERS/);
+            expect(blockedApiRun.getOut()).toBe('');
+
+            // 9. `auth login` uses LUKER_HEADERS for the login request without persisting env secrets to disk,
+            //    and `--clear-headers` replaces/removes previously saved headers without requiring logout
+            const envNoPersistCfg = path.join(localTmp, 'env-no-persist-config.json');
+            const prevEnvHeadersForLogin = process.env.LUKER_HEADERS;
+            try {
+                process.env.LUKER_HEADERS = JSON.stringify({
+                    'CF-Access-Client-Id': EXPECTED_ID,
+                    'CF-Access-Client-Secret': EXPECTED_SECRET,
+                });
+                const envLoginRun = createCaptureIo();
+                expect(await runCli([
+                    'auth', 'login',
+                    '--url', proxyUrl,
+                    '--token', savedCfg.token,
+                    '--json',
+                ], { ...envLoginRun.io, configPath: envNoPersistCfg })).toBe(0);
+                const envLoginDisk = JSON.parse(fs.readFileSync(envNoPersistCfg, 'utf8'));
+                expect(envLoginDisk.token).toBe(savedCfg.token);
+                expect(envLoginDisk.headers).toBeUndefined();
+
+                // Save explicit headers including a stale key, then clear/replace with --clear-headers
+                const saveStaleRun = createCaptureIo();
+                expect(await runCli([
+                    'auth', 'login',
+                    '--url', proxyUrl,
+                    '--token', savedCfg.token,
+                    '-H', `CF-Access-Client-Id: ${EXPECTED_ID}`,
+                    '-H', `CF-Access-Client-Secret: ${EXPECTED_SECRET}`,
+                    '-H', 'X-Stale-Header: old',
+                    '--json',
+                ], { ...saveStaleRun.io, configPath: envNoPersistCfg })).toBe(0);
+                expect(JSON.parse(fs.readFileSync(envNoPersistCfg, 'utf8')).headers).toEqual({
+                    'CF-Access-Client-Id': EXPECTED_ID,
+                    'CF-Access-Client-Secret': EXPECTED_SECRET,
+                    'X-Stale-Header': 'old',
+                });
+
+                const clearHeadersRun = createCaptureIo();
+                expect(await runCli([
+                    'auth', 'login',
+                    '--url', proxyUrl,
+                    '--token', savedCfg.token,
+                    '--clear-headers',
+                    '-H', `CF-Access-Client-Id: ${EXPECTED_ID}`,
+                    '-H', `CF-Access-Client-Secret: ${EXPECTED_SECRET}`,
+                    '--json',
+                ], { ...clearHeadersRun.io, configPath: envNoPersistCfg })).toBe(0);
+                expect(JSON.parse(fs.readFileSync(envNoPersistCfg, 'utf8')).headers).toEqual({
+                    'CF-Access-Client-Id': EXPECTED_ID,
+                    'CF-Access-Client-Secret': EXPECTED_SECRET,
+                });
+            } finally {
+                if (prevEnvHeadersForLogin === undefined) {
+                    delete process.env.LUKER_HEADERS;
+                } else {
+                    process.env.LUKER_HEADERS = prevEnvHeadersForLogin;
+                }
+            }
+        } finally {
+            await new Promise((resolve) => proxyServer.close(resolve));
+            await backend.close();
+        }
+    });
+
+    test('blocks cross-origin 302 redirects before forwarding custom headers, diagnoses 403 HTML gates, and isolates CSRF handshake Content-Type', async () => {
+        // 1. Cross-origin redirect target (localhost vs 127.0.0.1) must NEVER receive custom secret headers
+        let crossOriginHits = 0;
+        const externalTarget = http.createServer((_req, res) => {
+            crossOriginHits += 1;
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end('<html>External IdP</html>');
+        });
+        await new Promise((resolve) => externalTarget.listen(0, '127.0.0.1', resolve));
+        const externalPort = externalTarget.address().port;
+
+        // Edge server simulating cross-origin redirect and direct 403 HTML rejection
+        const observedCsrfHeaders = [];
+        const observedFormContentTypes = [];
+        const edgeServer = http.createServer((req, res) => {
+            if (req.url === '/.well-known/oauth-authorization-server' || req.url === '/api/redirect-cross') {
+                res.writeHead(302, { Location: `http://localhost:${externalPort}/login?secret_state=do-not-print` });
+                res.end();
+                return;
+            }
+            if (req.url === '/api/denied-html') {
+                res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end('<!DOCTYPE html><html><body>Access Denied by Edge Proxy</body></html>');
+                return;
+            }
+            if (req.url === '/csrf-token') {
+                observedCsrfHeaders.push({ ...req.headers });
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'sid=abc123; Path=/' });
+                res.end(JSON.stringify({ token: 'csrf-ok' }));
+                return;
+            }
+            if (req.url === '/api/echo-post') {
+                observedFormContentTypes.push(String(req.headers['content-type'] || ''));
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, contentType: req.headers['content-type'] || '' }));
+                return;
+            }
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'not_found' }));
+        });
+        await new Promise((resolve) => edgeServer.listen(0, '127.0.0.1', resolve));
+        const edgeUrl = `http://127.0.0.1:${edgeServer.address().port}`;
+
+        try {
+            const client = createLukerClient({
+                url: edgeUrl,
+                token: 'lkr_test_token',
+                headers: {
+                    'CF-Access-Client-Id': 'id-secret-test',
+                    'CF-Access-Client-Secret': 'must-never-leak-cross-origin',
+                },
+            });
+
+            // Cross-origin 302 on OAuth discovery fails without ever contacting externalTarget and strips query string
+            let discoveryErr = null;
+            try {
+                await client.discoverOAuthServer();
+            } catch (err) {
+                discoveryErr = err;
+            }
+            expect(discoveryErr).not.toBeNull();
+            expect(discoveryErr.code).toBe('proxy_auth_required');
+            expect(discoveryErr.message).toContain(`http://localhost:${externalPort}/login`);
+            expect(discoveryErr.message).not.toContain('do-not-print');
+            expect(crossOriginHits).toBe(0);
+
+            // Cross-origin 302 on client.api() also aborts before contacting externalTarget
+            let apiRedirectErr = null;
+            try {
+                await client.api('GET', '/api/redirect-cross');
+            } catch (err) {
+                apiRedirectErr = err;
+            }
+            expect(apiRedirectErr).not.toBeNull();
+            expect(apiRedirectErr.code).toBe('proxy_auth_required');
+            expect(crossOriginHits).toBe(0);
+
+            // Direct 403 HTML rejection gives concise proxy_auth_required without dumping raw HTML
+            let deniedErr = null;
+            try {
+                await client.api('GET', '/api/denied-html');
+            } catch (err) {
+                deniedErr = err;
+            }
+            expect(deniedErr).not.toBeNull();
+            expect(deniedErr.code).toBe('proxy_auth_required');
+            expect(deniedErr.message).toMatch(/--header|LUKER_HEADERS/);
+            expect(deniedErr.message).not.toContain('<!DOCTYPE html>');
+
+            // Loopback CSRF handshake strips Content-Type from defaultHeaders while preserving proxy auth headers,
+            // and FormData requests keep their auto-generated multipart boundary
+            const loopbackClient = createLukerClient({
+                url: edgeUrl,
+                token: '',
+                headers: {
+                    'X-Proxy-Key': 'proxy-ok',
+                    'Content-Type': 'text/plain',
+                },
+            });
+            const plainRes = await loopbackClient.api('POST', '/api/echo-post', { body: 'hello' });
+            expect(plainRes.contentType).toBe('text/plain');
+            expect(observedCsrfHeaders).toHaveLength(1);
+            expect(observedCsrfHeaders[0]['x-proxy-key']).toBe('proxy-ok');
+            expect(observedCsrfHeaders[0]['content-type']).toBeUndefined();
+
+            const form = new FormData();
+            form.append('field', 'value');
+            const formRes = await loopbackClient.api('POST', '/api/echo-post', { body: form });
+            expect(formRes.contentType).toMatch(/^multipart\/form-data;\s*boundary=/i);
+        } finally {
+            await new Promise((resolve) => edgeServer.close(resolve));
+            await new Promise((resolve) => externalTarget.close(resolve));
         }
     });
 });
