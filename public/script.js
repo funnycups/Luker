@@ -4951,19 +4951,18 @@ function redrawMessageBubble(messageId) {
     if (!msg) return;
     const messageElement = $(`#chat .mes[mesid="${messageId}"]`);
     if (!messageElement.length) return;
-    const block = messageElement.find('.mes_text');
-    if (block.length) {
-        block.empty().append(
-            messageFormatting(
-                String(msg.mes ?? ''),
-                msg.name ?? '',
-                msg.is_system,
-                msg.is_user,
-                Number(messageId),
-                {},
-                false,
-            ),
+    const block = messageElement.find('.mes_text').get(0);
+    if (block instanceof HTMLElement) {
+        const formattedHtml = messageFormatting(
+            String(msg.mes ?? ''),
+            msg.name ?? '',
+            msg.is_system,
+            msg.is_user,
+            Number(messageId),
+            {},
+            false,
         );
+        morphMessageHtml(block, formattedHtml);
     }
     // Resync timer + token counter from the current slot. Takeover commit
     // mutates these fields after the placeholder DOM was rendered with
