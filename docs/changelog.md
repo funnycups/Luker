@@ -6,7 +6,7 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.11.0-rc.1 (2026-12-29)
 
 - **CLI, MCP Server & Virtual Filesystem**: Added `luker-cli`, the lightweight standalone `@funnycups/luker-cli` package, a built-in stdio MCP server, and local AI tool skill installation while extending the server virtual filesystem with raw binary transfer, directory operations, multi-user storage quota enforcement, and administrator-only server performance diagnostics for external coding agents and MCP clients.
 - **Personal Access Tokens & Device Authorization**: Added per-user Personal Access Token management under Account → API Tokens alongside RFC 8628 OAuth 2.0 Device Authorization with RFC 8414 discovery and a standalone browser approval page.
@@ -55,6 +55,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed embedded mobile servers failing during server plugin Git installs and updates, S3 sync, and Google Translate voice synthesis.
 
 </details>
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0-beta.2...v2.11.0-rc.1
 
 ## v2.11.0-beta.2 (2026-12-28)
 
