@@ -2233,7 +2233,6 @@ const messageRenderer = createMessageRenderer({
     DOMPurify,
     SVGInject,
     moment,
-    morphMessageHtml,
     get COMMENT_NAME_DEFAULT() { return COMMENT_NAME_DEFAULT; },
     get MessageFormatter() { return MessageFormatter; },
     get ToolManager() { return ToolManager; },

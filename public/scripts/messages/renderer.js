@@ -526,13 +526,7 @@ export function createMessageRenderer(host) {
         const hasActiveEditor = messageElement.find('.edit_textarea').length > 0;
         if (rerenderMessage && !hasActiveEditor) {
             const text = message?.extra?.display_text ?? message.mes;
-            const formattedHtml = messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false);
-            const messageTextElement = messageElement.find('.mes_text').get(0);
-            if (messageTextElement instanceof HTMLElement && typeof host.morphMessageHtml === 'function') {
-                host.morphMessageHtml(messageTextElement, formattedHtml);
-            } else {
-                messageElement.find('.mes_text').html(formattedHtml);
-            }
+            messageElement.find('.mes_text').html(messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false));
         }
 
         host.updateReasoningUI(messageElement);
