@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Luker
   text: Next-gen Roleplay Chat Platform
-  tagline: Early story details quoted accurately, an agent team that explores the context and drafts the reply, and cards you edit through conversation with an AI
+  tagline: Graph-scale memory, multi-agent scene direction, interactive CardApps, and an AI-native workbench — ready across native apps and self-hosted servers, with full SillyTavern compatibility
   actions:
     - theme: brand
       text: Quick Start Mode
@@ -19,20 +19,20 @@ hero:
 features:
   - icon: 🧠
     title: Memory Graph
-    details: Chat content is distilled into typed nodes — characters, places, events, plotlines — and before a reply a recall pass selects the most relevant ones and injects them into the context. When the protagonist returns to a place they visited earlier, an early character who has long been off-stage is recalled.
+    details: Distills roleplay into a living knowledge graph of characters, locations, events, and plotlines. LLM and RAG recall surface the exact threads that matter, keeping long-running arcs coherent across hundreds of turns.
   - icon: 🎭
     title: Multi-Agent Orchestrator
-    details: A team of agents explores the context and drafts the reply before it is written — distilling context, sketching the scene, reviewing the plan. Execution modes range from a fixed pipeline to a director team.
-  - icon: 🧩
-    title: Skills
-    details: Reusable knowledge packs the agents read on demand, instead of one giant system prompt. Anthropic Claude Skills compatible, and they travel with your cards and presets.
+    details: Supports orchestration modes from fixed pipelines to a lead-writer director team — coordinating agents to scout context, plan scenes, review drafts, and load reusable Skills on demand, streamed live in the Run Panel.
   - icon: ✨
-    title: Workbench AI Assistant
-    details: Troubleshoot logs and live page state, author character cards, world books, and presets, or tune Memory Graph and Orchestrator through one unified agent with line-by-line diffs and three-way undo. Interactive CardApps open in CardApp Studio.
-  - icon: 🔍
-    title: Search Tools
-    details: Characters can look things up mid-conversation through the provider configured in the Search Tools plugin — as a tool the model calls when it needs one, or as a pre-request agent that writes findings into world info.
-  - icon: 🖥️
-    title: Standalone App
-    details: Run the complete server and interface as a desktop or mobile app for macOS, Windows, Linux, Android, or HarmonyOS. Open it and start chatting — no Termux, no manual Node setup, no port forwarding.
+    title: AI Workbench & MCP
+    details: Built-in AI Assistant paired with a standalone CLI and MCP server for external coding agents. Diagnose live requests and edit cards, world books, presets, and orchestrations in natural language, backed by line-level diffs and cross-reload three-way undo.
+  - icon: 🎮
+    title: CardApp & Studio
+    details: Embed full interactive applications directly inside character cards to turn static text into playable worlds. Build and iterate in CardApp Studio with a code editor, AI coding panel, live chat preview, and commit history.
+  - icon: 🎨
+    title: Multimodal Immersion
+    details: A two-tier illustration pipeline separates scene composition from image rendering — powering auto-illustrated replies, multi-turn editing in Image Studio, and consistent appearances via a global Character Archive. Paired with multi-provider TTS and NPC dialogue attribution, every speaker in a reply talks in their own voice.
+  - icon: 🚀
+    title: Native Apps & Flexible Deployment
+    details: Run standalone apps with a bundled server across macOS, Windows, Linux, Android, iOS, and HarmonyOS, or self-host via the global npm package, Docker, or Node.js from source. Generations continue on the backend with automatic reconnect, paired with LAN and encrypted S3 sync across devices.
 ---
