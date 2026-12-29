@@ -237,7 +237,19 @@ luker-cli auth login --url https://luker.example.com --token lkr_...
 
 ![帐户 API 令牌管理面板，展示现有令牌的名称、前缀、创建时间、过期时间以及创建 API 令牌与吊销按钮](/images/cli-and-mcp/03-account-api-tokens.png)
 
-凭据默认写入 `~/.config/luker/config.json`，也可通过 `LUKER_URL`、`LUKER_TOKEN` 环境变量或单次参数 `--url`、`--token` 覆盖。修改浏览器登录密码或注销其他设备会话后，已签发的令牌保持有效；仅在**用户设置 → 帐户 → API 令牌**中点击**吊销**、令牌到期、重置数据或账户停用删除时失效。
+凭据默认写入 `~/.config/luker/config.json`，也可通过 `LUKER_URL`、`LUKER_TOKEN`、`LUKER_HEADERS` 环境变量或单次参数 `--url`、`--token`、`-H` / `--header` 覆盖。修改浏览器登录密码或注销其他设备会话后，已签发的令牌保持有效；仅在**用户设置 → 帐户 → API 令牌**中点击**吊销**、令牌到期、重置数据或账户停用删除时失效。
+
+### 反向代理与 Cloudflare Access 自定义请求头
+
+若 Luker 部署在 Cloudflare Access（Service Token）或其他需要额外鉴权头的反向代理之后，可在登录时通过可重复的 `-H` / `--header` 参数传入代理请求头：
+
+```bash
+luker-cli auth login --url https://luker.example.com \
+  -H "CF-Access-Client-Id: <client-id>" \
+  -H "CF-Access-Client-Secret: <client-secret>"
+```
+
+自定义请求头会以 `0600` 权限随凭据一起写入 `~/.config/luker/config.json`，自动附加到所有 CLI 与 MCP 请求（含 RFC 8628 设备码发现与轮询阶段），并严格按源隔离——通过 `--url` 切换到其他服务器时不会泄露已保存的代理头。无交互或 MCP 客户端场景也可直接设置 JSON 格式的 `LUKER_HEADERS` 环境变量（优先级：`--header` > `LUKER_HEADERS` > 已保存配置）。自定义头不会覆盖 Luker 自身的 `Authorization: Bearer <token>` 与 CSRF 头，`auth status` 与 `mcp print-config` 仅展示请求头名称而不输出明文密钥。
 
 常用令牌管理命令：
 
@@ -251,7 +263,7 @@ luker-cli auth logout
 
 ## 常用命令参考
 
-除交由 AI 自动调用外，也可在终端直接使用 `luker-cli` 进行排查与脚本自动化。所有子命令均支持 `--url`、`--token`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 与 `--json` 参数。
+除交由 AI 自动调用外，也可在终端直接使用 `luker-cli` 进行排查与脚本自动化。所有子命令均支持 `--url`、`--token`、`-H` / `--header`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 与 `--json` 参数。
 
 ### 环境检查与技能查阅
 

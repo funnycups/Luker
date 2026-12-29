@@ -2,7 +2,13 @@
 
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
-import { isLoopbackUrl, normalizeBaseUrl } from './config.js';
+import {
+    hasHeader,
+    isLoopbackUrl,
+    mergeHeaders,
+    normalizeBaseUrl,
+    normalizeHeadersObject,
+} from './config.js';
 
 function shellSingleQuote(value) {
     return `'${String(value).replace(/'/g, '\'\\\'\'')}'`;
@@ -130,6 +136,7 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
  * @param {{
  *   url: string,
  *   token?: string,
+ *   headers?: Record<string, string>,
  *   sessionId?: string,
  *   turnId?: string | null,
  *   tabId?: string | null,
@@ -139,13 +146,16 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
 export function createLukerClient({
     url,
     token = '',
+    headers: initialHeaders = {},
     sessionId = 'luker-cli',
     turnId = null,
     tabId = null,
     fetchFn = globalThis.fetch,
 } = {}) {
     const baseUrl = normalizeBaseUrl(url);
+    const baseOrigin = new URL(baseUrl).origin;
     const cleanToken = String(token || '').trim();
+    const defaultHeaders = normalizeHeadersObject(initialHeaders, 'headers');
     const defaultSessionId = String(sessionId || 'luker-cli').trim();
     const defaultTurnId = turnId ? String(turnId).trim() : null;
     const defaultTabId = tabId ? String(tabId).trim() : null;
@@ -156,6 +166,91 @@ export function createLukerClient({
 
     let csrfToken = '';
     let cookieJar = '';
+
+    function buildRequestHeaders(extraHeaders = {}, { reserved = null, includeCookieJar = false } = {}) {
+        const normalizedExtra = normalizeHeadersObject(extraHeaders, 'request headers');
+        const merged = mergeHeaders(defaultHeaders, normalizedExtra, reserved || {});
+        if (includeCookieJar && cookieJar) {
+            const existingCookieKey = Object.keys(merged).find((k) => k.toLowerCase() === 'cookie');
+            const combined = existingCookieKey
+                ? mergeCookieHeader(merged[existingCookieKey], cookieJar)
+                : cookieJar;
+            if (existingCookieKey && existingCookieKey !== 'Cookie') {
+                delete merged[existingCookieKey];
+            }
+            merged.Cookie = combined;
+        }
+        return merged;
+    }
+
+    function detectProxyLoginGate(res) {
+        const wwwAuth = String(res?.headers?.get?.('www-authenticate') || '');
+        const redirectedUrl = res?.redirected && typeof res?.url === 'string' ? res.url : '';
+        let crossOriginRedirect = false;
+        if (redirectedUrl) {
+            try {
+                crossOriginRedirect = new URL(redirectedUrl).origin !== baseOrigin;
+            } catch {
+                crossOriginRedirect = false;
+            }
+        }
+        const isCfAccess = /cloudflare-access/i.test(wwwAuth) || /cloudflareaccess\.com/i.test(redirectedUrl);
+        return {
+            matched: isCfAccess || crossOriginRedirect,
+            isCfAccess,
+            redirectedUrl,
+        };
+    }
+
+    function formatSafeRedirectTarget(rawUrl) {
+        try {
+            const parsed = new URL(rawUrl);
+            return `${parsed.origin}${parsed.pathname}`;
+        } catch {
+            return rawUrl;
+        }
+    }
+
+    function buildProxyHintMessage(res, fullUrl, contextLabel, contentType) {
+        const gate = detectProxyLoginGate(res);
+        const redirectPart = gate.redirectedUrl ? `, redirected to ${formatSafeRedirectTarget(gate.redirectedUrl)}` : '';
+        const ctPart = contentType || 'non-JSON response';
+        const looksLikeProxyGate = gate.matched || /text\/html/i.test(ctPart);
+        const hint = looksLikeProxyGate
+            ? ' If this Luker server is behind Cloudflare Access or a reverse-proxy login gate, pass proxy auth headers via --header / LUKER_HEADERS (e.g. CF-Access-Client-Id and CF-Access-Client-Secret).'
+            : '';
+        return {
+            code: looksLikeProxyGate ? 'proxy_auth_required' : 'invalid_json_response',
+            message: `Expected JSON from ${fullUrl} (${contextLabel}), but received ${ctPart} (HTTP ${res.status}${redirectPart}).${hint}`,
+        };
+    }
+
+    function assertNotProxyLoginGate(res, fullUrl, contextLabel) {
+        const gate = detectProxyLoginGate(res);
+        if (!gate.matched) return;
+        const contentType = String(res.headers?.get?.('content-type') || '');
+        const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType);
+        throw new LukerCliHttpError(message, {
+            status: res.status || 401,
+            code,
+            url: gate.redirectedUrl || fullUrl,
+        });
+    }
+
+    async function parseJsonResponseOrThrow(res, fullUrl, contextLabel) {
+        const contentType = String(res.headers?.get?.('content-type') || '');
+        const rawText = await res.text();
+        try {
+            return JSON.parse(rawText);
+        } catch {
+            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType);
+            throw new LukerCliHttpError(message, {
+                status: res.status,
+                code,
+                url: (res.redirected && res.url) ? res.url : fullUrl,
+            });
+        }
+    }
 
     function assertAuthPrecondition() {
         if (!cleanToken && !isLoopbackUrl(baseUrl)) {
@@ -172,10 +267,7 @@ export function createLukerClient({
         if (!forceRefresh && csrfToken) return;
 
         const targetUrl = `${baseUrl}/csrf-token`;
-        const headers = {};
-        if (cookieJar) {
-            headers.Cookie = cookieJar;
-        }
+        const headers = buildRequestHeaders({}, { includeCookieJar: true });
         const res = await fetchFn(targetUrl, {
             method: 'GET',
             headers,
@@ -198,7 +290,7 @@ export function createLukerClient({
                 { status: res.status, code: 'csrf_handshake_failed', url: targetUrl },
             );
         }
-        const data = await res.json();
+        const data = await parseJsonResponseOrThrow(res, targetUrl, 'CSRF handshake');
         csrfToken = typeof data?.token === 'string' ? data.token : '';
     }
 
@@ -218,15 +310,16 @@ export function createLukerClient({
             await ensureLocalCsrfHandshake({ signal });
         }
 
-        const headers = { ...extraHeaders };
+        const reserved = {};
         if (cleanToken) {
-            headers.Authorization = `Bearer ${cleanToken}`;
-        } else {
-            if (cookieJar) headers.Cookie = cookieJar;
-            if (needsCsrf && csrfToken && csrfToken !== 'disabled') {
-                headers['x-csrf-token'] = csrfToken;
-            }
+            reserved.Authorization = `Bearer ${cleanToken}`;
+        } else if (needsCsrf && csrfToken && csrfToken !== 'disabled') {
+            reserved['x-csrf-token'] = csrfToken;
         }
+        const headers = buildRequestHeaders(extraHeaders, {
+            reserved,
+            includeCookieJar: !cleanToken,
+        });
 
         const res = await fetchFn(fullUrl, {
             method: upperMethod,
@@ -307,9 +400,14 @@ export function createLukerClient({
         if (res.status === 204) {
             return { ok: true };
         }
+        assertNotProxyLoginGate(res, fullUrl, `${method} ${reqPath}`);
         const contentType = String(res.headers.get('content-type') || '');
         if (contentType.includes('application/json')) {
-            return await res.json();
+            return await parseJsonResponseOrThrow(res, fullUrl, `${method} ${reqPath}`);
+        }
+        if (contentType.includes('text/html')) {
+            const { code, message } = buildProxyHintMessage(res, fullUrl, `${method} ${reqPath}`, contentType);
+            throw new LukerCliHttpError(message, { status: res.status, code, url: fullUrl });
         }
         return await res.text();
     }
@@ -368,6 +466,7 @@ export function createLukerClient({
         if (!res.ok) {
             await parseErrorAndThrow(res, fullUrl);
         }
+        assertNotProxyLoginGate(res, fullUrl, `VFS read ${vfsPath}`);
         const arrayBuf = await res.arrayBuffer();
         return {
             path: decodeURIComponent(res.headers.get('x-luker-vfs-path') || vfsPath),
@@ -404,7 +503,7 @@ export function createLukerClient({
         if (!res.ok) {
             await parseErrorAndThrow(res, fullUrl);
         }
-        return await res.json();
+        return await parseJsonResponseOrThrow(res, fullUrl, `VFS write ${vfsPath}`);
     }
 
     async function edit(vfsPath, { old_string, new_string, replace_all = false, edits, ...opts } = {}) {
@@ -500,7 +599,7 @@ export function createLukerClient({
         const reqHeaders = { ...headers };
         let reqBody = body;
         if (body !== undefined && body !== null && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array) && !(body instanceof FormData)) {
-            if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type')) {
+            if (!hasHeader(defaultHeaders, 'content-type') && !hasHeader(reqHeaders, 'content-type')) {
                 reqHeaders['Content-Type'] = 'application/json';
             }
             reqBody = JSON.stringify(body);
@@ -536,7 +635,18 @@ export function createLukerClient({
 
     async function getEnv(opts = {}) {
         const raw = await readRaw('/env.json', opts);
-        return JSON.parse(raw.buffer.toString('utf8'));
+        const text = raw.buffer.toString('utf8');
+        try {
+            return JSON.parse(text);
+        } catch {
+            const hint = /text\/html/i.test(raw.mime) || /^\s*<!doctype|^\s*<html/i.test(text)
+                ? ' If this Luker server is behind Cloudflare Access or a reverse-proxy login gate, pass proxy auth headers via --header / LUKER_HEADERS (e.g. CF-Access-Client-Id and CF-Access-Client-Secret).'
+                : '';
+            throw new LukerCliHttpError(
+                `Expected JSON from /env.json, but received ${raw.mime || 'non-JSON'}.${hint}`,
+                { status: 502, code: hint ? 'proxy_auth_required' : 'invalid_json_response', url: `${baseUrl}/api/ai/vfs/raw?path=%2Fenv.json` },
+            );
+        }
     }
 
     async function listSkills({ scope = 'all', ...opts } = {}) {
@@ -682,7 +792,7 @@ export function createLukerClient({
         const metadataUrl = `${baseUrl}/.well-known/oauth-authorization-server`;
         const res = await fetchFn(metadataUrl, {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: buildRequestHeaders({ Accept: 'application/json' }),
             ...(opts.signal ? { signal: opts.signal } : {}),
         });
         if (!res.ok) {
@@ -695,7 +805,7 @@ export function createLukerClient({
                 { status: res.status, code: 'oauth_discovery_failed', url: metadataUrl },
             );
         }
-        const meta = await res.json();
+        const meta = await parseJsonResponseOrThrow(res, metadataUrl, 'OAuth discovery');
         const deviceAuthorizationEndpoint = assertSameOriginOAuthUrl(
             meta?.device_authorization_endpoint,
             'device_authorization_endpoint',
@@ -748,15 +858,22 @@ export function createLukerClient({
 
         const res = await fetchFn(authorizeUrl, {
             method: 'POST',
-            headers: {
+            headers: buildRequestHeaders({
                 'Content-Type': 'application/x-www-form-urlencoded',
                 Accept: 'application/json',
-            },
+            }),
             body: form.toString(),
             ...(signal ? { signal } : {}),
         });
+        if (res.ok) {
+            assertNotProxyLoginGate(res, authorizeUrl, 'Device authorization start');
+        }
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.device_code || !data?.user_code) {
+            if (res.ok && data === null) {
+                const { code, message } = buildProxyHintMessage(res, authorizeUrl, 'Device authorization start', String(res.headers.get('content-type') || ''));
+                throw new LukerCliHttpError(message, { status: res.status, code, url: authorizeUrl });
+            }
             const detail = data?.error_description || data?.error || res.statusText || 'Unknown error';
             throw new LukerCliHttpError(
                 `Device authorization start failed (HTTP ${res.status}): ${detail}`,
@@ -804,14 +921,21 @@ export function createLukerClient({
 
         const res = await fetchFn(targetUrl, {
             method: 'POST',
-            headers: {
+            headers: buildRequestHeaders({
                 'Content-Type': 'application/x-www-form-urlencoded',
                 Accept: 'application/json',
-            },
+            }),
             body: form.toString(),
             ...(signal ? { signal } : {}),
         });
+        if (res.ok) {
+            assertNotProxyLoginGate(res, targetUrl, 'Device token polling');
+        }
         const data = await res.json().catch(() => null);
+        if (res.ok && data === null) {
+            const { code, message } = buildProxyHintMessage(res, targetUrl, 'Device token polling', String(res.headers.get('content-type') || ''));
+            throw new LukerCliHttpError(message, { status: res.status, code, url: targetUrl });
+        }
         if (res.ok && data?.access_token) {
             return { status: 'approved', ...data };
         }

@@ -237,7 +237,19 @@ luker-cli auth login --url https://luker.example.com --token lkr_...
 
 ![帳號 API 權杖管理面板，展示現有權杖的名稱、前綴、建立時間、過期時間以及建立 API 權杖與撤銷按鈕](/images/cli-and-mcp/03-account-api-tokens.png)
 
-憑證預設寫入 `~/.config/luker/config.json`，亦可透過 `LUKER_URL`、`LUKER_TOKEN` 環境變數或單次參數 `--url`、`--token` 覆寫。變更瀏覽器登入密碼或登出其他裝置工作階段後，已簽發的權杖保持有效；僅於**使用者設定 → 帳號 → API 權杖**中點擊**撤銷**、權杖到期、重設資料或帳號停用刪除時失效。
+憑證預設寫入 `~/.config/luker/config.json`，亦可透過 `LUKER_URL`、`LUKER_TOKEN`、`LUKER_HEADERS` 環境變數或單次參數 `--url`、`--token`、`-H` / `--header` 覆寫。變更瀏覽器登入密碼或登出其他裝置工作階段後，已簽發的權杖保持有效；僅於**使用者設定 → 帳號 → API 權杖**中點擊**撤銷**、權杖到期、重設資料或帳號停用刪除時失效。
+
+### 反向代理與 Cloudflare Access 自訂要求標頭
+
+若 Luker 部署於 Cloudflare Access（Service Token）或其他需要額外驗證標頭的反向代理之後，可在登入時透過可重複的 `-H` / `--header` 參數傳入代理標頭：
+
+```bash
+luker-cli auth login --url https://luker.example.com \
+  -H "CF-Access-Client-Id: <client-id>" \
+  -H "CF-Access-Client-Secret: <client-secret>"
+```
+
+自訂標頭會以 `0600` 權限隨憑證寫入 `~/.config/luker/config.json`，自動附加於所有 CLI 與 MCP 請求（含 RFC 8628 裝置碼探索與輪詢階段），並嚴格按來源隔離——透過 `--url` 切換至其他伺服器時不會外洩已儲存的代理標頭。無互動或 MCP 用戶端環境亦可直接設定 JSON 格式的 `LUKER_HEADERS` 環境變數（優先順序：`--header` > `LUKER_HEADERS` > 已儲存設定）。自訂標頭不會覆蓋 Luker 本身的 `Authorization: Bearer <token>` 與 CSRF 標頭，`auth status` 與 `mcp print-config` 僅顯示標頭名稱而不輸出明文金鑰。
 
 常用權杖管理指令：
 
@@ -251,7 +263,7 @@ luker-cli auth logout
 
 ## 常用指令參考
 
-除交由 AI 自動呼叫外，亦可在終端直接使用 `luker-cli` 進行排查與腳本自動化。所有子指令均支援 `--url`、`--token`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 與 `--json` 參數。
+除交由 AI 自動呼叫外，亦可在終端直接使用 `luker-cli` 進行排查與腳本自動化。所有子指令均支援 `--url`、`--token`、`-H` / `--header`、`--turn <turnId>`、`--tab <tabId>`、`--session <sessionId>` 與 `--json` 參數。
 
 ### 環境檢查與技能查閱
 
