@@ -56,10 +56,12 @@ afterAll(() => {
 });
 
 let reloadActiveStore;
+let ensureMemoryStoreLoaded;
 
 beforeAll(async () => {
     const mod = await import('../../public/scripts/extensions/memory-graph/main.js');
     reloadActiveStore = mod.reloadActiveStore;
+    ensureMemoryStoreLoaded = mod.ensureMemoryStoreLoaded;
 });
 
 beforeEach(() => {
@@ -179,5 +181,16 @@ describe('memory-graph reloadActiveStore persistent lorebook projection sync', (
         const res = await reloadActiveStore(ctx);
         expect(res.ok).toBe(true);
         expect(saveWorldInfo).not.toHaveBeenCalled();
+    });
+
+    test('ensureMemoryStoreLoaded defers without reading state or caching an empty store when chat is still empty', async () => {
+        const { ctx } = createReloadContext({ nodes: {}, edges: [] });
+        ctx.chat = [];
+
+        const store = await ensureMemoryStoreLoaded(ctx, { force: true });
+
+        expect(store).toBeNull();
+        expect(ctx.getChatState).not.toHaveBeenCalled();
+        expect(ctx.createFloorState).not.toHaveBeenCalled();
     });
 });

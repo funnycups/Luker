@@ -157,20 +157,28 @@ export async function persistMetaFields(context, meta, target = undefined) {
     return await context.updateChatState(META_NAMESPACE, () => meta, options);
 }
 
-/**
- * One-shot upgrade from any historical chat-state shape to the current
- * v2 floor-state layout. The actual translation logic lives in the
- * `migrations/` registry; this function is the IO wrapper that reads the
- * three chat-state namespaces, runs the pipeline, and writes results
- * back in the (log → data → meta) order required for crash idempotency.
- *
- * @param {object} context
- * @param {object|undefined} target — chat target; default = current chat
- * @param {(message: any) => boolean} isExtractableAssistantMessage
- * @param {(store: object, entry: object) => void} applyMemoryLogEntryToStore
- * @returns {Promise<{migrated: boolean, migrations: string[]}>}
- */
-export async function migrateLegacyMemoryGraphState(
+const inFlightMigrationsByBackend = new WeakMap();
+
+function resolveMigrationTargetKey(context, target) {
+    const effective = target && typeof target === 'object'
+        ? target
+        : (typeof context?.resolveChatStateTarget === 'function' ? context.resolveChatStateTarget() : null);
+    if (effective && typeof effective === 'object') {
+        if (effective.is_group) {
+            const id = String(effective.id || '').trim();
+            if (id) return `group:${id}`;
+        } else {
+            const avatar = String(effective.avatar_url || '').trim();
+            const fileName = String(effective.file_name || '').trim();
+            if (avatar && fileName) return `char:${avatar}:${fileName}`;
+        }
+    }
+    if (context?.groupId) return `group:${String(context.groupId)}`;
+    if (context?.chatId) return `chat:${String(context.chatId)}`;
+    return '__active__';
+}
+
+async function runMigrateLegacyMemoryGraphState(
     context,
     target,
     isExtractableAssistantMessage,
@@ -191,6 +199,14 @@ export async function migrateLegacyMemoryGraphState(
         context.getChatState(META_NAMESPACE, targetOption),
         context.getChatState(LOG_NAMESPACE, targetOption),
     ]);
+    if (dataRead?.ok === false || metaRead?.ok === false || logRead?.ok === false) {
+        const failed = [
+            dataRead?.ok === false ? `${MODULE_NAME}(${dataRead.reason}: ${dataRead.hint})` : null,
+            metaRead?.ok === false ? `${META_NAMESPACE}(${metaRead.reason}: ${metaRead.hint})` : null,
+            logRead?.ok === false ? `${LOG_NAMESPACE}(${logRead.reason}: ${logRead.hint})` : null,
+        ].filter(Boolean).join(', ');
+        throw new Error(`[${MODULE_NAME}] migration: failed to read chat state: ${failed}`);
+    }
     const data = dataRead?.ok ? dataRead.state : null;
     const meta = metaRead?.ok ? metaRead.state : null;
     const log = logRead?.ok ? logRead.state : null;
@@ -208,6 +224,10 @@ export async function migrateLegacyMemoryGraphState(
     };
 
     const result = await runMigrationPipeline({ data, meta, log }, ctx);
+
+    if (result.migrations.some((step) => String(step).endsWith(':error'))) {
+        throw new Error(`[${MODULE_NAME}] migration pipeline failed: ${result.migrations.join(' → ')}`);
+    }
 
     if (!result.changed) {
         // fresh install / 已最新:仅在 meta 缺 schemaVersion 时补 stamp
@@ -250,6 +270,74 @@ export async function migrateLegacyMemoryGraphState(
     }
     console.info(`[${MODULE_NAME}] migration: complete, schemaVersion=${SCHEMA_VERSION} stamped`);
     return { migrated: true, migrations: result.migrations };
+}
+
+/**
+ * One-shot upgrade from any historical chat-state shape to the current
+ * v2 floor-state layout. The actual translation logic lives in the
+ * `migrations/` registry; this function is the IO wrapper that reads the
+ * three chat-state namespaces, runs the pipeline, and writes results
+ * back in the (log → data → meta) order required for crash idempotency.
+ *
+ * Defers without touching storage when `context.chat` is empty so opening a
+ * chat while `POST /api/chats/get` is still in flight never migrates legacy
+ * opLogs against an empty chat array. Coalesces concurrent calls targeting the
+ * same backend + chat target into a single flight.
+ *
+ * @param {object} context
+ * @param {object|undefined} target — chat target; default = current chat
+ * @param {(message: any) => boolean} isExtractableAssistantMessage
+ * @param {(store: object, entry: object) => void} applyMemoryLogEntryToStore
+ * @returns {Promise<{migrated: boolean, deferred?: boolean, migrations: string[]}>}
+ */
+export async function migrateLegacyMemoryGraphState(
+    context,
+    target,
+    isExtractableAssistantMessage,
+    applyMemoryLogEntryToStore,
+) {
+    const chat = Array.isArray(context?.chat) ? context.chat : [];
+    if (chat.length === 0) {
+        return { migrated: false, deferred: true, migrations: [] };
+    }
+
+    const backendKey = typeof context?.getChatState === 'function' ? context.getChatState : null;
+    if (!backendKey) {
+        return runMigrateLegacyMemoryGraphState(
+            context,
+            target,
+            isExtractableAssistantMessage,
+            applyMemoryLogEntryToStore,
+        );
+    }
+
+    let inFlight = inFlightMigrationsByBackend.get(backendKey);
+    if (!inFlight) {
+        inFlight = new Map();
+        inFlightMigrationsByBackend.set(backendKey, inFlight);
+    }
+    const targetKey = resolveMigrationTargetKey(context, target);
+    if (inFlight.has(targetKey)) {
+        return await inFlight.get(targetKey);
+    }
+
+    const task = runMigrateLegacyMemoryGraphState(
+        context,
+        target,
+        isExtractableAssistantMessage,
+        applyMemoryLogEntryToStore,
+    );
+    inFlight.set(targetKey, task);
+    try {
+        return await task;
+    } finally {
+        if (inFlight.get(targetKey) === task) {
+            inFlight.delete(targetKey);
+            if (inFlight.size === 0 && inFlightMigrationsByBackend.get(backendKey) === inFlight) {
+                inFlightMigrationsByBackend.delete(backendKey);
+            }
+        }
+    }
 }
 
 export const constants = Object.freeze({

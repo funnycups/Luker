@@ -1321,9 +1321,14 @@ async function appendPersistedDiffEntry(context, chatKey, beforeStore, afterStor
     return commitMemoryStoreDiffByChatKey(context, chatKey, beforeStore, afterStore, seq, { floor });
 }
 
-export async function ensureMemoryStoreLoaded(context, { force = false } = {}) {
+export async function ensureMemoryStoreLoaded(context, { force = false, skipMigration = false } = {}) {
     const target = buildMemoryTargetFromContext(context);
     if (!target) {
+        return null;
+    }
+
+    const chat = Array.isArray(context?.chat) ? context.chat : [];
+    if (chat.length === 0) {
         return null;
     }
 
@@ -1341,15 +1346,17 @@ export async function ensureMemoryStoreLoaded(context, { force = false } = {}) {
         // Schema migration runs at init/CHAT_CHANGED for current target.
         // Bring the target up to v2 before reading so loadMemoryStoreByTarget
         // always sees the current shape.
-        try {
-            await migrateLegacyMemoryGraphState(
-                context,
-                target,
-                isExtractableAssistantMessage,
-                applyMemoryLogEntryToStore,
-            );
-        } catch (error) {
-            console.warn(`[${MODULE_NAME}] Legacy schema migration failed for target`, { target, error });
+        if (!skipMigration) {
+            try {
+                await migrateLegacyMemoryGraphState(
+                    context,
+                    target,
+                    isExtractableAssistantMessage,
+                    applyMemoryLogEntryToStore,
+                );
+            } catch (error) {
+                console.warn(`[${MODULE_NAME}] Legacy schema migration failed for target`, { target, error });
+            }
         }
 
         const loaded = await loadMemoryStoreByTarget(context, target);
@@ -11059,8 +11066,6 @@ jQuery(async () => {
         },
         onPresetRenamed: ({ oldName, newName }) => commitMemoryBindingSync(MEMORY_PRESET_KEYS, oldName, newName),
     });
-    void ensureMemoryStoreLoaded(context).catch(() => {});
-    void syncPersistentProjectionForCurrentChat();
     // Publish memory-graph's read/write tools into the orchestrator's Layer-2
     // registry on demand — loads `orchestrator-tools.js` (~50 KB) when
     // orchestrator is enabled globally, toggled on, or explicitly prepares
@@ -11092,13 +11097,14 @@ jQuery(async () => {
     // ORDER MATTERS for the migration path. Floor-state's log is the only
     // persisted source of truth; if a legacy chat (v8 opLog inside the main
     // namespace) reaches `fs.get()` before our schema migration has hoisted
-    // the opLog into the log namespace, replay sees an empty log and recall
-    // observes a wiped store until the next write rebuilds.
+    // the opLog into the log namespace, replay sees an empty log and
+    // floor-state's legacy cleanup drops the main namespace payload.
     //
     // We therefore: (a) subscribe memory-graph's CHAT_CHANGED handler BEFORE
-    // mounting floor-state — its `migrateLegacyMemoryGraphState` call runs
-    // early on every chat switch; (b) run an explicit migration for the
-    // initial chat before mounting the singleton.
+    // mounting floor-state — running migration once, then refreshing the
+    // cached store from floor-state and syncing the persistent projection;
+    // (b) run the initial startup migration/mount/load sequence once in order
+    // below, deferring whenever `context.chat` is still empty.
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, async () => {
         const recallRunToken = Number(activeRecallRunToken || 0);
         if (recallRunToken > 0) {
@@ -11122,23 +11128,45 @@ jQuery(async () => {
         syncGenerationVisibleHistoryRuntimeRegexScripts();
         const runtimeContext = getContext();
         const newTarget = buildMemoryTargetFromContext(runtimeContext);
-        const newChatKey = getChatKey(runtimeContext);
+        const newChatKey = getChatKey(runtimeContext, newTarget);
+        evictInactiveMemoryCaches({
+            activeChatKey: newChatKey,
+            memoryStoreCache,
+            memoryStoreTargets,
+            rollbackHistoryCache,
+            memoryLoadTasks,
+            extractionTimers,
+            scheduledExtractionSingleFlightStates,
+            clearCachedMeta,
+        });
+        let migrationFailed = false;
+        let migrationDeferred = false;
         if (newTarget && newChatKey && newChatKey !== 'invalid_target') {
             memoryStoreTargets.set(newChatKey, newTarget);
             try {
-                await migrateLegacyMemoryGraphState(
+                const migrationResult = await migrateLegacyMemoryGraphState(
                     runtimeContext,
                     newTarget,
                     isExtractableAssistantMessage,
                     applyMemoryLogEntryToStore,
                 );
+                migrationDeferred = Boolean(migrationResult?.deferred);
             } catch (error) {
+                migrationFailed = true;
                 console.error(`[${MODULE_NAME}] Schema migration failed on CHAT_CHANGED`, { target: newTarget, error });
             }
+            if (!migrationFailed && !migrationDeferred) {
+                try {
+                    await refreshMemoryStoreCacheFromFloorState(runtimeContext, newChatKey);
+                } catch (error) {
+                    console.warn(`[${MODULE_NAME}] Failed to refresh memory store cache on CHAT_CHANGED`, error);
+                }
+            }
+            refreshUiStats();
         }
-        void ensureMemoryStoreLoaded(runtimeContext).catch((error) => {
-            console.error(`[${MODULE_NAME}] Failed to load memory store on CHAT_CHANGED`, error);
-        });
+        if (!migrationFailed) {
+            void syncPersistentProjectionForCurrentChat();
+        }
     });
 
     if (context.eventTypes.CHAT_DELETED) {
@@ -11177,34 +11205,59 @@ jQuery(async () => {
         });
     }
 
-    // Mount the floor-state singleton AFTER subscribing the migration
-    // handler. The initial migration writes the log for the current chat,
-    // so the singleton's first `fs.get()` replays against the migrated log.
-    // From this point onward, our CHAT_CHANGED handler runs after core's
-    // settleChatChanged on every switch, and is followed by the cache-refresh
-    // handler below.
+    // Mount the floor-state singleton AFTER subscribing the CHAT_CHANGED
+    // handler. If a chat is already populated on startup, run its schema
+    // migration once before mounting floor-state, then load the store and
+    // sync its persistent projection. When no chat is open or a chat is still
+    // loading (`chat.length === 0`), defer migration/load until CHAT_CHANGED
+    // fires with loaded messages.
     void (async () => {
-        const initialChatKey = getChatKey(context);
-        if (initialChatKey && initialChatKey !== 'invalid_target') {
-            const initialTarget = buildMemoryTargetFromContext(context);
+        const initialContext = getContext();
+        const initialChatLoaded = Array.isArray(initialContext?.chat) && initialContext.chat.length > 0;
+        const initialChatKey = getChatKey(initialContext);
+        let initialMigrationCompleted = false;
+        if (initialChatLoaded && initialChatKey && initialChatKey !== 'invalid_target') {
+            const initialTarget = buildMemoryTargetFromContext(initialContext);
             if (initialTarget) {
                 memoryStoreTargets.set(initialChatKey, initialTarget);
                 try {
-                    await migrateLegacyMemoryGraphState(
-                        context,
+                    const migrationResult = await migrateLegacyMemoryGraphState(
+                        initialContext,
                         initialTarget,
                         isExtractableAssistantMessage,
                         applyMemoryLogEntryToStore,
                     );
+                    initialMigrationCompleted = !migrationResult?.deferred;
                 } catch (error) {
                     console.warn(`[${MODULE_NAME}] Initial schema migration failed`, { target: initialTarget, error });
                 }
             }
         }
         try {
-            await getFloorStateInstance(context);
+            await getFloorStateInstance(initialContext);
         } catch (error) {
             console.warn(`[${MODULE_NAME}] Failed to mount floor-state singleton`, error);
+        }
+        const runtimeContext = getContext();
+        const currentChatKey = getChatKey(runtimeContext);
+        const hasLoadedChat = Array.isArray(runtimeContext?.chat) && runtimeContext.chat.length > 0;
+        if (hasLoadedChat && currentChatKey && currentChatKey !== 'invalid_target') {
+            const skipMigration = initialMigrationCompleted && currentChatKey === initialChatKey;
+            try {
+                await ensureMemoryStoreLoaded(runtimeContext, { skipMigration });
+            } catch (error) {
+                console.warn(`[${MODULE_NAME}] Failed to load initial memory store`, error);
+            }
+            await syncPersistentProjectionForCurrentChat(runtimeContext);
+        } else {
+            try {
+                await syncMemoryLorebookActivation(
+                    runtimeContext,
+                    getEffectiveSettings(runtimeContext, getSettings()),
+                );
+            } catch (error) {
+                console.warn(`[${MODULE_NAME}] Failed to sync lorebook activation on startup`, error);
+            }
         }
     })();
 
@@ -11292,33 +11345,4 @@ jQuery(async () => {
             scheduleMutationInvalidation(fromSeq, 'refresh', fromChatIndex);
         });
     }
-    context.eventSource.on(context.eventTypes.CHAT_CHANGED, async () => {
-        // The pre-fs-mount CHAT_CHANGED handler at the top of jQuery init
-        // already runs migration; this listener fires after both that one
-        // and core's settleChatChanged (which drives floor-state
-        // instances), so by now fs.get() reflects the new chat. Our job
-        // here is to refresh the runtime store cache and trigger UI
-        // updates.
-        const runtimeContext = getContext();
-        const newChatKey = getChatKey(runtimeContext);
-        evictInactiveMemoryCaches({
-            activeChatKey: newChatKey,
-            memoryStoreCache,
-            memoryStoreTargets,
-            rollbackHistoryCache,
-            memoryLoadTasks,
-            extractionTimers,
-            scheduledExtractionSingleFlightStates,
-            clearCachedMeta,
-        });
-        if (newChatKey && newChatKey !== 'invalid_target') {
-            try {
-                await refreshMemoryStoreCacheFromFloorState(runtimeContext, newChatKey);
-            } catch (error) {
-                console.warn(`[${MODULE_NAME}] Failed to refresh memory store cache on CHAT_CHANGED`, error);
-            }
-            refreshUiStats();
-        }
-        void syncPersistentProjectionForCurrentChat();
-    });
 });

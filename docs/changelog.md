@@ -6,6 +6,17 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+<details>
+<summary>Detailed changes</summary>
+
+### Memory Graph
+
+- Fixed legacy Memory Graph data migration running while a chat is still loading and triggering duplicate startup and chat-switch runs.
+
+</details>
+
 ## v2.11.0-rc.1 (2026-12-29)
 
 - **CLI, MCP Server & Virtual Filesystem**: Added `luker-cli`, the lightweight standalone `@funnycups/luker-cli` package, a built-in stdio MCP server, and local AI tool skill installation while extending the server virtual filesystem with raw binary transfer, directory operations, multi-user storage quota enforcement, and administrator-only server performance diagnostics for external coding agents and MCP clients.

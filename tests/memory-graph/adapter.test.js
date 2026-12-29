@@ -693,6 +693,140 @@ describe('migrateLegacyMemoryGraphState', () => {
         const log = store._raw.get(adapterConstants.LOG_NAMESPACE);
         expect(log.commits.map((c) => c.floor)).toEqual([0, 1]);
     });
+
+    test('defers without touching storage when context.chat is empty, then migrates once chat loads', async () => {
+        // Simulates opening a chat from the welcome screen while POST /api/chats/get
+        // is still in flight: target metadata already points to the chat, but
+        // `context.chat` is still `[]`. Running v8/v5 migration here would drop
+        // every opLog entry and permanently stamp schemaVersion=2 on an empty log.
+        const chatRef = { value: [] };
+        const { store, context } = makeContext(chatRef);
+        let readCalls = 0;
+        let writeCalls = 0;
+        const origGet = context.getChatState;
+        const origUpdate = context.updateChatState;
+        context.getChatState = async (...args) => {
+            readCalls += 1;
+            return origGet(...args);
+        };
+        context.updateChatState = async (...args) => {
+            writeCalls += 1;
+            return origUpdate(...args);
+        };
+
+        const legacyV8 = {
+            version: 8,
+            coveredSeqTo: 2,
+            opLog: [
+                { seq: 1, ops: [{ type: 'upsert_node', node: { id: 'n_1', type: 'event', seqTo: 1 } }] },
+                { seq: 2, ops: [{ type: 'upsert_node', node: { id: 'n_2', type: 'event', seqTo: 2 } }] },
+            ],
+            sourceMessageCount: 2,
+        };
+        store._raw.set(adapterConstants.MODULE_NAME, structuredClone(legacyV8));
+
+        const deferredResult = await migrateLegacyMemoryGraphState(
+            context,
+            undefined,
+            isExtractableAssistantMessage,
+            applyMemoryLogEntryToStore,
+        );
+        expect(deferredResult).toEqual({ migrated: false, deferred: true, migrations: [] });
+        expect(readCalls).toBe(0);
+        expect(writeCalls).toBe(0);
+        expect(store._raw.get(adapterConstants.MODULE_NAME)).toEqual(legacyV8);
+        expect(store._raw.get(adapterConstants.LOG_NAMESPACE)).toBeUndefined();
+        expect(store._raw.get(adapterConstants.META_NAMESPACE)).toBeUndefined();
+
+        // Once the chat finishes loading, migration runs cleanly without losing nodes.
+        chatRef.value = [assistantMsg({ mes: 'a' }), assistantMsg({ mes: 'b' })];
+        const migratedResult = await migrateLegacyMemoryGraphState(
+            context,
+            undefined,
+            isExtractableAssistantMessage,
+            applyMemoryLogEntryToStore,
+        );
+        expect(migratedResult.migrated).toBe(true);
+        expect(migratedResult.deferred).toBeUndefined();
+        expect(store._raw.get(adapterConstants.LOG_NAMESPACE).commits.map((c) => c.floor)).toEqual([0, 1]);
+        expect(Object.keys(store._raw.get(adapterConstants.MODULE_NAME).nodes).sort()).toEqual(['n_1', 'n_2']);
+        expect(store._raw.get(adapterConstants.META_NAMESPACE).schemaVersion).toBe(2);
+    });
+
+    test('coalesces concurrent migration calls for the same target into a single write pass', async () => {
+        const chatRef = { value: [assistantMsg({ mes: 'a' }), assistantMsg({ mes: 'b' })] };
+        const { store, context } = makeContext(chatRef);
+        const target = { is_group: false, avatar_url: 'alice.png', file_name: 'chat-concurrent' };
+        store._rawFor(target).set(adapterConstants.MODULE_NAME, {
+            version: 8,
+            opLog: [
+                { seq: 1, ops: [{ type: 'upsert_node', node: { id: 'n_1', type: 'event', seqTo: 1 } }] },
+                { seq: 2, ops: [{ type: 'upsert_node', node: { id: 'n_2', type: 'event', seqTo: 2 } }] },
+            ],
+        });
+
+        let releaseRead;
+        const readGate = new Promise((resolve) => { releaseRead = resolve; });
+        let readCalls = 0;
+        const writeNamespaces = [];
+        const origGet = context.getChatState;
+        const origUpdate = context.updateChatState;
+        context.getChatState = async (...args) => {
+            readCalls += 1;
+            await readGate;
+            return origGet(...args);
+        };
+        context.updateChatState = async (ns, ...rest) => {
+            writeNamespaces.push(ns);
+            return origUpdate(ns, ...rest);
+        };
+
+        const p1 = migrateLegacyMemoryGraphState(
+            context,
+            target,
+            isExtractableAssistantMessage,
+            applyMemoryLogEntryToStore,
+        );
+        const p2 = migrateLegacyMemoryGraphState(
+            context,
+            target,
+            isExtractableAssistantMessage,
+            applyMemoryLogEntryToStore,
+        );
+        releaseRead();
+        const [r1, r2] = await Promise.all([p1, p2]);
+
+        expect(r1.migrated).toBe(true);
+        expect(r2.migrated).toBe(true);
+        // Exactly one 3-namespace read pass and one log → data → meta write pass.
+        expect(readCalls).toBe(3);
+        expect(writeNamespaces).toEqual([
+            adapterConstants.LOG_NAMESPACE,
+            adapterConstants.MODULE_NAME,
+            adapterConstants.META_NAMESPACE,
+        ]);
+    });
+
+    test('throws without stamping schemaVersion when chat-state read fails', async () => {
+        const chatRef = { value: [assistantMsg({ mes: 'a' })] };
+        const { store, context } = makeContext(chatRef);
+        context.getChatState = async (ns) => {
+            if (ns === adapterConstants.MODULE_NAME) {
+                return { ok: false, state: null, reason: 'HTTP_ERROR', hint: '503 Service Unavailable' };
+            }
+            return { ok: true, state: null };
+        };
+
+        await expect(
+            migrateLegacyMemoryGraphState(
+                context,
+                undefined,
+                isExtractableAssistantMessage,
+                applyMemoryLogEntryToStore,
+            ),
+        ).rejects.toThrow(/failed to read chat state/);
+        expect(store._raw.get(adapterConstants.META_NAMESPACE)).toBeUndefined();
+    });
 });
 
 // --- bug repro: regenerate must not be locked at swipe_cache_hit ---
