@@ -397,10 +397,8 @@ export function createStreamingProcessorClass(host) {
                 if (this.messageTextDom instanceof HTMLElement) {
                     if (powerUser.stream_fade_in) {
                         host.applyStreamFadeIn(this.messageTextDom, formattedText);
-                    } else if (typeof host.morphMessageHtml === 'function') {
-                        host.morphMessageHtml(this.messageTextDom, formattedText);
                     } else {
-                        this.messageTextDom.innerHTML = formattedText;
+                        host.morphMessageHtml(this.messageTextDom, formattedText);
                     }
                     applyCodeBlockWrapSafety(this.messageTextDom);
                     this.lastRenderedMessageId = messageId;

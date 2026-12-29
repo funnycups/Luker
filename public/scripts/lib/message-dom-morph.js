@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { morphdom } from '../../lib.js';
+import { stripImageVariantParams } from '../util/image-variant-url.js';
+
+const MANAGED_MEDIA_DATA_ATTRS = [
+    'data-original-src',
+    'data-lazy-media-source',
+    'data-lazy-media-active',
+    'data-lazy-media-preload',
+    'data-luker-hibernated-src',
+    'data-luker-hibernated-box',
+    'data-luker-prev-aspect-ratio',
+    'data-luker-prev-width',
+];
+
+const IMAGE_HINT_ATTRS = ['loading', 'decoding', 'fetchpriority'];
+const VIDEO_HINT_ATTRS = ['preload'];
 
 /**
  * Tracks the last template-authored default `open` state for each live
@@ -146,33 +161,108 @@ function isSameLogicalDetails(fromEl, toEl) {
 }
 
 /**
+ * Resolves the canonical pre-optimization source URL for an `<img>` or
+ * `<video>` element so morphing can recognize unchanged media across frames.
+ *
+ * @param {Element} el
+ * @returns {string}
+ */
+function getLogicalMediaSource(el) {
+    const isImage = el.nodeName === 'IMG';
+    const raw = el.getAttribute('data-original-src')
+        || el.getAttribute('data-luker-hibernated-src')
+        || el.getAttribute('data-lazy-media-source')
+        || (isImage ? el.getAttribute('data-src') : '')
+        || el.getAttribute('src')
+        || '';
+    if (!raw) {
+        return '';
+    }
+    return isImage ? stripImageVariantParams(raw) : raw;
+}
+
+/**
+ * Copies runtime media-pipeline state from `fromEl` onto `toEl` when both
+ * refer to the same underlying media URL, so `morphdom` does not strip
+ * width-variant URLs, lazy hints, or offscreen hibernation placeholders.
+ *
+ * @param {Element} fromEl
+ * @param {Element} toEl
+ */
+function preserveManagedMediaState(fromEl, toEl) {
+    const fromSource = getLogicalMediaSource(fromEl);
+    const toSource = getLogicalMediaSource(toEl);
+    if (!fromSource || fromSource !== toSource) {
+        return;
+    }
+
+    const isImage = fromEl.nodeName === 'IMG';
+    const hasManagedSourceState = fromEl.hasAttribute('data-original-src')
+        || fromEl.hasAttribute('data-luker-hibernated-src')
+        || fromEl.hasAttribute('data-lazy-media-source');
+
+    if (hasManagedSourceState) {
+        const currentSrc = fromEl.getAttribute('src');
+        if (currentSrc !== null) {
+            toEl.setAttribute('src', currentSrc);
+        } else {
+            toEl.removeAttribute('src');
+        }
+        if (isImage && fromEl.hasAttribute('data-src') && toEl.hasAttribute('data-src')) {
+            toEl.setAttribute('data-src', fromEl.getAttribute('data-src'));
+        }
+    }
+
+    for (const attr of MANAGED_MEDIA_DATA_ATTRS) {
+        const value = fromEl.getAttribute(attr);
+        if (value !== null) {
+            toEl.setAttribute(attr, value);
+        }
+    }
+
+    const hintAttrs = isImage ? IMAGE_HINT_ATTRS : VIDEO_HINT_ATTRS;
+    for (const attr of hintAttrs) {
+        if (!toEl.hasAttribute(attr)) {
+            const value = fromEl.getAttribute(attr);
+            if (value !== null) {
+                toEl.setAttribute(attr, value);
+            }
+        }
+    }
+
+    if (isImage && fromEl.getAttribute('data-luker-hibernated-box') === '1') {
+        const fromStyle = /** @type {HTMLElement} */ (fromEl).style;
+        const toStyle = /** @type {HTMLElement} */ (toEl).style;
+        if (fromStyle.aspectRatio && !toStyle.aspectRatio) {
+            toStyle.aspectRatio = fromStyle.aspectRatio;
+        }
+        if (fromStyle.width && !toStyle.width) {
+            toStyle.width = fromStyle.width;
+        }
+    }
+}
+
+/**
  * Parses `htmlContent` into a detached element backed by an inert `<template>`
- * document when available so uninserted media elements do not trigger eager
- * network fetches before morphdom attaches them to the live DOM.
+ * document so uninserted media elements do not trigger eager network fetches
+ * before morphdom attaches them to the live DOM.
  *
  * @param {HTMLElement} containerElement
  * @param {string} htmlContent
  * @returns {HTMLElement}
  */
 function createDetachedTarget(containerElement, htmlContent) {
-    const ownerDoc = containerElement.ownerDocument;
-    if (ownerDoc && typeof ownerDoc.createElement === 'function') {
-        const template = ownerDoc.createElement('template');
-        const inertDoc = template.content?.ownerDocument;
-        if (inertDoc && typeof inertDoc.createElement === 'function') {
-            const target = inertDoc.createElement(containerElement.tagName || 'div');
-            target.innerHTML = htmlContent;
-            return target;
-        }
-    }
-    const target = /** @type {HTMLElement} */ (containerElement.cloneNode(false));
+    const template = containerElement.ownerDocument.createElement('template');
+    const inertDoc = template.content.ownerDocument;
+    const target = inertDoc.createElement(containerElement.tagName || 'div');
     target.innerHTML = htmlContent;
     return target;
 }
 
 /**
  * Incrementally morphs rendered message HTML into `containerElement` while
- * preserving live DOM nodes and interactive `<details>` open/closed state.
+ * preserving live DOM nodes, interactive `<details>` open/closed state, and
+ * media-pipeline runtime attributes on unchanged `<img>`/`<video>` elements.
  *
  * @param {HTMLElement | null | undefined} containerElement Target message container (e.g. `.mes_text` or `.mes_reasoning`).
  * @param {string} htmlContent Sanitized HTML string to render inside `containerElement`.
@@ -185,11 +275,6 @@ export function morphMessageHtml(containerElement, htmlContent, { prepareTarget 
     }
 
     const html = String(htmlContent ?? '');
-    if (typeof containerElement.getElementsByTagName !== 'function' || typeof containerElement.cloneNode !== 'function') {
-        containerElement.innerHTML = html;
-        return;
-    }
-
     const targetElement = createDetachedTarget(containerElement, html);
     if (typeof prepareTarget === 'function') {
         prepareTarget(targetElement);
@@ -223,6 +308,8 @@ export function morphMessageHtml(containerElement, htmlContent, { prepareTarget 
                 }
 
                 lastTemplateDefaultOpen.set(fromEl, nextDefaultOpen);
+            } else if ((fromEl.nodeName === 'IMG' || fromEl.nodeName === 'VIDEO') && fromEl.nodeName === toEl.nodeName) {
+                preserveManagedMediaState(fromEl, toEl);
             }
             return true;
         },

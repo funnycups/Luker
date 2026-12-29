@@ -99,7 +99,7 @@ describe('lib/message-dom-morph', () => {
         expect(details.open).toBe(true);
     });
 
-    test('preserves user state on pre-existing DOM rendered before first morph (e.g. continue or updateMessageBlock)', () => {
+    test('preserves user state on pre-existing DOM rendered before first morph (e.g. continue)', () => {
         const container = createContainer(
             '<details><summary>默认闭合</summary><p>a</p></details>'
             + '<details open><summary>默认展开</summary><p>b</p></details>',
@@ -312,14 +312,106 @@ describe('lib/message-dom-morph', () => {
         expect(container.querySelector('code')?.textContent).toBe('const x = 2;');
     });
 
-    test('handles empty html and non-DOM fallback containers safely', () => {
+    test('handles empty html safely', () => {
         const container = createContainer('<details open><summary>A</summary><p>x</p></details>');
         morphMessageHtml(container, '');
         expect(container.innerHTML).toBe('');
+    });
 
-        const fakeContainer = { innerHTML: '' };
-        morphMessageHtml(/** @type {any} */ (fakeContainer), '<p>fallback</p>');
-        expect(fakeContainer.innerHTML).toBe('<p>fallback</p>');
+    test('preserves media-pipeline variant src, lazy hints, hibernation box, and deferred video state across streaming updates', () => {
+        const container = createContainer();
+
+        morphMessageHtml(
+            container,
+            '<p><img src="/user/images/hero.png" alt="hero"></p>'
+            + '<p><img src="/user/images/offscreen.png" alt="offscreen"></p>'
+            + '<p><video src="/user/images/clip.mp4" controls></video></p>',
+        );
+
+        const [heroImg, offscreenImg] = container.querySelectorAll('img');
+        const videoEl = container.querySelector('video');
+
+        // Simulate media-pipeline optimizing the inline image with a width variant + lazy hints.
+        heroImg.dataset.originalSrc = '/user/images/hero.png';
+        heroImg.setAttribute('src', '/user/images/hero.png?w=640');
+        heroImg.setAttribute('loading', 'lazy');
+        heroImg.setAttribute('decoding', 'async');
+        heroImg.setAttribute('fetchpriority', 'low');
+
+        // Simulate media-pipeline hibernating an offscreen image.
+        offscreenImg.dataset.originalSrc = '/user/images/offscreen.png';
+        offscreenImg.dataset.lukerHibernatedSrc = '/user/images/offscreen.png?w=640';
+        offscreenImg.dataset.lukerHibernatedBox = '1';
+        offscreenImg.dataset.lukerPrevAspectRatio = '';
+        offscreenImg.dataset.lukerPrevWidth = '';
+        offscreenImg.style.aspectRatio = '16 / 9';
+        offscreenImg.style.width = '400px';
+        offscreenImg.removeAttribute('src');
+        offscreenImg.setAttribute('loading', 'lazy');
+        offscreenImg.setAttribute('decoding', 'async');
+        offscreenImg.setAttribute('fetchpriority', 'low');
+
+        // Simulate media-pipeline deferring an inline video.
+        videoEl.dataset.lazyMediaSource = '/user/images/clip.mp4';
+        videoEl.dataset.lazyMediaPreload = 'metadata';
+        videoEl.setAttribute('preload', 'none');
+        videoEl.removeAttribute('src');
+
+        morphMessageHtml(
+            container,
+            '<p><img src="/user/images/hero.png" alt="hero"></p>'
+            + '<p><img src="/user/images/offscreen.png" alt="offscreen"></p>'
+            + '<p><video src="/user/images/clip.mp4" controls></video></p>'
+            + '<p>继续流式输出……</p>',
+        );
+
+        const [heroAfter, offscreenAfter] = container.querySelectorAll('img');
+        const videoAfter = container.querySelector('video');
+
+        expect(heroAfter).toBe(heroImg);
+        expect(heroAfter.getAttribute('src')).toBe('/user/images/hero.png?w=640');
+        expect(heroAfter.dataset.originalSrc).toBe('/user/images/hero.png');
+        expect(heroAfter.getAttribute('loading')).toBe('lazy');
+        expect(heroAfter.getAttribute('decoding')).toBe('async');
+        expect(heroAfter.getAttribute('fetchpriority')).toBe('low');
+
+        expect(offscreenAfter).toBe(offscreenImg);
+        expect(offscreenAfter.hasAttribute('src')).toBe(false);
+        expect(offscreenAfter.dataset.originalSrc).toBe('/user/images/offscreen.png');
+        expect(offscreenAfter.dataset.lukerHibernatedSrc).toBe('/user/images/offscreen.png?w=640');
+        expect(offscreenAfter.dataset.lukerHibernatedBox).toBe('1');
+        expect(offscreenAfter.style.aspectRatio).toBe('16 / 9');
+        expect(offscreenAfter.style.width).toBe('400px');
+
+        expect(videoAfter).toBe(videoEl);
+        expect(videoAfter.hasAttribute('src')).toBe(false);
+        expect(videoAfter.dataset.lazyMediaSource).toBe('/user/images/clip.mp4');
+        expect(videoAfter.dataset.lazyMediaPreload).toBe('metadata');
+        expect(videoAfter.getAttribute('preload')).toBe('none');
+    });
+
+    test('replaces managed media attributes when the underlying image URL actually changes', () => {
+        const container = createContainer();
+
+        morphMessageHtml(container, '<img src="/user/images/a.png">');
+        const img = container.querySelector('img');
+        img.dataset.originalSrc = '/user/images/a.png';
+        img.setAttribute('src', '/user/images/a.png?w=640');
+        img.setAttribute('loading', 'lazy');
+
+        morphMessageHtml(container, '<img src="/user/images/b.png">');
+        const imgAfter = container.querySelector('img');
+        expect(imgAfter).toBe(img);
+        expect(imgAfter.getAttribute('src')).toBe('/user/images/b.png');
+        expect(imgAfter.hasAttribute('data-original-src')).toBe(false);
+        expect(imgAfter.hasAttribute('loading')).toBe(false);
+
+        // Switching to explicit ?original=1 also counts as a logical source change.
+        imgAfter.dataset.originalSrc = '/user/images/b.png';
+        imgAfter.setAttribute('src', '/user/images/b.png?w=640');
+        morphMessageHtml(container, '<img src="/user/images/b.png?original=1">');
+        expect(imgAfter.getAttribute('src')).toBe('/user/images/b.png?original=1');
+        expect(imgAfter.hasAttribute('data-original-src')).toBe(false);
     });
 
     test('guards against DOM clobbering on form elements with name="id"', () => {
