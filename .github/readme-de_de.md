@@ -25,10 +25,11 @@
 
 Luker ist eine Rollenspiel-Chatplattform der nächsten Generation.
 
-- Frühe Handlungsdetails werden gezielt erinnert, wenn eine Antwort sie braucht
-- Mehrere Agenten erkunden den Kontext und verfassen den Nachrichtentext
-- Anfragen diagnostizieren und Charakterkarten, Weltbücher, Presets sowie Erinnerungen im Dialog bearbeiten — mit zeilenweisem Diff und Rückgängig-Funktion
-- Fan-Material und Original-Lore im Web nachschlagen, mitten im Rollenspiel
+- **Graph-basiertes Langzeitgedächtnis** — verdichtet Rollenspiele zu einem lebenden Wissensgraphen mit LLM- und RAG-Recall für konsistente Langzeit-Handlungen
+- **Multi-Agent-Szenenregie** — von festen Pipelines bis zum Director-Team unter Leitung eines Hauptautors, das Kontext prüft, Szenen plant, Entwürfe bewertet und Skills bei Bedarf lädt
+- **KI-native Workbench & MCP** — integrierter AI Assistant sowie eigenständiges CLI und MCP-Server für externe Coding-Agenten, mit Live-Diagnose, zeilenweisen Diffs und verlustfreiem Undo über Neuladen hinweg
+- **Interaktive CardApps & multimodale Immersion** — spielbare Anwendungen direkt in Charakterkarten, kombiniert mit zweistufiger Auto-Illustration, globalem Charakterarchiv und Mehrstimmen-TTS mit NPC-Dialogzuordnung
+- **Native Apps & flexibles Deployment** — eigenständige Desktop- und Mobil-Apps mit integriertem Server oder Self-Hosting über npm, Docker und Node.js; Generierungen laufen im Backend weiter, mit LAN- und verschlüsseltem S3-Sync sowie voller SillyTavern-Kompatibilität
 
 ## Was ist Luker
 
@@ -70,7 +71,7 @@ Ein Langzeitgedächtnis auf Basis eines Wissensgraphen. Chat-Inhalte werden zu t
 
 → [Memory-Graph-Dokumentation](https://luker.cups.moe/advanced/memory-graph)
 
-### Multi-Agent-Orchestrator — mehrere Agenten erkunden den Kontext und verfassen den Nachrichtentext
+### Multi-Agent-Orchestrator — von festen Pipelines bis zum Director-Team
 
 Ein frei konfigurierbares Agententeam läuft vorab oder verfasst direkt: Scouts prüfen Lore und offene Fäden, Planer entwerfen die Szene, Kritiker kontrollieren Tonfall und Kontinuität. Der Fortschritt streamt live in das schwebende **Run Panel** und speichert vollständige Laufzeit-Traces in **Workbench → Orchestration**. Wähle zwischen **Pipeline (Spec)**, **Single Assistant**, **Dispatch (Agenda)**, **Research Loop** oder **Director Team**.
 

@@ -25,10 +25,11 @@
 
 Luker is a next-generation roleplay chat platform.
 
-- Early story details are recalled accurately when a reply calls for them
-- Multiple agents explore the context and draft the message body
-- Diagnose requests and edit cards, world books, presets, and memory in natural language with line-level diffs and Undo
-- Look up fan material and source lore on the web mid-roleplay
+- **Graph-scale memory** — distills roleplay into a living knowledge graph with LLM and RAG recall that keeps long-running arcs coherent
+- **Multi-agent scene direction** — from fixed pipelines to a lead-writer director team that scouts context, plans scenes, reviews drafts, and loads reusable Skills on demand
+- **AI-native workbench & MCP** — built-in AI Assistant plus a standalone CLI and MCP server for external coding agents, editing assets and diagnosing live requests with line-level diffs and cross-reload Undo
+- **Interactive CardApps & multimodal immersion** — embed playable apps inside character cards, paired with two-tier auto-illustration, a global Character Archive, and multi-voice TTS with NPC dialogue attribution
+- **Native apps & flexible deployment** — standalone desktop and mobile apps with a bundled server, or self-host via npm, Docker, and Node.js; generations continue on the backend with LAN and encrypted S3 sync, with full SillyTavern compatibility
 
 ## What is Luker
 
@@ -70,7 +71,7 @@ A knowledge-graph long-term memory. Chat content distills into typed nodes (char
 
 → [Memory Graph documentation](https://luker.cups.moe/advanced/memory-graph)
 
-### Multi-Agent Orchestrator — multiple agents explore the context and draft the message body
+### Multi-Agent Orchestrator — from fixed pipelines to a lead-writer director team
 
 A configurable team of agents runs first and hands off or drafts directly: scouts check lore and recent threads, planners shape the scene, and critics review voice and continuity. Live progress streams into the floating **Run Panel** and saves full runtime traces in **Workbench → Orchestration**. Choose from **Pipeline (Spec)**, **Single Assistant**, **Dispatch (Agenda)**, **Research Loop**, or **Director Team**.
 
