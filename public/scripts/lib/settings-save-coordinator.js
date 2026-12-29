@@ -701,7 +701,7 @@ export function createSettingsSaveCoordinator({
                 });
 
                 if (operations.length === 0) {
-                    return { ok: true, committedSnapshot: previousSnapshot };
+                    return { ok: true, noChanges: true, committedSnapshot: previousSnapshot };
                 }
 
                 if (shouldUseSettingsPatch(operations)) {
@@ -825,39 +825,41 @@ export function createSettingsSaveCoordinator({
                 }
             }
 
-            const unownedCardSaves = [];
-            let lastCardPresetSave = null;
-            for (const waiter of batch.waiters) {
-                if (waiter.cardPresetSave !== undefined) {
-                    lastCardPresetSave = waiter.cardPresetSave;
-                }
-                if (waiter.cardPresetSave && !waiter.cardPresetSave.owner) {
-                    unownedCardSaves.push(waiter.cardPresetSave);
-                }
-            }
-            const emitPayloads = unownedCardSaves.length > 0
-                ? unownedCardSaves.map((cardPresetSave) => ({ cardPresetSave }))
-                : [{ cardPresetSave: lastCardPresetSave ?? null }];
-
-            activeEmitLifecycles.add(batchLifecycle);
-            try {
-                for (const payload of emitPayloads) {
-                    let emitPromise;
-                    syncEmitDepth += 1;
-                    try {
-                        emitPromise = Promise.resolve(emitSettingsUpdated(payload));
-                    } finally {
-                        syncEmitDepth -= 1;
-                    }
-                    await emitPromise;
-                }
-            } catch (error) {
+            if (!writeResult.noChanges) {
+                const unownedCardSaves = [];
+                let lastCardPresetSave = null;
                 for (const waiter of batch.waiters) {
-                    waiter.reject(waiterOnSavedErrors.get(waiter) ?? error);
+                    if (waiter.cardPresetSave !== undefined) {
+                        lastCardPresetSave = waiter.cardPresetSave;
+                    }
+                    if (waiter.cardPresetSave && !waiter.cardPresetSave.owner) {
+                        unownedCardSaves.push(waiter.cardPresetSave);
+                    }
                 }
-                return;
-            } finally {
-                activeEmitLifecycles.delete(batchLifecycle);
+                const emitPayloads = unownedCardSaves.length > 0
+                    ? unownedCardSaves.map((cardPresetSave) => ({ cardPresetSave }))
+                    : [{ cardPresetSave: lastCardPresetSave ?? null }];
+
+                activeEmitLifecycles.add(batchLifecycle);
+                try {
+                    for (const payload of emitPayloads) {
+                        let emitPromise;
+                        syncEmitDepth += 1;
+                        try {
+                            emitPromise = Promise.resolve(emitSettingsUpdated(payload));
+                        } finally {
+                            syncEmitDepth -= 1;
+                        }
+                        await emitPromise;
+                    }
+                } catch (error) {
+                    for (const waiter of batch.waiters) {
+                        waiter.reject(waiterOnSavedErrors.get(waiter) ?? error);
+                    }
+                    return;
+                } finally {
+                    activeEmitLifecycles.delete(batchLifecycle);
+                }
             }
 
             for (const waiter of batch.waiters) {
@@ -1061,7 +1063,7 @@ export function createSettingsSaveCoordinator({
  * @template {(...args: any[]) => any} T
  * @param {T} fn
  * @param {number} delayMs
- * @returns {T & { pending: () => boolean, cancel: () => void, flush: () => ReturnType<T> | undefined }}
+ * @returns {T & { pending: () => boolean, cancel: () => void, flush: () => ReturnType<T> | undefined, whenSettled: () => Promise<Awaited<ReturnType<T>> | undefined> }}
  */
 export function createFlushableDebouncedSave(fn, delayMs) {
     if (typeof fn !== 'function') {
@@ -1069,16 +1071,52 @@ export function createFlushableDebouncedSave(fn, delayMs) {
     }
     let timer = null;
     let pendingArgs = null;
+    /** @type {Array<(value: any) => void>} */
+    let pendingResolvers = [];
+
+    function settleResolvers(resolvers, result) {
+        if (resolvers.length === 0) {
+            return;
+        }
+        Promise.resolve(result).then(
+            (value) => {
+                for (const resolve of resolvers) {
+                    resolve(value);
+                }
+            },
+            () => {
+                for (const resolve of resolvers) {
+                    resolve(undefined);
+                }
+            },
+        );
+    }
+
+    function invokePending() {
+        const invokeArgs = pendingArgs || [];
+        const resolvers = pendingResolvers;
+        timer = null;
+        pendingArgs = null;
+        pendingResolvers = [];
+        let result;
+        try {
+            result = fn(...invokeArgs);
+        } catch (error) {
+            for (const resolve of resolvers) {
+                resolve(undefined);
+            }
+            throw error;
+        }
+        settleResolvers(resolvers, result);
+        return result;
+    }
 
     return Object.assign(
         function debouncedSave(...args) {
             clearTimeout(timer);
             pendingArgs = args;
             timer = setTimeout(() => {
-                const invokeArgs = pendingArgs || [];
-                timer = null;
-                pendingArgs = null;
-                fn(...invokeArgs);
+                invokePending();
             }, delayMs);
         },
         {
@@ -1091,16 +1129,26 @@ export function createFlushableDebouncedSave(fn, delayMs) {
                     timer = null;
                 }
                 pendingArgs = null;
+                const resolvers = pendingResolvers;
+                pendingResolvers = [];
+                for (const resolve of resolvers) {
+                    resolve(undefined);
+                }
             },
             flush() {
                 if (timer === null) {
                     return undefined;
                 }
-                const invokeArgs = pendingArgs || [];
                 clearTimeout(timer);
-                timer = null;
-                pendingArgs = null;
-                return fn(...invokeArgs);
+                return invokePending();
+            },
+            whenSettled() {
+                if (timer === null) {
+                    return Promise.resolve(undefined);
+                }
+                return new Promise((resolve) => {
+                    pendingResolvers.push(resolve);
+                });
             },
         },
     );

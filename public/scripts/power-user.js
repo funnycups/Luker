@@ -5211,7 +5211,10 @@ async function resetMovablePanels(type) {
     saveSettingsDebounced();
     await eventSource.emit(event_types.MOVABLE_PANELS_RESET);
 
-    eventSource.once(event_types.SETTINGS_UPDATED, () => {
+    void saveSettingsDebounced.whenSettled().then((outcome) => {
+        if (outcome && outcome.ok === false) {
+            return;
+        }
         $('.resizing').removeClass('resizing');
         //if happening as part of preset application, do it quietly.
         if (type === 'quiet') {

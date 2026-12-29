@@ -1258,7 +1258,7 @@ function setupChatCompletionPromptManager(openAiSettings) {
 
     promptManager.saveServiceSettings = () => {
         saveSettingsDebounced();
-        return new Promise((resolve) => eventSource.once(event_types.SETTINGS_UPDATED, resolve));
+        return saveSettingsDebounced.whenSettled();
     };
 
     promptManager.tryGenerate = () => {

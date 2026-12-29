@@ -141,6 +141,29 @@ describe('createFlushableDebouncedSave', () => {
         expect(spy).toHaveBeenCalledTimes(2);
         expect(spy).toHaveBeenLastCalledWith('four', 4);
     });
+
+    test('whenSettled() resolves with the debounced call result on timer fire, flush, or cancel', async () => {
+        jest.useFakeTimers();
+        const asyncSpy = jest.fn(async (tag) => ({ ok: true, tag }));
+        const debounced = createFlushableDebouncedSave(asyncSpy, 1000);
+
+        await expect(debounced.whenSettled()).resolves.toBeUndefined();
+
+        debounced('timer');
+        const pTimer = debounced.whenSettled();
+        jest.advanceTimersByTime(1000);
+        await expect(pTimer).resolves.toEqual({ ok: true, tag: 'timer' });
+
+        debounced('flushed');
+        const pFlush = debounced.whenSettled();
+        debounced.flush();
+        await expect(pFlush).resolves.toEqual({ ok: true, tag: 'flushed' });
+
+        debounced('cancelled');
+        const pCancel = debounced.whenSettled();
+        debounced.cancel();
+        await expect(pCancel).resolves.toBeUndefined();
+    });
 });
 
 describe('flushPendingSettingsSave barrier', () => {

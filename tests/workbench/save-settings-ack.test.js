@@ -260,6 +260,15 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
         const forced = await h.coord.saveSettings(0, { directSave: true });
         expect(forced.ok).toBe(true);
         expect(requests[2].url).toBe('/api/settings/save');
+
+        // Unchanged patch save resolves ok and runs onSaved without hitting the network or emitting SETTINGS_UPDATED.
+        const eventsBeforeNoop = h.events.length;
+        const onSavedNoop = jest.fn();
+        const noop = await h.coord.saveSettings(0, { onSaved: onSavedNoop });
+        expect(noop.ok).toBe(true);
+        expect(onSavedNoop).toHaveBeenCalledTimes(1);
+        expect(requests).toHaveLength(3);
+        expect(h.events).toHaveLength(eventsBeforeNoop);
     });
 
     test('lost response invalidates snapshot so next write sends full /api/settings/save even when reverting to baseline', async () => {
