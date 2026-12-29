@@ -11,10 +11,12 @@ let awsS3ModulePromise = null;
 
 function loadAwsS3Module() {
     if (!awsS3ModulePromise) {
-        awsS3ModulePromise = import('@aws-sdk/client-s3').catch((error) => {
-            awsS3ModulePromise = null;
-            throw error;
-        });
+        awsS3ModulePromise = import('@aws-sdk/client-s3')
+            .then((mod) => mod.default ?? mod)
+            .catch((error) => {
+                awsS3ModulePromise = null;
+                throw error;
+            });
     }
     return awsS3ModulePromise;
 }

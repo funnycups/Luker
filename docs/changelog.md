@@ -16,6 +16,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Client Apps
 
 - Fixed embedded Android and HarmonyOS runtimes failing on temporary file operations when the system temporary directory is inaccessible.
+- Fixed bundled mobile server builds failing during server plugin Git updates, S3 sync, and Google Translate voice synthesis.
 
 ## v2.11.0-beta.2 (2026-12-28)
 

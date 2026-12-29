@@ -157,7 +157,10 @@ function feasibilityIfMatch(config, value) {
  */
 async function runS3Steps(steps, config) {
     let sdk;
-    await step(steps, 'sdk.import', async () => { sdk = await import('@aws-sdk/client-s3'); });
+    await step(steps, 'sdk.import', async () => {
+        const mod = await import('@aws-sdk/client-s3');
+        sdk = mod.default ?? mod;
+    });
     if (!sdk) return;
 
     let client;

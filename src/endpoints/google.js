@@ -8,10 +8,12 @@ let googleTranslateModulePromise = null;
 
 async function loadGoogleTranslateModule() {
     if (!googleTranslateModulePromise) {
-        googleTranslateModulePromise = import('google-translate-api-x').catch((error) => {
-            googleTranslateModulePromise = null;
-            throw error;
-        });
+        googleTranslateModulePromise = import('google-translate-api-x')
+            .then((mod) => mod.default ?? mod)
+            .catch((error) => {
+                googleTranslateModulePromise = null;
+                throw error;
+            });
     }
     return googleTranslateModulePromise;
 }

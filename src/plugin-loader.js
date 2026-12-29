@@ -18,15 +18,17 @@ import { getConfigValue, color } from './util.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
 
-/** @type {Promise<typeof import('isomorphic-git')> | null} */
+/** @type {Promise<typeof import('isomorphic-git').default> | null} */
 let isomorphicGitPromise = null;
 
 async function loadIsomorphicGit() {
     if (!isomorphicGitPromise) {
-        isomorphicGitPromise = import('isomorphic-git').catch((error) => {
-            isomorphicGitPromise = null;
-            throw error;
-        });
+        isomorphicGitPromise = import('isomorphic-git')
+            .then((mod) => mod.default ?? mod)
+            .catch((error) => {
+                isomorphicGitPromise = null;
+                throw error;
+            });
     }
     return isomorphicGitPromise;
 }
