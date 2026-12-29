@@ -150,8 +150,24 @@
         "better-sqlite3": true
     },
     "name": "@funnycups/luker",
+    "description": "Next-generation LLM roleplay chat platform",
     "type": "module",
     "license": "AGPL-3.0",
+    "homepage": "https://luker.cups.moe",
+    "bugs": {
+        "url": "https://github.com/funnycups/Luker/issues"
+    },
+    "keywords": [
+        "luker",
+        "sillytavern",
+        "llm",
+        "roleplay",
+        "ai-chat",
+        "ai-agent",
+        "mcp",
+        "worldbook",
+        "cardapp"
+    ],
     "publishConfig": {
         "access": "public"
     },
