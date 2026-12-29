@@ -197,7 +197,7 @@ export async function deleteCorpusChat(device, rel) {
     const row = device.page.locator('.select_chat_block_wrapper', { has: device.page.locator('.select_chat_block_filename', { hasText: new RegExp(`^\\s*${RegExp.escape(name)}(\\.jsonl)?\\s*$`) }) }).first();
     await row.locator('.PastChat_cross').click();
     await device.page.locator('dialog.popup[open]', { hasText: 'Delete the Chat File?' }).locator('.popup-button-ok').click();
-    await expect.poll(() => readChat(device.page, rel)).toEqual(rel.startsWith('group chats/') ? [] : { new_chat: true });
+    await expect.poll(() => readChat(device.page, rel)).toEqual([]);
     await closeChatPopups(device.page);
 }
 

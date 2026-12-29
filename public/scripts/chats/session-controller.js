@@ -612,8 +612,8 @@ export function createChatSessionController(host) {
                 const chatHeader = data.shift();
                 setChatMetadata(isPlainObject(chatHeader?.chat_metadata) ? chatHeader.chat_metadata : {});
                 liveChat.splice(0, liveChat.length, ...data);
-            } else if (data?.new_chat === true || (Array.isArray(data) && data.length === 0)) {
-                // New chat (data.new_chat === true) or legacy empty response
+            } else if (Array.isArray(data) && data.length === 0) {
+                // Empty array means the chat does not exist on the server yet
                 liveChat.splice(0, liveChat.length);
                 setChatMetadata({});
                 isNewChatOnServer = true;

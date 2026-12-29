@@ -32,16 +32,16 @@ describe('chat integrity snapshot & conflict recovery primitives', () => {
             messages: [{ name: 'Alice', is_user: false, mes: 'hello' }],
         });
 
-        // Solo explicit { new_chat: true } -> existsOnServer: false
-        expect(parseServerChatPayload({ new_chat: true }, { isGroup: false })).toEqual({
+        // Solo empty array [] -> existsOnServer: false (unpersisted new chat)
+        expect(parseServerChatPayload([], { isGroup: false })).toEqual({
             ok: true,
             existsOnServer: false,
             metadata: {},
             messages: [],
         });
 
-        // Solo rejects empty array [] (unless allowEmptyLegacySolo), { error: true }, [null], null
-        for (const bad of [[], { error: true }, [null], ['bad'], [[]], null, undefined]) {
+        // Solo rejects non-array and malformed payloads
+        for (const bad of [{}, { error: true }, [null], ['bad'], [[]], null, undefined]) {
             const parsed = parseServerChatPayload(bad, { isGroup: false });
             expect(parsed.ok).toBe(false);
             expect(parsed.corrupted).toBe(false);

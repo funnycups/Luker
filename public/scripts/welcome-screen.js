@@ -573,7 +573,7 @@ async function openRecentCharacterChat(avatarId, fileName) {
         // getChat(), which fetches by `characters[i].chat` — if we
         // leave that pointing at the card's stale "last active chat"
         // (or worse, an empty value that the server used to mint into
-        // a fresh `<name> - <NOW>` stamp), getChat receives `new_chat`
+        // a fresh `<name> - <NOW>` stamp), getChat receives `[]`
         // and getChatResult writes a phantom first_message under that
         // stale/minted name, then openCharacterChat opens the file
         // the user actually clicked. The result is "I opened my chat

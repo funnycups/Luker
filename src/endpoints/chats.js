@@ -656,12 +656,12 @@ router.post('/get', validateAvatarUrlMiddleware, async function (request, respon
         }
 
         if (!request.body?.file_name) {
-            return response.send({ new_chat: true });
+            return response.send([]);
         }
 
         const chat = await getChat(ownerFromRequest(request), characterTarget(request.body));
         if (!chat) {
-            return response.send({ new_chat: true });
+            return response.send([]);
         }
 
         return response.send(withEmbeddedIntegrity(chat));

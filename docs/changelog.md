@@ -6,6 +6,12 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+### Platform
+
+- Fixed an upstream response mismatch on new solo chat reads that caused third-party extensions inspecting chat loads to treat new chats as failed reads and block saving.
+
 ## v2.11.0-beta.2 (2026-12-28)
 
 - **Unified AI Assistant & Workbench**: Consolidated Q&A, AI Iteration, Completion Preset Assistant, and Character Editor Assistant into AI Assistant with a sandboxed virtual filesystem, live UI sync, inline diffs, cross-reload undo, context compaction, custom tools, file attachments, completion notices, automatic performance diagnostics, and conversation import and export.

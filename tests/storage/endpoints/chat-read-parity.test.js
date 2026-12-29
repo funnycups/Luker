@@ -292,13 +292,13 @@ describe.each(ENDPOINT_HARNESSES)('chat read endpoints on $name', ({ mode }) => 
             .post('/api/chats/get')
             .send({ avatar_url: 'Alice.png', file_name: 'does-not-exist' })
             .expect(200);
-        expect(missingName.body.new_chat).toBe(true);
+        expect(missingName.body).toEqual([]);
 
         const emptyChar = await request(harness.server)
             .post('/api/chats/get')
             .send({ avatar_url: 'NewChar.png' })
             .expect(200);
-        expect(emptyChar.body.new_chat).toBe(true);
+        expect(emptyChar.body).toEqual([]);
     });
 
     // --- /api/chats/recent + index refresh ---
