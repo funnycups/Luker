@@ -145,6 +145,7 @@ const handleCharChange = () => {
     if (lastCharId === this_chid) return;
 
     // Unload the old character's config and update the character ID cache.
+    settings.charConfigAvatar = null;
     settings.charConfig = null;
     lastCharId = this_chid;
 
@@ -156,17 +157,13 @@ const handleCharChange = () => {
     }
 
     // Get the character-specific config from the local settings storage.
-    let charConfig = settings.characterConfigs[character.avatar];
-
-    // If no config exists for this character, create a new one.
-    if (!charConfig) {
-        charConfig = QuickReplyConfig.from({ setList: [] });
-        settings.characterConfigs[character.avatar] = charConfig;
-    }
+    // Do not insert empty placeholder configs into characterConfigs until saved.
+    const charConfig = settings.characterConfigs[character.avatar] ?? QuickReplyConfig.from({ setList: [] });
 
     charConfig.scope = 'character';
     // The main settings save function will handle persistence.
     charConfig.onUpdate = () => settings.save();
+    settings.charConfigAvatar = character.avatar;
     settings.charConfig = charConfig;
 };
 
@@ -259,6 +256,10 @@ const finalizeInit = async () => {
 const purgeCharacterQuickReplySets = ({ character }) => {
     // Remove the character's Quick Reply Sets from the settings.
     const avatar = character?.avatar;
+    if (avatar && settings.charConfigAvatar === avatar) {
+        settings.charConfigAvatar = null;
+        settings.charConfig = null;
+    }
     if (avatar && avatar in settings.characterConfigs) {
         log(`Purging Quick Reply Sets for character: ${avatar}`);
         delete settings.characterConfigs[avatar];
@@ -270,6 +271,9 @@ const updateCharacterQuickReplySets = (oldAvatar, newAvatar) => {
     // Update the character's Quick Reply Sets in the settings.
     if (oldAvatar && newAvatar && oldAvatar !== newAvatar) {
         log(`Updating Quick Reply Sets for character: ${oldAvatar} -> ${newAvatar}`);
+        if (settings.charConfigAvatar === oldAvatar) {
+            settings.charConfigAvatar = newAvatar;
+        }
         if (settings.characterConfigs[oldAvatar]) {
             settings.characterConfigs[newAvatar] = settings.characterConfigs[oldAvatar];
             delete settings.characterConfigs[oldAvatar];

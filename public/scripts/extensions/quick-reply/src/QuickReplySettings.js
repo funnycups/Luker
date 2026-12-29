@@ -4,12 +4,15 @@ import { QuickReplyConfig } from './QuickReplyConfig.js';
 
 export class QuickReplySettings {
     static from(props) {
-        props.config = QuickReplyConfig.from(props.config);
-        props.characterConfigs = props.characterConfigs ?? {};
-        for (const key of Object.keys(props.characterConfigs)) {
-            props.characterConfigs[key] = QuickReplyConfig.from(props.characterConfigs[key]);
+        const raw = props && typeof props === 'object' ? props : {};
+        const config = QuickReplyConfig.from(raw.config);
+        const characterConfigs = {};
+        if (raw.characterConfigs && typeof raw.characterConfigs === 'object') {
+            for (const key of Object.keys(raw.characterConfigs)) {
+                characterConfigs[key] = QuickReplyConfig.from(raw.characterConfigs[key]);
+            }
         }
-        const instance = Object.assign(new this(), props);
+        const instance = Object.assign(new this(), raw, { config, characterConfigs });
         instance.init();
         return instance;
     }
@@ -23,6 +26,7 @@ export class QuickReplySettings {
     /**@type {{[key:string]: QuickReplyConfig}}*/ characterConfigs = {};
     /**@type {QuickReplyConfig}*/ _chatConfig;
     /**@type {QuickReplyConfig}*/ _charConfig;
+    /**@type {string | null}*/ charConfigAvatar = null;
     /**@type {Set<Function>}*/ _changeListeners = new Set();
     get chatConfig() {
         return this._chatConfig;
@@ -88,6 +92,13 @@ export class QuickReplySettings {
 
 
     save() {
+        if (this.charConfigAvatar) {
+            if (this._charConfig?.setList?.length > 0) {
+                this.characterConfigs[this.charConfigAvatar] = this._charConfig;
+            } else {
+                delete this.characterConfigs[this.charConfigAvatar];
+            }
+        }
         extension_settings.quickReplyV2 = this.toJSON();
         saveSettingsDebounced();
         if (this.chatConfig) {
@@ -119,7 +130,7 @@ export class QuickReplySettings {
             isCombined: this.isCombined,
             isPopout: this.isPopout,
             showPopoutButton: this.showPopoutButton,
-            config: this.config,
+            config: this.config.toJSON(),
             characterConfigs,
         };
     }

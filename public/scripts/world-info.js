@@ -376,9 +376,11 @@ function getWorldInfoSearchMode() {
         : WORLD_INFO_SEARCH_MODES.KEYWORD;
 }
 
-function setWorldInfoSearchAdvancedSyntaxEnabled(enabled) {
+function setWorldInfoSearchAdvancedSyntaxEnabled(enabled, { persist = true } = {}) {
     const normalized = Boolean(enabled);
-    accountStorage.setItem(SEARCH_ADVANCED_KEY, String(normalized));
+    if (persist) {
+        accountStorage.setItem(SEARCH_ADVANCED_KEY, String(normalized));
+    }
     $('#world_info_search_advanced').prop('checked', normalized);
     $('#world_info_manager_search_advanced').prop('checked', normalized);
     updateWorldInfoSearchInputState();
@@ -1428,7 +1430,7 @@ export function setWorldInfoSettings(settings, data) {
     });
     syncLukerSelect(editorSelectEl);
 
-    setWorldInfoManagerPageSize(getWorldInfoManagerPageSize());
+    setWorldInfoManagerPageSize(getWorldInfoManagerPageSize(), { persist: false });
     $('#world_info_manager_page_size').val(String(worldInfoManagerState.pageSize));
     $('#world_info_sort_order').val(accountStorage.getItem(SORT_ORDER_KEY) || '0');
     if ($('#world_info_sort_order').find(':selected').data('rule') === 'search') {
@@ -1436,7 +1438,7 @@ export function setWorldInfoSettings(settings, data) {
         accountStorage.setItem(SORT_ORDER_KEY, '0');
     }
     $('#world_info_search_mode').val(getStoredWorldInfoSearchMode());
-    setWorldInfoSearchAdvancedSyntaxEnabled(getStoredWorldInfoSearchAdvancedSyntaxEnabled());
+    setWorldInfoSearchAdvancedSyntaxEnabled(getStoredWorldInfoSearchAdvancedSyntaxEnabled(), { persist: false });
     updateWorldInfoSearchInputState();
     isHydratingWorldInfoSettings = !migratedFromLegacy;
     try {
@@ -4759,10 +4761,12 @@ function getWorldInfoManagerPageSize() {
     return WORLD_INFO_MANAGER_PAGE_SIZE_OPTIONS.includes(storedValue) ? storedValue : worldInfoManagerState.pageSize;
 }
 
-function setWorldInfoManagerPageSize(value) {
+function setWorldInfoManagerPageSize(value, { persist = true } = {}) {
     const numericValue = Number(value);
     worldInfoManagerState.pageSize = WORLD_INFO_MANAGER_PAGE_SIZE_OPTIONS.includes(numericValue) ? numericValue : 12;
-    accountStorage.setItem(WORLD_INFO_MANAGER_PAGE_SIZE_KEY, String(worldInfoManagerState.pageSize));
+    if (persist) {
+        accountStorage.setItem(WORLD_INFO_MANAGER_PAGE_SIZE_KEY, String(worldInfoManagerState.pageSize));
+    }
 }
 
 function getPinnedWorldInfoNames() {

@@ -1052,8 +1052,6 @@ export function createCharacterCatalogController(host) {
         $('#character_source').attr('disabled', !getCharacterSource(chid) ? '' : null);
 
         eventSource.emit(event_types.CHARACTER_EDITOR_OPENED, chid);
-
-        host.saveSettingsDebounced();
     }
 
     function select_rm_create({ switchMenu = true } = {}) {

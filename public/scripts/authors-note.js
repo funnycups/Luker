@@ -274,27 +274,16 @@ function loadSettings() {
     const DEFAULT_INTERVAL = 1;
     const DEFAULT_ROLE = extension_prompt_roles.SYSTEM;
 
-    if (extension_settings.note.defaultPosition === undefined) {
-        extension_settings.note.defaultPosition = DEFAULT_POSITION;
-    }
-
-    if (extension_settings.note.defaultDepth === undefined) {
-        extension_settings.note.defaultDepth = DEFAULT_DEPTH;
-    }
-
-    if (extension_settings.note.defaultInterval === undefined) {
-        extension_settings.note.defaultInterval = DEFAULT_INTERVAL;
-    }
-
-    if (extension_settings.note.defaultRole === undefined) {
-        extension_settings.note.defaultRole = DEFAULT_ROLE;
-    }
+    const defaultPosition = extension_settings.note.defaultPosition ?? DEFAULT_POSITION;
+    const defaultDepth = extension_settings.note.defaultDepth ?? DEFAULT_DEPTH;
+    const defaultInterval = extension_settings.note.defaultInterval ?? DEFAULT_INTERVAL;
+    const defaultRole = extension_settings.note.defaultRole ?? DEFAULT_ROLE;
 
     chat_metadata[metadata_keys.prompt] = chat_metadata[metadata_keys.prompt] ?? extension_settings.note.default ?? '';
-    chat_metadata[metadata_keys.interval] = chat_metadata[metadata_keys.interval] ?? extension_settings.note.defaultInterval ?? DEFAULT_INTERVAL;
-    chat_metadata[metadata_keys.position] = chat_metadata[metadata_keys.position] ?? extension_settings.note.defaultPosition ?? DEFAULT_POSITION;
-    chat_metadata[metadata_keys.depth] = chat_metadata[metadata_keys.depth] ?? extension_settings.note.defaultDepth ?? DEFAULT_DEPTH;
-    chat_metadata[metadata_keys.role] = chat_metadata[metadata_keys.role] ?? extension_settings.note.defaultRole ?? DEFAULT_ROLE;
+    chat_metadata[metadata_keys.interval] = chat_metadata[metadata_keys.interval] ?? defaultInterval;
+    chat_metadata[metadata_keys.position] = chat_metadata[metadata_keys.position] ?? defaultPosition;
+    chat_metadata[metadata_keys.depth] = chat_metadata[metadata_keys.depth] ?? defaultDepth;
+    chat_metadata[metadata_keys.role] = chat_metadata[metadata_keys.role] ?? defaultRole;
     $('#extension_floating_prompt').val(chat_metadata[metadata_keys.prompt]);
     $('#extension_floating_interval').val(chat_metadata[metadata_keys.interval]);
     $('#extension_floating_allow_wi_scan').prop('checked', extension_settings.note.allowWIScan ?? false);
@@ -315,10 +304,10 @@ function loadSettings() {
     }
 
     $('#extension_floating_default').val(extension_settings.note.default);
-    $('#extension_default_depth').val(extension_settings.note.defaultDepth);
-    $('#extension_default_interval').val(extension_settings.note.defaultInterval);
-    $('#extension_default_role').val(extension_settings.note.defaultRole);
-    $(`input[name="extension_default_position"][value="${extension_settings.note.defaultPosition}"]`).prop('checked', true);
+    $('#extension_default_depth').val(defaultDepth);
+    $('#extension_default_interval').val(defaultInterval);
+    $('#extension_default_role').val(defaultRole);
+    $(`input[name="extension_default_position"][value="${defaultPosition}"]`).prop('checked', true);
 }
 
 export function setFloatingPrompt() {

@@ -193,15 +193,6 @@ function getFilterStorageKey(filterHelper) {
     return null;
 }
 
-/**
- * Checks if the given filter helper is the main character list filter.
- * @param {FilterHelper} filterHelper - The filter helper to check
- * @returns {boolean} True if this is the main character list
- */
-function isMainCharacterList(filterHelper) {
-    return filterHelper === entitiesFilter;
-}
-
 /** @enum {number} */
 export const tag_filter_type = {
     character: 0,
@@ -551,11 +542,6 @@ function applyActionableTagFilter(filterHelper, tag, filterType, storageKey) {
         accountStorage.setItem(contextStorageKey, state);
     }
 
-    // Also update global state for main character list (backward compatibility)
-    if (isMainCharacterList(filterHelper)) {
-        tag.filter_state = state;
-    }
-
     // Update the filter helper for the current context
     filterHelper.setFilterData(filterType, state);
 }
@@ -627,15 +613,24 @@ function loadTagsSettings(settings) {
 }
 
 function renameTagKey(oldKey, newKey) {
+    if (!(oldKey in tag_map)) {
+        return;
+    }
     const value = tag_map[oldKey];
-    tag_map[newKey] = value || [];
     delete tag_map[oldKey];
+    if (Array.isArray(value) && value.length > 0) {
+        tag_map[newKey] = value;
+    }
     saveSettingsDebounced();
 }
 
 function createTagMapFromList(listElement, key) {
     const tagIds = [...($(listElement).find('.tag').map((_, el) => $(el).attr('id')))];
-    tag_map[key] = tagIds;
+    if (tagIds.length > 0) {
+        tag_map[key] = tagIds;
+    } else {
+        delete tag_map[key];
+    }
     saveSettingsDebounced();
 }
 
@@ -653,7 +648,6 @@ function getTagsList(key, sort = true) {
     }
 
     if (!Array.isArray(tag_map[key])) {
-        tag_map[key] = [];
         return [];
     }
 
@@ -716,15 +710,13 @@ export function getTagKeyForEntity(entityOrKey) {
         x = character.avatar;
     }
 
-    // Uninitialized character tag map
-    if (character && !(x in tag_map)) {
-        tag_map[x] = [];
+    // Valid character entity
+    if (character) {
         return x;
     }
 
-    // Uninitialized group tag map
-    if (!character && !(x in tag_map) && groups.some(g => String(g?.id) === String(x))) {
-        tag_map[x] = [];
+    // Valid group entity
+    if (groups.some(g => String(g?.id) === String(x))) {
         return x;
     }
 
@@ -898,13 +890,17 @@ function removeTagFromMap(tagId, characterId = null) {
     }
 
     if (!Array.isArray(tag_map[key])) {
-        tag_map[key] = [];
         return false;
-    } else {
-        const indexOf = tag_map[key].indexOf(tagId);
-        tag_map[key].splice(indexOf, 1);
-        return indexOf !== -1;
     }
+    const indexOf = tag_map[key].indexOf(tagId);
+    if (indexOf === -1) {
+        return false;
+    }
+    tag_map[key].splice(indexOf, 1);
+    if (tag_map[key].length === 0) {
+        delete tag_map[key];
+    }
+    return true;
 }
 
 function findTag(request, resolve, listSelector) {
@@ -1238,7 +1234,16 @@ function printTagList(element, { tags = undefined, addTag = undefined, forEntity
     const tagsDisplayLimit = expanded ? Number.MAX_SAFE_INTEGER : DEFAULT_TAGS_LIMIT;
 
     // Functions to determine tag properties
-    const isFilterActive = (/** @type {Tag} */ tag) => tag.filter_state && !isFilterState(tag.filter_state, FILTER_STATES.UNDEFINED);
+    const filterHelper = (tagOptions.isFilter || tagOptions.isGeneralList) ? getFilterHelper($element) : null;
+    const isFilterActive = (/** @type {Tag} */ tag) => {
+        if (filterHelper) {
+            const clickableAction = tagOptions.action ?? tag.action;
+            const isActionable = Boolean(clickableAction && 'filter_state' in tag);
+            const activeState = determineTagFilterState(filterHelper, tag, isActionable);
+            return !isFilterState(activeState, FILTER_STATES.UNDEFINED);
+        }
+        return Boolean(tag.filter_state && !isFilterState(tag.filter_state, FILTER_STATES.UNDEFINED));
+    };
     const shouldPrintTag = (/** @type {Tag} */ tag) => isBogusFolder(tag) || isFilterActive(tag);
 
     // Calculating the number of tags to print
@@ -1383,12 +1388,6 @@ function onTagFilterClick(listElement) {
     let state = toggleTagThreeState($(this));
 
     const filterHelper = getFilterHelper($(listElement));
-
-    // Update the tag's filter_state for the main character list (backward compatibility)
-    if (existingTag && isMainCharacterList(filterHelper)) {
-        existingTag.filter_state = state;
-        saveSettingsDebounced();
-    }
 
     // Persist to storage for all contexts
     const storagePrefix = getFilterStorageKey(filterHelper);
@@ -2326,7 +2325,10 @@ function onClearAllFiltersClick(filterHelper) {
 function copyTags(data) {
     const prevTagMap = tag_map[data.oldAvatar] || [];
     const newTagMap = tag_map[data.newAvatar] || [];
-    tag_map[data.newAvatar] = Array.from(new Set([...prevTagMap, ...newTagMap]));
+    const merged = Array.from(new Set([...prevTagMap, ...newTagMap]));
+    if (merged.length > 0) {
+        tag_map[data.newAvatar] = merged;
+    }
 }
 
 /**
@@ -2509,7 +2511,7 @@ function registerTagsSlashCommands() {
             if (!key) return 'false';
             const tag = paraGetTag(tagName);
             if (!tag) return 'false';
-            return String(tag_map[key].includes(tag.id));
+            return String(Array.isArray(tag_map[key]) && tag_map[key].includes(tag.id));
         },
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({

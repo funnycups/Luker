@@ -1276,7 +1276,7 @@ const contextControls = [
     { id: 'context_chat_start', property: 'chat_start', isCheckbox: false, isGlobalSetting: false },
     { id: 'context_use_stop_strings', property: 'use_stop_strings', isCheckbox: true, isGlobalSetting: false, defaultValue: false },
     { id: 'context_names_as_stop_strings', property: 'names_as_stop_strings', isCheckbox: true, isGlobalSetting: false, defaultValue: true },
-    { id: 'context_story_string_position', property: 'story_string_position', isCheckbox: false, isGlobalSetting: false, defaultValue: extension_prompt_types.IN_PROMPT, trigger: true },
+    { id: 'context_story_string_position', property: 'story_string_position', isCheckbox: false, isGlobalSetting: false, defaultValue: extension_prompt_types.IN_PROMPT },
     { id: 'context_story_string_depth', property: 'story_string_depth', isCheckbox: false, isGlobalSetting: false, defaultValue: 1 },
     { id: 'context_story_string_role', property: 'story_string_role', isCheckbox: false, isGlobalSetting: false, defaultValue: extension_prompt_roles.SYSTEM },
 
@@ -3946,8 +3946,8 @@ async function loadContextSettings() {
             saveSettingsDebounced();
         });
 
-        if (control.trigger) {
-            $element.trigger('input');
+        if (control.id === 'context_story_string_position') {
+            $('#context_story_string_inject_settings').toggle(Number(power_user.context[control.property]) === extension_prompt_types.IN_CHAT);
         }
     });
 
@@ -5747,6 +5747,7 @@ jQuery(() => {
         const scaleY = parseFloat(Number(window.innerHeight / coreTruthWinHeight).toFixed(4));
         const scaleX = parseFloat(Number(window.innerWidth / coreTruthWinWidth).toFixed(4));
 
+        let didScaleMovingUI = false;
         if (Object.keys(power_user.movingUIState).length > 0) {
             for (var elmntName of Object.keys(power_user.movingUIState)) {
                 var elmntState = power_user.movingUIState[elmntName];
@@ -5777,6 +5778,7 @@ jQuery(() => {
                         power_user.movingUIState[elmntName].bottom = newBottom;
                         power_user.movingUIState[elmntName].left = newLeft;
                         power_user.movingUIState[elmntName].right = newRight;
+                        didScaleMovingUI = true;
                     } else {
                         console.log(`skipping ${elmntName} because it doesn't exist in the DOM`);
                     }
@@ -5787,7 +5789,9 @@ jQuery(() => {
         } else {
             console.debug('aborting MUI reset', Object.keys(power_user.movingUIState).length);
         }
-        saveSettingsDebounced();
+        if (didScaleMovingUI) {
+            saveSettingsDebounced();
+        }
         coreTruthWinWidth = window.innerWidth;
         coreTruthWinHeight = window.innerHeight;
     });

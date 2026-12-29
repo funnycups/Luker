@@ -2,9 +2,11 @@ import { QuickReplySet } from './QuickReplySet.js';
 
 export class QuickReplySetLink {
     static from(props) {
-        props.set = QuickReplySet.get(props.set);
+        const raw = props && typeof props === 'object' ? props : {};
         /**@type {QuickReplySetLink}*/
-        const instance = Object.assign(new this(), props);
+        const instance = Object.assign(new this(), raw, {
+            set: QuickReplySet.get(raw.set),
+        });
         return instance;
     }
 
