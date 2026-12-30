@@ -13,6 +13,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Optimized Git management for third-party extensions and server plugins to list remote branches without downloading history, fetch target branches shallowly on switch, and automatically keep repositories shallow while reclaiming obsolete Git caches during updates.
 - Fixed PNG decoding failing when large metadata chunks appear before image data.
 - Fixed the hidden Custom Provider key selector populating all saved API keys repeatedly during startup and unrelated settings updates.
 - Fixed HTTPS requests to IP-address endpoints failing TLS certificate verification when routed through HTTP or SOCKS proxies.

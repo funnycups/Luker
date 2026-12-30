@@ -33,6 +33,23 @@ import {
     shouldRetryWithoutDepth,
     shouldTryNextRemoteCandidate,
 } from '../git/http-client.js';
+import {
+    cloneWithIsomorphicRetry as cloneRepoWithIsomorphicRetry,
+    compactSystemGitRepo,
+    createGitUpdateConflictError,
+    fetchSingleBranchShallowSystemGit,
+    hasIsomorphicGitUnpushedCommits,
+    hasSystemGitLocalCommitsAhead,
+    hasSystemGitTrackedChanges,
+    inspectSystemGitCompactionNeed,
+    isGitUpdateConflictError,
+    listServerRefsWithCandidates as listServerRefsFromRemote,
+    needsIsomorphicGitCompaction,
+    parseLsRemoteHeads,
+    parseLsRemoteSha,
+    rebuildShallowWithIsomorphic,
+    shallowUpdateSystemGitRepo,
+} from '../git/shallow-repo.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
@@ -132,34 +149,6 @@ function getInstallDirectoryNameFromUrl(url) {
     }
 }
 
-function createExtensionUpdateConflictError(message, code = 'UPDATE_CONFLICT') {
-    const error = new Error(String(message || 'Extension update conflict.'));
-    error.code = code;
-    return error;
-}
-
-function isExtensionUpdateConflictError(error) {
-    const code = String(error?.code || '').toUpperCase();
-    if ([
-        'UPDATE_CONFLICT',
-        'MERGENOTSUPPORTEDERROR',
-        'FASTFORWARDERROR',
-        'CONFLICT',
-    ].includes(code)) {
-        return true;
-    }
-    const message = String(error?.message || error || '').toLowerCase();
-    return message.includes('merge not supported')
-        || message.includes('merge conflict')
-        || message.includes('conflict')
-        || message.includes('non-fast-forward')
-        || message.includes('fast-forward');
-}
-
-function toRemoteRefName(branchName) {
-    return `refs/remotes/origin/${branchName}`;
-}
-
 function toLocalRefName(branchName) {
     return `refs/heads/${branchName}`;
 }
@@ -176,84 +165,22 @@ async function getRemoteUrlWithIsomorphic(extensionPath) {
     }
 }
 
-async function cloneWithIsomorphic({ url, extensionPath, branch, singleBranch = true, depth = 1 }) {
-    const cloneOptions = {
-        fs: noSymlinkFs,
-        http,
-        dir: extensionPath,
-        url,
-        singleBranch,
-    };
-
-    if (Number.isInteger(depth) && depth > 0) {
-        cloneOptions.depth = depth;
-    }
-
-    if (branch) {
-        cloneOptions.ref = branch;
-    }
-
-    await isomorphicGit.clone(cloneOptions);
-}
-
 async function cloneWithIsomorphicRetry({ url, extensionPath, branch }) {
-    const candidates = buildCloneUrlCandidates(url);
-    let lastError;
-
-    for (const candidate of candidates) {
-        const attempts = [
-            { singleBranch: true, depth: 1 },
-            { singleBranch: true },
-            { singleBranch: false },
-        ];
-
-        for (const attempt of attempts) {
-            try {
-                fs.rmSync(extensionPath, { recursive: true, force: true });
-                await cloneWithIsomorphic({
-                    url: candidate,
-                    extensionPath,
-                    branch,
-                    ...attempt,
-                });
-                return candidate;
-            } catch (error) {
-                lastError = error;
-                if (attempt.depth === 1 && !shouldRetryWithoutDepth(error)) {
-                    break;
-                }
-            }
-        }
-
-        if (!shouldTryNextRemoteCandidate(lastError)) {
-            break;
-        }
-    }
-
-    throw lastError;
+    return cloneRepoWithIsomorphicRetry({
+        isomorphicGit,
+        url,
+        targetPath: extensionPath,
+        branch,
+        noTags: true,
+    });
 }
 
 async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
-    const candidates = buildCloneUrlCandidates(remoteUrl);
-    let lastError;
-
-    for (const candidate of candidates) {
-        try {
-            const refs = await isomorphicGit.listServerRefs({
-                http,
-                url: candidate,
-                prefix,
-            });
-            return { refs, resolvedUrl: candidate };
-        } catch (error) {
-            lastError = error;
-            if (!shouldTryNextRemoteCandidate(error)) {
-                break;
-            }
-        }
-    }
-
-    throw lastError;
+    return listServerRefsFromRemote({
+        isomorphicGit,
+        remoteUrl,
+        prefix,
+    });
 }
 
 async function fetchWithIsomorphicCandidates(extensionPath, options) {
@@ -263,21 +190,31 @@ async function fetchWithIsomorphicCandidates(extensionPath, options) {
     let lastError;
 
     for (const candidate of candidates) {
-        try {
-            await isomorphicGit.fetch({
-                fs,
-                http,
-                dir: extensionPath,
-                remote: 'origin',
-                ...(candidate ? { url: candidate } : {}),
-                ...options,
-            });
-            return candidate;
-        } catch (error) {
-            lastError = error;
-            if (!shouldTryNextRemoteCandidate(error)) {
-                break;
+        const attempts = options?.depth === 1
+            ? [options, { ...options, depth: undefined }]
+            : [options];
+
+        for (const attempt of attempts) {
+            try {
+                await isomorphicGit.fetch({
+                    fs,
+                    http,
+                    dir: extensionPath,
+                    remote: 'origin',
+                    ...(candidate ? { url: candidate } : {}),
+                    ...attempt,
+                });
+                return candidate;
+            } catch (error) {
+                lastError = error;
+                if (attempt?.depth === 1 && !shouldRetryWithoutDepth(error)) {
+                    break;
+                }
             }
+        }
+
+        if (!shouldTryNextRemoteCandidate(lastError)) {
+            break;
         }
     }
 
@@ -521,51 +458,108 @@ async function getVersionWithIsomorphic(extensionPath) {
     }
 }
 
-async function updateWithIsomorphic(extensionPath) {
+async function getDirtyTrackedCountWithIsomorphic(extensionPath) {
     const statusRows = await isomorphicGit.statusMatrix({
         fs,
         dir: extensionPath,
     });
-    const dirtyTrackedCount = statusRows.filter(([, head, workdir, stage]) =>
+    return statusRows.filter(([, head, workdir, stage]) =>
         Number(head) > 0 && (Number(workdir) !== Number(head) || Number(stage) !== Number(head)),
     ).length;
-    if (dirtyTrackedCount > 0) {
-        throw createExtensionUpdateConflictError(`Extension repository has ${dirtyTrackedCount} tracked local changes.`);
-    }
+}
 
+async function updateWithIsomorphic(extensionPath, { ensureStagedWorkPath, commit }) {
     const status = await checkIfRepoIsUpToDateWithIsomorphic(extensionPath);
 
-    if (status.isUpToDate || !status.currentBranchName) {
+    if (!status.currentBranchName) {
         return status;
     }
 
-    const author = await getIsomorphicGitAuthor(extensionPath);
     const pullUrl = status.resolvedRemoteUrl || status.remoteUrl;
-    try {
-        await isomorphicGit.pull({
-            fs: noSymlinkFs,
-            http,
-            dir: extensionPath,
-            remote: 'origin',
-            ...(pullUrl ? { url: pullUrl } : {}),
-            ref: status.currentBranchName,
-            remoteRef: status.currentBranchName,
-            singleBranch: true,
-            fastForwardOnly: true,
-            author,
-        });
-    } catch (error) {
-        if (isExtensionUpdateConflictError(error)) {
-            throw createExtensionUpdateConflictError('Local extension branch has diverged from remote. Manual reset or reinstall is required.');
+
+    if (status.isUpToDate) {
+        if (pullUrl && await needsIsomorphicGitCompaction({
+            isomorphicGit,
+            repoPath: extensionPath,
+            currentBranch: status.currentBranchName,
+        })) {
+            const dirtyTrackedCount = await getDirtyTrackedCountWithIsomorphic(extensionPath);
+            const hasUnpushed = dirtyTrackedCount === 0
+                ? await hasIsomorphicGitUnpushedCommits({
+                    isomorphicGit,
+                    repoPath: extensionPath,
+                    currentBranch: status.currentBranchName,
+                })
+                : true;
+            if (dirtyTrackedCount === 0 && !hasUnpushed) {
+                const workPath = await ensureStagedWorkPath();
+                const rebuilt = await rebuildShallowWithIsomorphic({
+                    isomorphicGit,
+                    repoPath: workPath,
+                    remoteUrl: pullUrl,
+                    branch: status.currentBranchName,
+                    expectedCommitHash: status.currentCommitHash,
+                    compactionOnly: true,
+                });
+                if (rebuilt.applied) {
+                    await commit({ dirty: false });
+                    console.info(`Extension Git cache compacted with isomorphic-git at ${extensionPath}`);
+                }
+            }
         }
-        throw error;
+        return status;
     }
 
-    const currentCommitHash = await isomorphicGit.resolveRef({
-        fs,
-        dir: extensionPath,
-        ref: 'HEAD',
+    const dirtyTrackedCount = await getDirtyTrackedCountWithIsomorphic(extensionPath);
+    if (dirtyTrackedCount > 0) {
+        throw createGitUpdateConflictError(`Extension repository has ${dirtyTrackedCount} tracked local changes.`);
+    }
+
+    const workPath = await ensureStagedWorkPath();
+    const hasUnpushed = await hasIsomorphicGitUnpushedCommits({
+        isomorphicGit,
+        repoPath: workPath,
+        currentBranch: status.currentBranchName,
     });
+
+    let currentCommitHash;
+    if (!hasUnpushed && pullUrl) {
+        const rebuilt = await rebuildShallowWithIsomorphic({
+            isomorphicGit,
+            repoPath: workPath,
+            remoteUrl: pullUrl,
+            branch: status.currentBranchName,
+        });
+        currentCommitHash = rebuilt.currentCommitHash;
+    } else {
+        const author = await getIsomorphicGitAuthor(workPath);
+        try {
+            await isomorphicGit.pull({
+                fs: noSymlinkFs,
+                http,
+                dir: workPath,
+                remote: 'origin',
+                ...(pullUrl ? { url: pullUrl } : {}),
+                ref: status.currentBranchName,
+                remoteRef: status.currentBranchName,
+                singleBranch: true,
+                fastForwardOnly: true,
+                author,
+            });
+        } catch (error) {
+            if (isGitUpdateConflictError(error)) {
+                throw createGitUpdateConflictError('Local extension branch has diverged from remote. Manual reset or reinstall is required.');
+            }
+            throw error;
+        }
+        currentCommitHash = await isomorphicGit.resolveRef({
+            fs,
+            dir: workPath,
+            ref: 'HEAD',
+        });
+    }
+
+    await commit({ dirty: true });
     return {
         ...status,
         isUpToDate: false,
@@ -576,7 +570,7 @@ async function updateWithIsomorphic(extensionPath) {
 async function forceUpdateWithIsomorphic(extensionPath) {
     const rawRemoteUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
     if (!rawRemoteUrl) {
-        throw createExtensionUpdateConflictError('Cannot determine extension remote URL.');
+        throw createGitUpdateConflictError('Cannot determine extension remote URL.');
     }
     const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
 
@@ -624,11 +618,6 @@ async function forceUpdateWithIsomorphic(extensionPath) {
 }
 
 async function listBranchesWithIsomorphic(extensionPath) {
-    await fetchWithIsomorphicCandidates(extensionPath, {
-        singleBranch: false,
-        depth: 1,
-    });
-
     const currentBranch = await isomorphicGit.currentBranch({
         fs,
         dir: extensionPath,
@@ -638,56 +627,84 @@ async function listBranchesWithIsomorphic(extensionPath) {
         fs,
         dir: extensionPath,
     });
-    const remoteBranches = (await isomorphicGit.listBranches({
-        fs,
-        dir: extensionPath,
-        remote: 'origin',
-    })).filter(branch => branch !== 'HEAD');
 
     const localRows = await Promise.all(localBranches.map(async (branch) => {
         let commit = '';
+        let label = '';
         try {
-            commit = await isomorphicGit.resolveRef({
+            const oid = await isomorphicGit.resolveRef({
                 fs,
                 dir: extensionPath,
                 ref: toLocalRefName(branch),
             });
+            commit = oid.slice(0, 7);
+            const commitObj = await isomorphicGit.readCommit({
+                fs,
+                dir: extensionPath,
+                oid,
+            }).catch(() => null);
+            label = String(commitObj?.commit?.message || '').split(/\r?\n/)[0].trim();
         } catch {
             commit = '';
+            label = '';
         }
         return {
             current: branch === currentBranch,
             commit,
             name: branch,
-            label: branch,
+            label,
         };
     }));
 
-    const remoteRows = await Promise.all(remoteBranches.map(async (branch) => {
-        let commit = '';
-        try {
-            commit = await isomorphicGit.resolveRef({
-                fs,
-                dir: extensionPath,
-                ref: toRemoteRefName(branch),
-            });
-        } catch {
-            commit = '';
-        }
-        return {
-            current: false,
-            commit,
-            name: `origin/${branch}`,
-            label: `origin/${branch}`,
-        };
-    }));
+    const rawRemoteUrl = await getRemoteUrlWithIsomorphic(extensionPath);
+    if (!rawRemoteUrl) {
+        return localRows;
+    }
+
+    const preparedRemoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
+    const { refs } = await listServerRefsWithCandidates({
+        remoteUrl: preparedRemoteUrl,
+        prefix: 'refs/heads/',
+    });
+
+    const remoteRows = refs
+        .filter(ref => ref.ref.startsWith('refs/heads/') && !ref.ref.endsWith('^{}') && ref.oid)
+        .map((ref) => {
+            const branchName = ref.ref.slice('refs/heads/'.length);
+            return {
+                current: false,
+                commit: ref.oid.slice(0, 7),
+                name: `origin/${branchName}`,
+                label: '',
+            };
+        });
 
     return [...localRows, ...remoteRows];
 }
 
 async function switchBranchWithIsomorphic(extensionPath, branch) {
+    const localBranches = await isomorphicGit.listBranches({
+        fs,
+        dir: extensionPath,
+    });
+
     if (String(branch).startsWith('origin/')) {
-        const localBranch = branch.replace('origin/', '');
+        const localBranch = branch.slice('origin/'.length);
+        if (localBranches.includes(localBranch)) {
+            await isomorphicGit.checkout({
+                fs: noSymlinkFs,
+                dir: extensionPath,
+                ref: localBranch,
+            });
+            return;
+        }
+
+        await fetchWithIsomorphicCandidates(extensionPath, {
+            ref: localBranch,
+            singleBranch: true,
+            depth: 1,
+            tags: false,
+        });
         await isomorphicGit.checkout({
             fs: noSymlinkFs,
             dir: extensionPath,
@@ -698,10 +715,6 @@ async function switchBranchWithIsomorphic(extensionPath, branch) {
         return;
     }
 
-    const localBranches = await isomorphicGit.listBranches({
-        fs,
-        dir: extensionPath,
-    });
     if (!localBranches.includes(branch)) {
         throw new Error(`Branch ${branch} does not exist locally`);
     }
@@ -734,16 +747,9 @@ async function getManifest(extensionPath) {
     return manifest;
 }
 
-function parseLsRemoteSha(output) {
-    const text = String(output || '').trim();
-    if (!text) return '';
-    const firstLine = text.split('\n')[0].trim();
-    const sha = firstLine.split(/\s+/)[0];
-    return /^[a-f0-9]{40}$/i.test(sha) ? sha : '';
-}
-
 /**
- * This function checks if the local repository is up-to-date with the remote repository.
+ * This function checks if the local repository is up-to-date with the remote repository
+ * without mutating `.git` on disk.
  * @param {string} extensionPath - The path of the extension folder
  * @returns {Promise<Object>} - Returns the extension information as an object
  */
@@ -758,26 +764,36 @@ async function checkIfRepoIsUpToDate(extensionPath) {
         return {
             isUpToDate: true,
             remoteUrl: '',
+            currentBranchName: branchName,
+            currentCommitHash,
             remoteCommitHash: '',
         };
     }
-    const remoteUrl = remotes[0].refs.fetch;
+    const rawRemoteUrl = remotes[0].refs.fetch;
 
     if (!branchName) {
         return {
             isUpToDate: true,
-            remoteUrl: getDisplayRemoteUrl(remoteUrl),
+            remoteUrl: getDisplayRemoteUrl(rawRemoteUrl),
+            currentBranchName: '',
+            currentCommitHash,
             remoteCommitHash: '',
         };
     }
 
-    const remoteGit = await withResolvedGitProxy(git, remoteUrl);
-    const lsRemoteOutput = await remoteGit.listRemote(['origin', `refs/heads/${branchName}`]);
+    const effectiveRemoteUrl = isPrivateRequestFilterEnabled()
+        ? await prepareGitRemoteUrl(rawRemoteUrl)
+        : rawRemoteUrl;
+    const remoteGit = await withResolvedGitProxy(git, effectiveRemoteUrl);
+    const remoteTarget = effectiveRemoteUrl !== rawRemoteUrl ? effectiveRemoteUrl : 'origin';
+    const lsRemoteOutput = await remoteGit.listRemote([remoteTarget, `refs/heads/${branchName}`]);
     const remoteCommitHash = parseLsRemoteSha(lsRemoteOutput);
 
     return {
         isUpToDate: !remoteCommitHash || remoteCommitHash === currentCommitHash,
-        remoteUrl: getDisplayRemoteUrl(remoteUrl),
+        remoteUrl: getDisplayRemoteUrl(effectiveRemoteUrl),
+        currentBranchName: branchName,
+        currentCommitHash,
         remoteCommitHash,
     };
 }
@@ -980,14 +996,17 @@ router.post('/update', async (request, response, next) => {
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
         }
 
-        // Per-user extensions are synced data. The update runs on a copy in
-        // the staging area without a gate slot; the copy is swapped back
+        // Per-user extensions are synced data. Staging is created lazily only when
+        // an update or cache compaction actually mutates disk, then swapped back
         // under the gate only if the live directory did not change meanwhile.
         const synced = !global;
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
         let fingerprint = null;
         let workPath = extensionPath;
-        if (synced) {
+        const ensureStagedWorkPath = async () => {
+            if (!synced || stagedWorkPath) {
+                return workPath;
+            }
             stagedWorkPath = await makeStagingPath(extensionPath, 'extension');
             await fs.promises.rmdir(stagedWorkPath);
             workPath = stagedWorkPath;
@@ -995,12 +1014,13 @@ router.post('/update', async (request, response, next) => {
                 await fs.promises.cp(extensionPath, workPath, { recursive: true, verbatimSymlinks: true });
                 return fingerprintDirectory(extensionPath);
             }, { dirty: false });
-        }
-        const commit = async () => {
+            return workPath;
+        };
+        const commit = async ({ dirty = true } = {}) => {
             if (hasSymbolicLinks(workPath)) {
                 throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
             }
-            if (!synced) return;
+            if (!synced || !stagedWorkPath) return;
             await runGatedWrite(syncOwner, async () => {
                 if (await fingerprintDirectory(extensionPath) !== fingerprint) {
                     const changed = new Error('The extension directory changed during the update.');
@@ -1009,12 +1029,13 @@ router.post('/update', async (request, response, next) => {
                 }
                 await swapDirectoryInto(workPath, extensionPath, { expectedFingerprint: fingerprint });
                 stagedWorkPath = null;
-            });
+            }, { dirty });
         };
 
         if (forceUpdate) {
-            const result = await forceUpdateWithIsomorphic(workPath);
-            await commit();
+            const targetPath = await ensureStagedWorkPath();
+            const result = await forceUpdateWithIsomorphic(targetPath);
+            await commit({ dirty: true });
             const shortCommitHash = result.currentCommitHash ? result.currentCommitHash.slice(0, 7) : '';
             console.info(`Extension has been force-updated with isomorphic-git at ${extensionPath}`);
             return response.send({
@@ -1028,8 +1049,7 @@ router.post('/update', async (request, response, next) => {
 
         const configuredBackend = getConfiguredGitBackend();
         const runIsomorphicUpdate = async () => {
-            const result = await updateWithIsomorphic(workPath);
-            await commit();
+            const result = await updateWithIsomorphic(extensionPath, { ensureStagedWorkPath, commit });
             const shortCommitHash = result.currentCommitHash ? result.currentCommitHash.slice(0, 7) : '';
             if (!result.isUpToDate) {
                 console.info(`Extension has been updated with isomorphic-git at ${extensionPath}`);
@@ -1051,29 +1071,63 @@ router.post('/update', async (request, response, next) => {
 
         let systemUpdateResult;
         try {
-            const git = createExtensionGit(workPath);
-            const isRepo = await git.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
+            const probeGit = createExtensionGit(extensionPath);
+            const isRepo = await probeGit.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
             if (!isRepo) {
                 await cleanupStagedWorkPath();
                 return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
             }
-            await prepareOriginRemote(git);
-            const { isUpToDate, remoteUrl } = await checkIfRepoIsUpToDate(workPath);
-            const currentBranch = await git.branch();
-            if (!isUpToDate) {
-                const remoteGit = await withResolvedGitProxy(git, remoteUrl);
-                await remoteGit.pull('origin', currentBranch.current);
-                console.info(`Extension has been updated at ${extensionPath}`);
-            } else {
+            const { isUpToDate, remoteUrl, currentBranchName, currentCommitHash } = await checkIfRepoIsUpToDate(extensionPath);
+
+            if (isUpToDate) {
+                if (currentBranchName && remoteUrl) {
+                    const compaction = await inspectSystemGitCompactionNeed(probeGit, extensionPath, currentBranchName);
+                    if (compaction.needsCompaction
+                        && !(await hasSystemGitTrackedChanges(probeGit))
+                        && !(await hasSystemGitLocalCommitsAhead(probeGit, currentBranchName))) {
+                        const targetPath = await ensureStagedWorkPath();
+                        const workGit = createExtensionGit(targetPath);
+                        await prepareOriginRemote(workGit);
+                        const workRemotes = await workGit.getRemotes(true);
+                        const workRemoteGit = await withResolvedGitProxy(workGit, workRemotes[0]?.refs?.fetch || remoteUrl);
+                        await compactSystemGitRepo(workGit, workRemoteGit, {
+                            currentBranch: currentBranchName,
+                            fetchShallow: compaction.hasLocalHistory,
+                        });
+                        await commit({ dirty: false });
+                        console.info(`Extension Git cache compacted at ${extensionPath}`);
+                    }
+                }
                 console.info(`Extension is up to date at ${extensionPath}`);
+                systemUpdateResult = {
+                    shortCommitHash: currentCommitHash.slice(0, 7),
+                    extensionPath,
+                    isUpToDate: true,
+                    remoteUrl,
+                };
+            } else {
+                if (await hasSystemGitTrackedChanges(probeGit)) {
+                    throw createGitUpdateConflictError('Extension repository has tracked local changes.');
+                }
+                const targetPath = await ensureStagedWorkPath();
+                const workGit = createExtensionGit(targetPath);
+                await prepareOriginRemote(workGit);
+                const workRemotes = await workGit.getRemotes(true);
+                const activeRemoteUrl = workRemotes[0]?.refs?.fetch || remoteUrl;
+                const remoteGit = await withResolvedGitProxy(workGit, activeRemoteUrl);
+                await shallowUpdateSystemGitRepo(workGit, remoteGit, {
+                    currentBranch: currentBranchName,
+                });
+                const fullCommitHash = await workGit.revparse(['HEAD']);
+                await commit({ dirty: true });
+                console.info(`Extension has been updated at ${extensionPath}`);
+                systemUpdateResult = {
+                    shortCommitHash: fullCommitHash.slice(0, 7),
+                    extensionPath,
+                    isUpToDate: false,
+                    remoteUrl: getDisplayRemoteUrl(activeRemoteUrl),
+                };
             }
-            const fullCommitHash = await git.revparse(['HEAD']);
-            systemUpdateResult = {
-                shortCommitHash: fullCommitHash.slice(0, 7),
-                extensionPath,
-                isUpToDate,
-                remoteUrl,
-            };
         } catch (error) {
             if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                 throw error;
@@ -1082,7 +1136,6 @@ router.post('/update', async (request, response, next) => {
             return response.send(await runIsomorphicUpdate());
         }
 
-        await commit();
         return response.send(systemUpdateResult);
     } catch (error) {
         // A successful swap consumed the staged copy; on failure it is
@@ -1094,7 +1147,7 @@ router.post('/update', async (request, response, next) => {
         if (error?.code === 'EXTENSION_CHANGED_DURING_UPDATE') {
             return response.status(409).send('The extension changed while it was updating. Retry the update.');
         }
-        if (isExtensionUpdateConflictError(error)) {
+        if (isGitUpdateConflictError(error)) {
             const reason = String(error?.message || 'Local changes or branch divergence detected.');
             return response.status(409).send(`Extension update conflict: ${reason} Reinstall or manually reset this extension, then retry.`);
         }
@@ -1108,7 +1161,6 @@ router.post('/update', async (request, response, next) => {
 
 router.post('/branches', async (request, response, next) => {
     try {
-        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1143,27 +1195,34 @@ router.post('/branches', async (request, response, next) => {
 
         try {
             const git = createExtensionGit(extensionPath);
-            await prepareOriginRemote(git);
+            const localBranches = await git.branchLocal();
+            const localRows = Object.values(localBranches.branches).map(b => ({
+                current: b.current,
+                commit: b.commit,
+                name: b.name,
+                label: b.label,
+            }));
+
             const remotes = await git.getRemotes(true);
-            const remoteGit = await withResolvedGitProxy(git, remotes[0]?.refs?.fetch || '');
-            // Unshallow the repository if it is shallow
-            const isShallow = await git.revparse(['--is-shallow-repository']) === 'true';
-            if (isShallow) {
-                console.info(`Unshallowing the repository at ${extensionPath}`);
-                await remoteGit.fetch('origin', ['--unshallow']);
+            const rawRemoteUrl = remotes[0]?.refs?.fetch || '';
+            if (!rawRemoteUrl) {
+                return response.send(localRows);
             }
 
-            // Fetch all branches
-            await git.remote(['set-branches', 'origin', '*']);
-            await remoteGit.fetch('origin');
-            const localBranches = await git.branchLocal();
-            const remoteBranches = await git.branch(['-r', '--list', 'origin/*']);
-            const result = [
-                ...Object.values(localBranches.branches),
-                ...Object.values(remoteBranches.branches),
-            ].map(b => ({ current: b.current, commit: b.commit, name: b.name, label: b.label }));
+            const effectiveRemoteUrl = isPrivateRequestFilterEnabled()
+                ? await prepareGitRemoteUrl(rawRemoteUrl)
+                : rawRemoteUrl;
+            const remoteGit = await withResolvedGitProxy(git, effectiveRemoteUrl);
+            const remoteTarget = effectiveRemoteUrl !== rawRemoteUrl ? effectiveRemoteUrl : 'origin';
+            const lsRemoteOutput = await remoteGit.listRemote(['--heads', remoteTarget]);
+            const remoteRows = parseLsRemoteHeads(lsRemoteOutput).map(({ name, oid }) => ({
+                current: false,
+                commit: oid.slice(0, 7),
+                name: `origin/${name}`,
+                label: '',
+            }));
 
-            return response.send(result);
+            return response.send([...localRows, ...remoteRows]);
         } catch (error) {
             if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                 throw error;
@@ -1221,6 +1280,9 @@ router.post('/switch', async (request, response, next) => {
         const runIsomorphicSwitch = async () => {
             try {
                 await switchBranchWithIsomorphic(extensionPath, branch);
+                if (hasSymbolicLinks(extensionPath)) {
+                    throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+                }
                 console.info(`Checked out branch ${branch} with isomorphic-git at ${extensionPath}`);
                 return response.sendStatus(204);
             } catch (switchError) {
@@ -1238,17 +1300,36 @@ router.post('/switch', async (request, response, next) => {
         try {
             const git = createExtensionGit(extensionPath);
             const branches = await git.branchLocal();
+            const remotes = await git.getRemotes(true);
+            const hasOrigin = remotes.some(r => r.name === 'origin');
 
             if (String(branch).startsWith('origin/')) {
-                const localBranch = branch.replace('origin/', '');
+                const localBranch = branch.slice('origin/'.length);
                 if (branches.all.includes(localBranch)) {
                     console.info(`Branch ${localBranch} already exists locally, checking it out`);
                     await git.checkout(localBranch);
+                    if (hasOrigin) {
+                        await git.remote(['set-branches', 'origin', localBranch]);
+                    }
+                    if (hasSymbolicLinks(extensionPath)) {
+                        throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+                    }
                     return response.sendStatus(204);
                 }
 
+                await prepareOriginRemote(git);
+                const updatedRemotes = await git.getRemotes(true);
+                const remoteUrl = updatedRemotes[0]?.refs?.fetch || '';
+                const remoteGit = await withResolvedGitProxy(git, remoteUrl);
+                await fetchSingleBranchShallowSystemGit(remoteGit, localBranch);
+
                 console.info(`Branch ${localBranch} does not exist locally, creating it from ${branch}`);
-                await git.checkoutBranch(localBranch, branch);
+                await git.raw(['checkout', '-b', localBranch, '--no-track', `refs/remotes/origin/${localBranch}`]);
+                await git.remote(['set-branches', 'origin', localBranch]);
+                await git.raw(['branch', `--set-upstream-to=origin/${localBranch}`, localBranch]);
+                if (hasSymbolicLinks(extensionPath)) {
+                    throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+                }
                 return response.sendStatus(204);
             }
 
@@ -1266,6 +1347,12 @@ router.post('/switch', async (request, response, next) => {
 
             // Checkout the branch
             await git.checkout(branch);
+            if (hasOrigin) {
+                await git.remote(['set-branches', 'origin', branch]);
+            }
+            if (hasSymbolicLinks(extensionPath)) {
+                throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
+            }
             console.info(`Checked out branch ${branch} at ${extensionPath}`);
 
             return response.sendStatus(204);

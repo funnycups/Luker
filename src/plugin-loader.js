@@ -8,11 +8,22 @@ import { canFallbackToBuiltinGit, createHardenedSimpleGitOptions, noSymlinkFs, s
 import { getGitRemoteConfig, prepareGitRemoteUrl } from './git/remote-access.js';
 import { buildProxyEnvForUrl } from './request-proxy.js';
 import {
-    buildCloneUrlCandidates,
     gitHttpClient as http,
-    shouldRetryWithoutDepth,
-    shouldTryNextRemoteCandidate,
 } from './git/http-client.js';
+import {
+    cloneWithIsomorphicRetry as cloneRepoWithIsomorphicRetry,
+    compactSystemGitRepo,
+    hasIsomorphicGitUnpushedCommits,
+    hasSystemGitLocalCommitsAhead,
+    hasSystemGitTrackedChanges,
+    inspectSystemGitCompactionNeed,
+    isGitUpdateConflictError,
+    listServerRefsWithCandidates as listServerRefsFromRemote,
+    needsIsomorphicGitCompaction,
+    parseLsRemoteSha,
+    rebuildShallowWithIsomorphic,
+    shallowUpdateSystemGitRepo,
+} from './git/shallow-repo.js';
 import { createHostDescriptor, createPluginContext } from './plugin-context.js';
 import { getConfigValue, color } from './util.js';
 
@@ -135,65 +146,21 @@ async function getPluginRemoteUrlWithIsomorphic(pluginPath) {
 
 async function cloneWithIsomorphic({ pluginUrl, pluginPath }) {
     const isomorphicGit = await loadIsomorphicGit();
-    const candidates = buildCloneUrlCandidates(pluginUrl);
-    let lastError;
-
-    for (const candidate of candidates) {
-        const attempts = [
-            { singleBranch: true, depth: 1 },
-            { singleBranch: true },
-            { singleBranch: false },
-        ];
-
-        for (const attempt of attempts) {
-            try {
-                fs.rmSync(pluginPath, { recursive: true, force: true });
-                await isomorphicGit.clone({
-                    fs: noSymlinkFs,
-                    http,
-                    dir: pluginPath,
-                    url: candidate,
-                    ...attempt,
-                });
-                return candidate;
-            } catch (error) {
-                lastError = error;
-                if (attempt.depth === 1 && !shouldRetryWithoutDepth(error)) {
-                    break;
-                }
-            }
-        }
-
-        if (!shouldTryNextRemoteCandidate(lastError)) {
-            break;
-        }
-    }
-
-    throw lastError;
+    return cloneRepoWithIsomorphicRetry({
+        isomorphicGit,
+        url: pluginUrl,
+        targetPath: pluginPath,
+        noTags: true,
+    });
 }
 
 async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
     const isomorphicGit = await loadIsomorphicGit();
-    const candidates = buildCloneUrlCandidates(remoteUrl);
-    let lastError;
-
-    for (const candidate of candidates) {
-        try {
-            const refs = await isomorphicGit.listServerRefs({
-                http,
-                url: candidate,
-                prefix,
-            });
-            return { refs, resolvedUrl: candidate };
-        } catch (error) {
-            lastError = error;
-            if (!shouldTryNextRemoteCandidate(error)) {
-                break;
-            }
-        }
-    }
-
-    throw lastError;
+    return listServerRefsFromRemote({
+        isomorphicGit,
+        remoteUrl,
+        prefix,
+    });
 }
 
 async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
@@ -239,16 +206,54 @@ async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
     };
 }
 
-async function updateServerPluginWithIsomorphic(pluginPath) {
-    const isomorphicGit = await loadIsomorphicGit();
+async function getPluginDirtyTrackedCountWithIsomorphic(isomorphicGit, pluginPath) {
     const statusRows = await isomorphicGit.statusMatrix({
         fs,
         dir: pluginPath,
     });
-    const dirtyTrackedCount = statusRows.filter(([, head, workdir, stage]) =>
+    return statusRows.filter(([, head, workdir, stage]) =>
         Number(head) > 0 && (Number(workdir) !== Number(head) || Number(stage) !== Number(head)),
     ).length;
+}
 
+async function updateServerPluginWithIsomorphic(pluginPath) {
+    const isomorphicGit = await loadIsomorphicGit();
+    const status = await getPluginUpdateStatusWithIsomorphic(pluginPath);
+    if (!status.currentBranchName) {
+        return status;
+    }
+
+    const pullUrl = status.resolvedRemoteUrl || status.remoteUrl;
+
+    if (status.isUpToDate) {
+        if (pullUrl && await needsIsomorphicGitCompaction({
+            isomorphicGit,
+            repoPath: pluginPath,
+            currentBranch: status.currentBranchName,
+        })) {
+            const dirtyTrackedCount = await getPluginDirtyTrackedCountWithIsomorphic(isomorphicGit, pluginPath);
+            const hasUnpushed = dirtyTrackedCount === 0
+                ? await hasIsomorphicGitUnpushedCommits({
+                    isomorphicGit,
+                    repoPath: pluginPath,
+                    currentBranch: status.currentBranchName,
+                })
+                : true;
+            if (dirtyTrackedCount === 0 && !hasUnpushed) {
+                await rebuildShallowWithIsomorphic({
+                    isomorphicGit,
+                    repoPath: pluginPath,
+                    remoteUrl: pullUrl,
+                    branch: status.currentBranchName,
+                    expectedCommitHash: status.currentCommitHash,
+                    compactionOnly: true,
+                });
+            }
+        }
+        return status;
+    }
+
+    const dirtyTrackedCount = await getPluginDirtyTrackedCountWithIsomorphic(isomorphicGit, pluginPath);
     if (dirtyTrackedCount > 0) {
         const error = new Error(`Plugin repository has ${dirtyTrackedCount} tracked local changes.`);
         // @ts-ignore
@@ -256,36 +261,137 @@ async function updateServerPluginWithIsomorphic(pluginPath) {
         throw error;
     }
 
-    const status = await getPluginUpdateStatusWithIsomorphic(pluginPath);
-    if (status.isUpToDate || !status.currentBranchName) {
-        return status;
-    }
-
-    const author = await getIsomorphicGitAuthor(pluginPath);
-    const pullUrl = status.resolvedRemoteUrl || status.remoteUrl;
-    await isomorphicGit.pull({
-        fs: noSymlinkFs,
-        http,
-        dir: pluginPath,
-        remote: 'origin',
-        ...(pullUrl ? { url: pullUrl } : {}),
-        ref: status.currentBranchName,
-        remoteRef: status.currentBranchName,
-        singleBranch: true,
-        fastForwardOnly: true,
-        author,
+    const hasUnpushed = await hasIsomorphicGitUnpushedCommits({
+        isomorphicGit,
+        repoPath: pluginPath,
+        currentBranch: status.currentBranchName,
     });
 
-    const currentCommitHash = await isomorphicGit.resolveRef({
-        fs,
-        dir: pluginPath,
-        ref: 'HEAD',
-    }).catch(() => '');
+    let currentCommitHash = '';
+    if (!hasUnpushed && pullUrl) {
+        try {
+            const rebuilt = await rebuildShallowWithIsomorphic({
+                isomorphicGit,
+                repoPath: pluginPath,
+                remoteUrl: pullUrl,
+                branch: status.currentBranchName,
+            });
+            currentCommitHash = rebuilt.currentCommitHash;
+        } catch (error) {
+            if (isGitUpdateConflictError(error)) {
+                // @ts-ignore
+                error.statusCode = 409;
+            }
+            throw error;
+        }
+    } else {
+        const author = await getIsomorphicGitAuthor(pluginPath);
+        await isomorphicGit.pull({
+            fs: noSymlinkFs,
+            http,
+            dir: pluginPath,
+            remote: 'origin',
+            ...(pullUrl ? { url: pullUrl } : {}),
+            ref: status.currentBranchName,
+            remoteRef: status.currentBranchName,
+            singleBranch: true,
+            fastForwardOnly: true,
+            author,
+        });
+        currentCommitHash = await isomorphicGit.resolveRef({
+            fs,
+            dir: pluginPath,
+            ref: 'HEAD',
+        }).catch(() => '');
+    }
 
     return {
         ...status,
         isUpToDate: false,
         currentCommitHash,
+    };
+}
+
+/**
+ * Updates or compacts a server plugin repository via system git using `ls-remote`,
+ * shallow depth-1 fetch, and automatic GC.
+ * @param {string} pluginPath
+ * @param {string} folderName
+ * @returns {Promise<{ remoteUrl: string, currentCommitHash: string, isUpToDate: boolean }>}
+ */
+async function updateServerPluginWithSystemGit(pluginPath, folderName) {
+    const pluginRepo = createPluginGit(pluginPath);
+    const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
+    if (!isRepo) {
+        const error = new Error(`Directory is not a Git repository at ${folderName}`);
+        // @ts-ignore
+        error.statusCode = 409;
+        throw error;
+    }
+
+    const rawRemoteUrl = await getPluginRemoteUrl(pluginPath);
+    if (!rawRemoteUrl) {
+        const error = new Error(`No git remote detected for ${folderName}`);
+        // @ts-ignore
+        error.statusCode = 409;
+        throw error;
+    }
+
+    const { remoteGit, preparedUrl } = await preparePluginRemoteGit(pluginRepo, rawRemoteUrl);
+    const currentBranch = String(await pluginRepo.revparse(['--abbrev-ref', 'HEAD'])).trim();
+    if (!currentBranch || currentBranch === 'HEAD') {
+        const error = new Error(`Plugin repository does not track an upstream branch at ${folderName}`);
+        // @ts-ignore
+        error.statusCode = 409;
+        throw error;
+    }
+
+    const upstreamRef = String(await pluginRepo.revparse(['--symbolic-full-name', '@{u}']).catch(() => '')).trim();
+    const remoteBranch = upstreamRef.startsWith('refs/remotes/origin/')
+        ? upstreamRef.slice('refs/remotes/origin/'.length)
+        : currentBranch;
+
+    const currentCommitHash = String(await pluginRepo.revparse(['HEAD'])).trim();
+    const lsRemoteOutput = await remoteGit.listRemote(['origin', `refs/heads/${remoteBranch}`]);
+    const remoteCommitHash = parseLsRemoteSha(lsRemoteOutput);
+    const isUpToDate = !remoteCommitHash || remoteCommitHash === currentCommitHash;
+
+    if (isUpToDate) {
+        const compaction = await inspectSystemGitCompactionNeed(pluginRepo, pluginPath, currentBranch, remoteBranch);
+        if (compaction.needsCompaction
+            && !(await hasSystemGitTrackedChanges(pluginRepo))
+            && !(await hasSystemGitLocalCommitsAhead(pluginRepo, remoteBranch))) {
+            await compactSystemGitRepo(pluginRepo, remoteGit, {
+                currentBranch,
+                remoteBranch,
+                fetchShallow: compaction.hasLocalHistory,
+            });
+        }
+        return {
+            remoteUrl: preparedUrl,
+            currentCommitHash,
+            isUpToDate: true,
+        };
+    }
+
+    try {
+        await shallowUpdateSystemGitRepo(pluginRepo, remoteGit, {
+            currentBranch,
+            remoteBranch,
+        });
+    } catch (error) {
+        if (isGitUpdateConflictError(error)) {
+            // @ts-ignore
+            error.statusCode = 409;
+        }
+        throw error;
+    }
+
+    const latestCommitHash = String(await pluginRepo.revparse(['HEAD'])).trim();
+    return {
+        remoteUrl: preparedUrl,
+        currentCommitHash: latestCommitHash,
+        isUpToDate: false,
     };
 }
 
@@ -418,7 +524,11 @@ export async function installServerPlugin(pluginsPath, pluginUrl) {
             try {
                 const proxyEnv = await buildProxyEnvForUrl(preparedUrl);
                 const sg = git(createHardenedSimpleGitOptions({ config: getGitRemoteConfig() }));
-                await (proxyEnv ? sg.env(proxyEnv) : sg).clone(preparedUrl, targetPath, { '--depth': 1, '--config': 'core.symlinks=false' });
+                await (proxyEnv ? sg.env(proxyEnv) : sg).clone(preparedUrl, targetPath, {
+                    '--depth': 1,
+                    '--no-tags': null,
+                    '--config': 'core.symlinks=false',
+                });
             } catch (error) {
                 if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                     throw error;
@@ -485,50 +595,10 @@ export async function updateServerPlugin(pluginsPath, directory) {
         await runIsomorphicPluginUpdate();
     } else {
         try {
-            const pluginRepo = createPluginGit(targetPath);
-            const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
-            if (!isRepo) {
-                const error = new Error(`Directory is not a Git repository at ${folderName}`);
-                // @ts-ignore
-                error.statusCode = 409;
-                throw error;
-            }
-
-            remoteUrl = await getPluginRemoteUrl(targetPath);
-            if (!remoteUrl) {
-                const error = new Error(`No git remote detected for ${folderName}`);
-                // @ts-ignore
-                error.statusCode = 409;
-                throw error;
-            }
-
-            const { remoteGit, preparedUrl } = await preparePluginRemoteGit(pluginRepo, remoteUrl);
-            remoteUrl = preparedUrl;
-            await remoteGit.fetch();
-            const previousCommitHash = await pluginRepo.revparse(['HEAD']);
-
-            let trackingBranch = '';
-            try {
-                trackingBranch = await pluginRepo.revparse(['--abbrev-ref', '@{u}']);
-            } catch {
-                const error = new Error(`Plugin repository does not track an upstream branch at ${folderName}`);
-                // @ts-ignore
-                error.statusCode = 409;
-                throw error;
-            }
-
-            const log = await pluginRepo.log({
-                from: previousCommitHash,
-                to: trackingBranch,
-            });
-
-            isUpToDate = log.total === 0;
-            if (!isUpToDate) {
-                const currentBranch = await pluginRepo.branch();
-                await remoteGit.pull('origin', currentBranch.current);
-            }
-
-            currentCommitHash = await pluginRepo.revparse(['HEAD']);
+            const result = await updateServerPluginWithSystemGit(targetPath, folderName);
+            remoteUrl = result.remoteUrl;
+            currentCommitHash = result.currentCommitHash;
+            isUpToDate = result.isUpToDate;
         } catch (error) {
             if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                 throw error;
@@ -978,23 +1048,14 @@ async function updatePlugins(pluginsPath) {
 
                 const rawRemoteUrl = await getPluginRemoteUrl(pluginPath);
                 if (!rawRemoteUrl) continue;
-                const { remoteGit } = await preparePluginRemoteGit(pluginRepo, rawRemoteUrl);
-                await remoteGit.fetch();
-                const commitHash = await pluginRepo.revparse(['HEAD']);
-                const trackingBranch = await pluginRepo.revparse(['--abbrev-ref', '@{u}']);
-                const log = await pluginRepo.log({
-                    from: commitHash,
-                    to: trackingBranch,
-                });
 
-                if (log.total === 0) {
+                const result = await updateServerPluginWithSystemGit(pluginPath, directory);
+                if (result.isUpToDate) {
                     continue;
                 }
 
                 pluginsToUpdate++;
-                await remoteGit.pull();
-                const latestCommit = await pluginRepo.revparse(['HEAD']);
-                console.log(`Plugin ${color.green(directory)} updated to commit ${color.cyan(latestCommit)}`);
+                console.log(`Plugin ${color.green(directory)} updated to commit ${color.cyan(result.currentCommitHash)}`);
             } catch (error) {
                 if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                     throw error;

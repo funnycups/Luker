@@ -328,6 +328,7 @@ class SimpleGitClient {
 
         if (depth !== undefined) {
             cloneOptions['--depth'] = depth;
+            cloneOptions['--no-tags'] = null;
         }
 
         if (branch) {
@@ -463,6 +464,7 @@ class IsomorphicGitClient {
             depth,
             ref: branch,
             singleBranch: depth !== undefined || Boolean(branch),
+            noTags: depth !== undefined,
         });
     }
 

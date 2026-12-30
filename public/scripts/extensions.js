@@ -1744,7 +1744,10 @@ async function onBranchClick() {
     for (const branch of branches) {
         const option = document.createElement('option');
         option.value = branch.name;
-        option.textContent = `${branch.name} (${branch.commit}) [${branch.label}]`;
+        const hasLabel = Boolean(branch.label && branch.label !== branch.name);
+        option.textContent = hasLabel
+            ? `${branch.name} (${branch.commit}) [${branch.label}]`
+            : `${branch.name} (${branch.commit})`;
         option.selected = branch.current;
         selectElement.appendChild(option);
     }

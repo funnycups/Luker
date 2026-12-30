@@ -604,7 +604,7 @@ describe('gate coverage', () => {
         ['/api/vector/insert', true], ['/api/vector/delete', true], ['/api/vector/purge', true], ['/api/vector/purge-all', true],
         ['/api/backups/chat/delete', false], ['/api/backups/chat/prune', false], ['/api/users/backups/prune', false],
         ['/api/secrets/write', true], ['/api/secrets/rotate', true], ['/api/secrets/read', false], ['/api/secrets/find', false],
-        ['/api/extensions/branches', true], ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
+        ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
         ['/api/presets/restore', false], ['/api/presets/restore-default', true],
         ['/api/settings/load-snapshot', false],
         ['/api/stats/recreate', true], ['/api/stats/update', true],
@@ -622,7 +622,7 @@ describe('gate coverage', () => {
     });
 
     test.each([
-        '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
+        '/api/extensions/branches', '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
         '/api/vector/query', '/api/vector/query-by-vector', '/api/vector/query-multi', '/api/vector/list', '/api/vector/rerank',
         '/api/assets/download', '/api/content/importURL', '/api/content/importUUID', '/api/skills/import-from-url', '/api/skills/import-from-url/',
         '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
