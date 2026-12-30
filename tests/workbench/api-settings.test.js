@@ -162,6 +162,7 @@ function makeHarness({
                 mode: spec.mode === 'chat' ? 'cc' : spec.mode,
                 api: spec.source,
                 source: spec.source,
+                responsesAuth: spec.responsesAuth,
                 apiUrl: spec.apiUrl || '',
                 model: spec.model || '',
                 hasSecret: Boolean(spec.apiKey),
@@ -399,6 +400,81 @@ describe('workbench API settings page & quick-add', () => {
         providerSelect.dispatchEvent(new Event('change', { bubbles: true }));
         expect(page.el.querySelector('[data-api-fetch-models="true"]')).toBeNull();
 
+        page.destroy();
+    });
+
+    test('ChatGPT plan probes and saves only the chosen model and auth method, then restores both in the editor', async () => {
+        const { app, state } = makeHarness();
+        const provider = { id: 'openai_responses', label: 'OpenAI Responses', supportsChatGPTPlan: true, supportsUrlOverride: true, supportsModelList: true };
+        app.getQuickProviderCatalog('chat').push(provider);
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        const field = name => page.el.querySelector(`[data-api-field="${name}"]`);
+        const set = (name, value) => {
+            const el = field(name);
+            el.value = value;
+            el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+        };
+        const click = selector => page.el.querySelector(selector).click();
+        click('[data-api-add-toggle="true"]');
+        expect(field('responsesAuth')).toBeNull();
+        set('provider', provider.id);
+        expect(field('responsesAuth').value).toBe('api_key');
+        set('name', 'Local plan');
+        set('apiUrl', 'https://relay.invalid/v1');
+        set('apiKey', 'manual-key');
+        set('networkProxy', 'http://localhost:1080');
+        set('model', 'manual');
+        set('responsesAuth', 'chatgpt');
+        for (const key of ['apiUrl', 'apiKey', 'networkProxy']) expect(field(key)).toBeNull();
+        expect(field('model').value).toBe('');
+        click('[data-api-fetch-models="true"]');
+        await flush();
+        expect(app.listModelsForDraft.mock.calls[0][0]).toEqual({ mode: 'chat', source: provider.id, responsesAuth: 'chatgpt' });
+        click('[data-model-option="gpt-4o-mini"]');
+        set('responsesAuth', 'api_key');
+        expect(field('model').value).toBe('manual');
+        expect(page.el.querySelector('[data-model-picker]')).toBeNull();
+        set('responsesAuth', 'chatgpt');
+        expect(field('model').value).toBe('gpt-4o-mini');
+        click('[data-api-form-submit="true"]');
+        await flush();
+        const spec = app.createQuickApiProfile.mock.calls[0][0];
+        expect(spec).toMatchObject({ name: 'Local plan', source: provider.id, responsesAuth: 'chatgpt', model: 'gpt-4o-mini' });
+        expect(spec).not.toHaveProperty('apiKey');
+        expect(spec).not.toHaveProperty('apiUrl');
+        expect(spec.advanced).not.toHaveProperty('networkProxy');
+        const profile = state.profiles.at(-1);
+        expect(profile.responsesAuth).toBe('chatgpt');
+        click(`[data-api-edit="${profile.id}"]`);
+        expect(field('responsesAuth').value).toBe('chatgpt');
+        expect(field('model').value).toBe('gpt-4o-mini');
+        expect(field('apiKey')).toBeNull();
+        set('name', 'Saved plan');
+        click('[data-api-form-submit="true"]');
+        await flush();
+        expect(app.updateQuickApiProfile.mock.calls[0][0]).toMatchObject({ id: profile.id, responsesAuth: 'chatgpt', model: profile.model });
+        click(`[data-api-edit="${profile.id}"]`);
+        set('responsesAuth', 'api_key');
+        set('model', 'manual');
+        click('[data-api-form-submit="true"]');
+        await flush();
+        expect(app.updateQuickApiProfile.mock.calls[1][0]).toMatchObject({ id: profile.id, responsesAuth: 'api_key', model: 'manual' });
+        page.destroy();
+    });
+
+    test('A remote Workbench cannot silently turn a saved ChatGPT plan into an API key connection', () => {
+        const { app } = makeHarness({ profiles: [{ id: 'plan', name: 'Local plan', mode: 'cc', api: 'openai_responses', responsesAuth: 'chatgpt', model: 'plan-model' }] });
+        app.getQuickProviderCatalog('chat').push({ id: 'openai_responses', label: 'OpenAI Responses', supportsChatGPTPlan: false, supportsUrlOverride: true });
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        page.el.querySelector('[data-api-edit="plan"]').click();
+        expect(page.el.querySelector('[data-api-field="responsesAuth"]').disabled).toBe(true);
+        expect(page.el.querySelector('[data-api-field="apiKey"]')).toBeNull();
+        expect(page.el.querySelector('[data-api-form-submit="true"]').disabled).toBe(true);
+        expect(page.el.querySelector('[data-api-fetch-models="true"]')).toBeNull();
         page.destroy();
     });
 

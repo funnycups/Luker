@@ -164,6 +164,25 @@ describe('hasUnsavedConnectionProfileChanges', () => {
         'stop-strings': '[]',
     };
 
+    test('Responses compares the live subscription model, not hidden manual fields', () => {
+        const profile = { id: 'p', mode: 'cc', api: 'openai_responses', model: 'plan-a', 'responses-auth': 'chatgpt' };
+        const state = {
+            profile, mainApi: 'openai', activeSecretId: 'manual-id',
+            responsesPlan: { model: 'plan-a' },
+            oaiSettings: {
+                ...baseOai, chat_completion_source: 'openai_responses',
+                openai_responses_model: 'manual', responses_url: 'https://manual.invalid/v1',
+                reverse_proxy: 'https://manual.invalid', chat_completion_custom_models: ['other'],
+                additional_parameters: { openai_responses: { include_headers: 'X-Test: manual' } },
+            },
+        };
+        expect(hasUnsavedConnectionProfileChanges(state)).toBe(false);
+        expect(hasUnsavedConnectionProfileChanges({ ...state, responsesPlan: { model: 'plan-b' } })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({ ...state, responsesPlan: null })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({ ...state, profile: { ...profile, 'responses-auth': 'api_key' } })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({ ...state, oaiSettings: { ...state.oaiSettings, function_calling_plain_text: true } })).toBe(true);
+    });
+
     test('returns false when seeded/clean legacy CC profile matches live settings', () => {
         expect(hasUnsavedConnectionProfileChanges({
             profile: baseProfile,
