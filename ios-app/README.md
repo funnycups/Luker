@@ -6,7 +6,7 @@ This directory contains the native iOS shell (`iOS 16.2+`, `TARGETED_DEVICE_FAMI
   - **WebView UI**: loads `http://127.0.0.1:8000` (probes `8000..8049` when busy) by default; switching to a custom `http(s)://` endpoint stops the local runtime.
   - **Backend runtime**: Node.js Mobile (`NodeMobile.xcframework`, arm64 device, jitless).
   - **App boot flow**:
-    1. copy the bundled `nodejs-project` tree to app-private storage (`Application Support/luker-runtime`)
+    1. link the bundled `nodejs-project` top-level entries into app-private storage (`Application Support/luker-runtime`)
     2. start Node on a background thread with `bootstrap.js`
     3. poll `POST /api/ping` until the local server answers
     4. open the `WKWebView`
@@ -88,8 +88,8 @@ Mirrors `android-apk.yml` on `xcode-27` (with optional `vars.XCODE_VERSION` sele
 
 ## Data and update model
 
-- Runtime root (Full): `Application Support/luker-runtime` (refreshed from the app bundle whenever the app build changes; `whitelist.txt` is carried across refreshes via `_runtime-persist`).
-- Data root (Full): `Application Support/luker-data` — user chats, characters, server plugins (`plugins/`) and global third-party extensions (`extensions/third-party/`) live there and survive app updates.
+- Runtime root (Full): `Application Support/luker-runtime` (symlinks top-level entries from the bundled `nodejs-project` and refreshes whenever the layout, runtime tree version, or bundle path changes; `whitelist.txt` is carried across refreshes via `Application Support/luker-runtime-persist`).
+- Data root (Full): `Documents/` (exposed in Apple Files via `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`) — `config.yaml`, `backups/`, user chats, characters, server plugins (`plugins/`), and global third-party extensions (`extensions/third-party/`) live there and survive app updates. Legacy `Application Support/luker-data` directories are migrated into `Documents/` on startup when `Documents/` does not already contain live data.
 - Server plugins reach the runtime root through the `_server-plugins` symlink, same as Android.
 - Updates arrive as a new IPA installed over the old one with the same Apple ID; Full app data persists because the data root is outside the refreshed runtime root.
 
