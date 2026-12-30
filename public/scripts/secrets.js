@@ -641,20 +641,22 @@ function updateInputDataLists() {
             container.appendChild(dataList);
         }
 
-        // Clear existing options
-        dataList.innerHTML = '';
-
         const entries = buildSecretSummaryEntries(secret_state, key, t`[No label]`);
         if (entries.length === 0) {
+            if (dataList.childNodes.length > 0) {
+                dataList.replaceChildren();
+            }
             continue;
         }
 
+        const fragment = document.createDocumentFragment();
         for (const entry of entries) {
             const option = document.createElement('option');
             option.value = entry.id;
             option.textContent = entry.label;
-            dataList.appendChild(option);
+            fragment.appendChild(option);
         }
+        dataList.replaceChildren(fragment);
 
         // Set the input element to use the datalist
         inputElements.forEach(element => {
