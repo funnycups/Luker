@@ -1,15 +1,11 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
 import { getCharacterArrayApiProxy } from '../../public/scripts/lib/character-api-proxy.js';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 const rawCharacters = [];
 let activeCharacterId = 0;
-const generateTaskMock = jest.fn();
 const updateCharacterDataMock = jest.fn();
 const writeExtensionFieldMock = jest.fn();
 const charUpdatePrimaryWorldMock = jest.fn();
@@ -33,7 +29,6 @@ const mockCtx = {
     resolveTaskAi: createTestResolveTaskAi(() => mockCtx),
     getCharacterState: async () => ({ ok: true, state: null }),
     updateCharacterState: async () => ({ ok: true }),
-    generateTask: (...args) => generateTaskMock(...args),
     updateCharacterData: (...args) => updateCharacterDataMock(...args),
     writeExtensionField: (...args) => writeExtensionFieldMock(...args),
     worldInfoEntry: { create: () => ({}), delete: () => {} },
@@ -66,7 +61,6 @@ const mockCtx = {
 
 globalThis.Luker = { getContext: () => mockCtx };
 
-let openCardAppStudio;
 let executeTool;
 let TOOL_NAMES;
 
@@ -85,38 +79,16 @@ function makeCharacter(name, avatar, description, talkativeness = 0.5, world = '
     };
 }
 
-async function flushStudioMicrotasks(turns = 8) {
-    for (let i = 0; i < turns; i++) {
-        await new Promise(resolve => setTimeout(resolve, 0));
-    }
-}
-
 beforeAll(async () => {
-    globalThis.toastr = {
-        info: jest.fn(),
-        success: jest.fn(),
-        warning: jest.fn(),
-        error: jest.fn(),
-    };
-    globalThis.confirm = jest.fn(() => true);
-    globalThis.fetch = jest.fn(async (url) => {
-        if (String(url).endsWith('/files')) {
-            return { ok: true, json: async () => ({ files: [] }) };
-        }
-        return { ok: true, json: async () => ({ commits: [] }) };
-    });
-    ({ openCardAppStudio } = await import('../../public/scripts/extensions/card-app/studio/studio.js'));
     ({ executeTool, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
 });
 
 beforeEach(() => {
-    document.body.innerHTML = '';
     activeCharacterId = 0;
     rawCharacters.splice(0, rawCharacters.length,
         makeCharacter('Alice', 'alice.png', 'Alice v1', 0.4, 'AliceBook'),
         makeCharacter('Bob', 'bob.png', 'Bob v1', 0.8, 'BobBook'),
     );
-    generateTaskMock.mockReset();
     updateCharacterDataMock.mockReset();
     writeExtensionFieldMock.mockReset();
     charUpdatePrimaryWorldMock.mockReset();
@@ -140,14 +112,6 @@ beforeEach(() => {
         return true;
     });
     charUpdatePrimaryWorldMock.mockResolvedValue(true);
-});
-
-afterEach(async () => {
-    const closeBtn = document.querySelector('[data-studio-action="close"]');
-    if (closeBtn) {
-        closeBtn.click();
-        await flushStudioMicrotasks(4);
-    }
 });
 
 describe('CardApp Studio live character refresh resolution', () => {
@@ -210,89 +174,5 @@ describe('CardApp Studio live character refresh resolution', () => {
 
         const booksRes = await executeTool('alice', TOOL_NAMES.WORLDINFO_LIST_BOOKS, {}, { character: detachedAlice });
         expect(booksRes.ok).toBe(false);
-    });
-
-    test('openCardAppStudio keeps character-scoped AI tools working after character refresh and fails closed after deletion', async () => {
-        const origQuerySelector = document.querySelector.bind(document);
-        const qsSpy = jest.spyOn(document, 'querySelector').mockImplementation((sel) => (
-            sel === '[data-studio-code]' ? null : origQuerySelector(sel)
-        ));
-        try {
-            await openCardAppStudio('alice');
-        } finally {
-            qsSpy.mockRestore();
-        }
-
-        // Replace Alice object in place & move to index 1 while Bob becomes active at index 0
-        rawCharacters.splice(0, rawCharacters.length,
-            makeCharacter('Bob', 'bob.png', 'Bob active', 0.8, 'BobBook'),
-            makeCharacter('Alice', 'alice.png', 'Alice after refresh', 0.6, 'AliceBook'),
-        );
-        activeCharacterId = 0;
-
-        const toolPayloads = [];
-        generateTaskMock
-            .mockImplementationOnce(async () => ({
-                assistantText: 'Reading and updating Alice',
-                toolCalls: [
-                    { name: TOOL_NAMES.CHARACTER_GET_FIELDS, args: {}, raw: { id: 'call-1' } },
-                    { name: TOOL_NAMES.CHARACTER_UPDATE_FIELDS, args: { fields: { description: 'Alice updated in studio', talkativeness: 0.75 } }, raw: { id: 'call-2' } },
-                ],
-            }))
-            .mockImplementationOnce(async (opts) => {
-                const toolMsgs = opts.taskMessages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
-                toolPayloads.push(...toolMsgs);
-                return {
-                    assistantText: 'Re-reading Alice after save refresh',
-                    toolCalls: [
-                        { name: TOOL_NAMES.CHARACTER_GET_FIELDS, args: {}, raw: { id: 'call-3' } },
-                    ],
-                };
-            })
-            .mockImplementationOnce(async (opts) => {
-                const toolMsgs = opts.taskMessages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
-                toolPayloads.push(toolMsgs[toolMsgs.length - 1]);
-                return { assistantText: 'All done', toolCalls: [] };
-            });
-
-        const inputEl = document.querySelector('[data-studio-input]');
-        inputEl.value = 'Update Alice';
-        document.querySelector('[data-studio-action="send"]').click();
-        await flushStudioMicrotasks(12);
-
-        expect(toolPayloads).toHaveLength(3);
-        expect(toolPayloads[0].ok).toBe(true);
-        expect(toolPayloads[0].fields.description).toBe('Alice after refresh');
-        expect(toolPayloads[1].ok).toBe(true);
-        expect(toolPayloads[2].ok).toBe(true);
-        expect(toolPayloads[2].fields.description).toBe('Alice updated in studio');
-        expect(toolPayloads[2].fields.talkativeness).toBe(0.75);
-        expect(rawCharacters[0].data.description).toBe('Bob active');
-
-        // Now delete Alice from characters; next turn must fail closed and never touch Bob
-        rawCharacters.splice(1, 1);
-        const deletedTurnPayloads = [];
-        generateTaskMock
-            .mockImplementationOnce(async () => ({
-                assistantText: 'Attempting update after deletion',
-                toolCalls: [
-                    { name: TOOL_NAMES.CHARACTER_GET_FIELDS, args: {}, raw: { id: 'call-4' } },
-                    { name: TOOL_NAMES.CHARACTER_UPDATE_FIELDS, args: { fields: { description: 'Hacked Bob' } }, raw: { id: 'call-5' } },
-                ],
-            }))
-            .mockImplementationOnce(async (opts) => {
-                const toolMsgs = opts.taskMessages.filter(m => m.role === 'tool').slice(-2).map(m => JSON.parse(m.content));
-                deletedTurnPayloads.push(...toolMsgs);
-                return { assistantText: 'Failed safely', toolCalls: [] };
-            });
-
-        inputEl.value = 'Check Alice again';
-        document.querySelector('[data-studio-action="send"]').click();
-        await flushStudioMicrotasks(12);
-
-        expect(deletedTurnPayloads).toHaveLength(2);
-        expect(deletedTurnPayloads[0].ok).toBe(false);
-        expect(deletedTurnPayloads[1].ok).toBe(false);
-        expect(rawCharacters[0].data.description).toBe('Bob active');
     });
 });

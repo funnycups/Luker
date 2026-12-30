@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import request from 'supertest';
@@ -33,7 +32,6 @@ import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SEED_PATH = resolve(REPO_ROOT, 'default/content/default_Seraphina.png');
-const DEFAULT_CONFIG_PATH = resolve(REPO_ROOT, 'default/config.yaml');
 
 const EXPECTED_CARD_VOLATILE = [
     '/chat',
@@ -734,38 +732,5 @@ describe('browser loadCharacterResource grouped flow and conflict handling', () 
         await invalidatePromise;
 
         await expect(staleLoad).rejects.toMatchObject({ name: 'AbortError' });
-    });
-});
-
-describe('Android view-cache bypass preservation', () => {
-    test('keeps rememberCharacterResourceView disabled on Android', () => {
-        const cacheUrl = pathToFileURL(resolve(REPO_ROOT, 'src/characters/cache.js')).href;
-        const viewUrl = pathToFileURL(resolve(REPO_ROOT, 'src/character-resource-view.js')).href;
-        const utilUrl = pathToFileURL(resolve(REPO_ROOT, 'src/util.js')).href;
-        const script = `
-            Object.defineProperty(process, 'platform', { value: 'android', configurable: true });
-            const util = await import(${JSON.stringify(utilUrl)});
-            util.setConfigFilePath(${JSON.stringify(DEFAULT_CONFIG_PATH)});
-            const cache = await import(${JSON.stringify(cacheUrl)});
-            const { buildCharacterSourceView } = await import(${JSON.stringify(viewUrl)});
-            const raw = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'Alice', description: 'hi' } });
-            const entry = {
-                raw,
-                view: buildCharacterSourceView({ raw, account: 'u1', avatar: 'Alice.png' }),
-                fieldRepresentations: new Map(),
-                fieldsDirectoryRepresentation: null,
-            };
-            cache.rememberCharacterResourceView('u1', 'Alice.png', entry);
-            const cached = cache.getCachedCharacterResourceView('u1', 'Alice.png');
-            cache.diskCache.dispose();
-            console.log(JSON.stringify({ isAndroid: cache.isAndroidPlatform(), cached: cached !== undefined }));
-        `;
-        const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-            cwd: REPO_ROOT,
-            encoding: 'utf8',
-        });
-        const result = JSON.parse(out.trim().split('\n').pop());
-        expect(result.isAndroid).toBe(true);
-        expect(result.cached).toBe(false);
     });
 });

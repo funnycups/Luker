@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { EventEmitter } from '../../public/lib/eventemitter.js';
 import { createActivityGuardRegistry } from '../../public/scripts/activity-guard.js';

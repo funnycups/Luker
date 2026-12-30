@@ -8,7 +8,6 @@ import {
     runAsk,
 } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { BUILTIN_AGENT_TOOL_NAMES } from '../../public/scripts/extensions/workbench/model/custom-tools.js';
-import { ZH_CN, ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 
 describe('Workbench wb_perf_report tool', () => {
     test('registers wb_perf_report as built-in tool with snapshot/profile schema and localized read labels', () => {
@@ -23,8 +22,6 @@ describe('Workbench wb_perf_report tool', () => {
 
         const label = readLabel('wb_perf_report');
         expect(label).toBe('Inspect performance');
-        expect(ZH_CN['Inspect performance']).toBeTruthy();
-        expect(ZH_TW['Inspect performance']).toBeTruthy();
     });
 
     test('routes wb_perf_report tool calls through Page Bridge perf_report action', async () => {

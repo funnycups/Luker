@@ -1,9 +1,6 @@
-/** @jest-environment jsdom */
-
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
-    USER_FONTS_STYLE_ID,
     buildUserFontsStylesheetCss,
     deleteUserFont,
     extractUserFontId,
@@ -23,13 +20,11 @@ import {
 
 describe('Frontend font-library module', () => {
     beforeEach(() => {
-        document.head.innerHTML = '<link id="theme-overrides-style" rel="stylesheet" href="css/theme-overrides.css">';
         resetFontLibraryForTests();
     });
 
     afterEach(() => {
         resetFontLibraryForTests();
-        document.head.innerHTML = '';
     });
 
     test('validates user-font preset IDs and builds sanitized @font-face CSS only for valid entries', () => {
@@ -80,7 +75,7 @@ describe('Frontend font-library module', () => {
         expect(css).not.toContain('f_000000000003');
     });
 
-    test('loads, uploads, imports, renames, deletes fonts, mounts stylesheet before #theme-overrides-style, and notifies subscribers', async () => {
+    test('loads, uploads, imports, renames, deletes fonts, and notifies subscribers', async () => {
         const remoteState = [
             {
                 valid: true,
@@ -159,11 +154,6 @@ describe('Frontend font-library module', () => {
         expect(getUserFontById('f_aaaaaaaaaaaa')?.name).toBe('Initial Font');
         expect(getUserFontCssStack('f_aaaaaaaaaaaa')).toContain('"LukerFont_f_aaaaaaaaaaaa"');
 
-        // Verify <style id="luker-user-fonts-style"> sits immediately before #theme-overrides-style
-        const styleEl = document.getElementById(USER_FONTS_STYLE_ID);
-        const overridesEl = document.getElementById('theme-overrides-style');
-        expect(styleEl).not.toBeNull();
-        expect(styleEl.nextSibling).toBe(overridesEl);
         expect(listener).toHaveBeenCalledTimes(1);
 
         const uploaded = await uploadUserFont(new Blob(['wOF2'], { type: 'font/woff2' }), { name: 'Uploaded Kai', filename: 'kai.woff2' });

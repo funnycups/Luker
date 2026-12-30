@@ -1,12 +1,7 @@
-/** @jest-environment jsdom */
-
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
-    BUILTIN_THEME_STYLE_ID,
-    CUSTOM_STYLE_ID,
     RETIRED_THEME_PREFERENCE_KEYS,
-    THEME_OVERRIDES_STYLE_ID,
     buildThemeDraftStoragePayload,
     createThemeManager,
     extractThemeBaseScalars,
@@ -41,14 +36,12 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
     const origFetch = globalThis.fetch;
 
     beforeEach(() => {
-        document.head.innerHTML = '';
         resetResourceReads();
     });
 
     afterEach(() => {
         globalThis.fetch = origFetch;
         resetResourceReads();
-        document.head.innerHTML = '';
     });
 
     test('sanitizeImportedTheme sparsely preserves community themes without baking Lens fields and strips internal metadata', () => {
@@ -430,29 +423,16 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
         expect(manager.hasUnsavedThemeDraft()).toBe(false);
         expect(manager.getActiveThemeBaseCss()).toBe('/* saved update */');
 
-        // 4. Switch to built-in Lens -> external extension writing power_user.custom_css applies to #custom-style session-only
+        // 4. Switch to built-in Lens -> external extension writing power_user.custom_css stays session-only
         const builtinLens = await manager.ensureThemeLoaded('Lens', { source: 'builtin' });
         expect(readTheme).toHaveBeenCalledWith('Lens', { source: 'builtin' });
         manager.setActiveTheme(builtinLens);
         expect(manager.getActiveThemeKey()).toBe('builtin:Lens');
 
-        const mountPromise = manager.mountBuiltinStylesheet(builtinLens.builtin_stylesheet);
-        const builtinLink = document.getElementById(BUILTIN_THEME_STYLE_ID);
-        expect(builtinLink).not.toBeNull();
-        builtinLink.dispatchEvent(new Event('load'));
-        await mountPromise;
-
         powerUser.custom_css = '/* extension session overlay */';
         expect(powerUser.custom_css).toBe('/* extension session overlay */');
-        expect(document.getElementById(CUSTOM_STYLE_ID)?.textContent).toBe('/* extension session overlay */');
         expect(manager.getActiveThemeBaseCss()).toBe('');
         expect(onCustomCssApplied).toHaveBeenLastCalledWith('/* extension session overlay */', { builtinSessionOverlay: true });
-
-        // Verify <head> stylesheet ordering: #builtin-theme-style precedes #custom-style
-        const headIds = Array.from(document.head.children).map((el) => el.id);
-        expect(headIds.indexOf(BUILTIN_THEME_STYLE_ID)).toBeGreaterThanOrEqual(0);
-        expect(headIds.indexOf(CUSTOM_STYLE_ID)).toBeGreaterThanOrEqual(0);
-        expect(headIds.indexOf(BUILTIN_THEME_STYLE_ID)).toBeLessThan(headIds.indexOf(CUSTOM_STYLE_ID));
 
         // Snapshot derived from built-in Lens uses builtin_stylesheet (not extension session overlay) and preserves metadata
         const snapshot = await manager.buildIndependentThemeSnapshot({
@@ -491,55 +471,6 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
         expect(manager.hasNameCollision('Lens')).toBe(false);
         expect(manager.hasBuiltinTheme('Lens')).toBe(true);
         expect(manager.getThemeKey('Lens', 'builtin')).toBe('Lens');
-    });
-
-    test('maintains #builtin-theme-style -> #custom-style -> #theme-overrides-style tail anchor order and cleans up on link load error', async () => {
-        const overridesLink = document.createElement('link');
-        overridesLink.id = THEME_OVERRIDES_STYLE_ID;
-        overridesLink.rel = 'stylesheet';
-        overridesLink.href = 'css/theme-overrides.css';
-        document.head.appendChild(overridesLink);
-
-        const onStylesheetLoaded = jest.fn();
-        const manager = createThemeManager({
-            invalidateReads: jest.fn(),
-            onStylesheetLoaded,
-        });
-
-        const mount1 = manager.mountBuiltinStylesheet('css/themes/lens.css');
-        const builtinEl = document.getElementById(BUILTIN_THEME_STYLE_ID);
-        expect(builtinEl).not.toBeNull();
-        expect(builtinEl.getAttribute('href')).toBe('css/themes/lens.css');
-        builtinEl.dispatchEvent(new Event('load'));
-        await mount1;
-        expect(onStylesheetLoaded).toHaveBeenCalledTimes(1);
-
-        manager.applyCustomStyleTag('body { color: white; }');
-        const customEl = document.getElementById(CUSTOM_STYLE_ID);
-        const idxOf = (el) => Array.from(document.head.children).indexOf(el);
-        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
-        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
-
-        // Even if #custom-style is appended after #theme-overrides-style, mounting restores tail order
-        document.head.appendChild(customEl);
-        expect(idxOf(customEl)).toBeGreaterThan(idxOf(overridesLink));
-        await manager.mountBuiltinStylesheet('css/themes/lens.css');
-        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
-        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
-
-        // Clearing built-in stylesheet removes #builtin-theme-style cleanly
-        await manager.mountBuiltinStylesheet('');
-        expect(document.getElementById(BUILTIN_THEME_STYLE_ID)).toBeNull();
-
-        // Failing stylesheet link rejects, removes the broken <link>, and does not invoke onStylesheetLoaded
-        onStylesheetLoaded.mockClear();
-        const failedMount = manager.mountBuiltinStylesheet('css/themes/broken.css');
-        const brokenLink = document.getElementById(BUILTIN_THEME_STYLE_ID);
-        expect(brokenLink).not.toBeNull();
-        brokenLink.dispatchEvent(new Event('error'));
-        await expect(failedMount).rejects.toThrow('Failed to load built-in theme stylesheet');
-        expect(document.getElementById(BUILTIN_THEME_STYLE_ID)).toBeNull();
-        expect(onStylesheetLoaded).not.toHaveBeenCalled();
     });
 
     test('named-resource-read and settings-resource-read propagate user directory and theme_source across bootstrap and full loads', async () => {

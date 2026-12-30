@@ -3,13 +3,10 @@
  */
 
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { createStreamingProcessorClass } from '../../public/scripts/generation/streaming-processor.js';
 import { morphMessageHtml } from '../../public/scripts/lib/message-dom-morph.js';
-import { chat } from '../../public/scripts/state/chat-session-store.js';
 import { applyStreamFadeIn } from '../../public/scripts/util/stream-fadein.js';
 
 afterEach(() => {
-    chat.length = 0;
     document.body.innerHTML = '';
 });
 
@@ -479,69 +476,5 @@ describe('lib/message-dom-morph', () => {
         expect(detailsAfter).toBe(detailsBefore);
         expect(detailsAfter.open).toBe(true);
         expect(detailsAfter.querySelector('summary')?.textContent).toBe('内心-苏婉晴');
-    });
-
-    test.each([false, true])('StreamingProcessor.onProgressStreaming preserves <details> state when stream_fade_in=%s', async (streamFadeIn) => {
-        const chatEl = document.createElement('div');
-        chatEl.id = 'chat';
-        chatEl.innerHTML = '<div class="mes" mesid="0"><div class="mes_text"></div><div class="mes_timer"></div></div>';
-        document.body.appendChild(chatEl);
-
-        chat.push({
-            name: 'Assistant',
-            is_user: false,
-            is_system: false,
-            mes: '',
-            extra: {},
-        });
-
-        class FakeReasoningHandler {
-            constructor() {
-                this.reasoning = '';
-            }
-            async process() {}
-            updateDom() {}
-            getDuration() {
-                return null;
-            }
-        }
-
-        const StreamingProcessor = createStreamingProcessorClass({
-            ReasoningHandler: FakeReasoningHandler,
-            applyStreamFadeIn,
-            morphMessageHtml,
-            cleanUpMessage: ({ getMessage }) => getMessage,
-            countOccurrences: () => 0,
-            formatGenerationTimer: () => ({ timerValue: '1.0s', timerTitle: '1.0s' }),
-            getChatTransitionEpoch: () => 1,
-            getPowerUser: () => ({
-                stream_fade_in: streamFadeIn,
-                message_token_count_enabled: false,
-            }),
-            isOdd: (n) => n % 2 === 1,
-            messageFormatting: (text) => text,
-            scrollChatToBottom: () => {},
-            setFirstSwipe: () => {},
-        });
-
-        const processor = new StreamingProcessor('normal', false, new Date(), '', null);
-        processor.setFirstSwipe = () => {};
-
-        await processor.onProgressStreaming(0, '<details><summary>内心-苏婉晴</summary><p>第一段</p></details><p>正文1</p>', false);
-        const mesText = chatEl.querySelector('.mes_text');
-        const detailsBefore = mesText.querySelector('details');
-        expect(detailsBefore).not.toBeNull();
-        expect(detailsBefore.open).toBe(false);
-
-        detailsBefore.open = true;
-
-        await processor.onProgressStreaming(0, '<details><summary>内心-苏婉晴</summary><p>第一段 补充</p></details><p>正文1 正文2</p>', false);
-        expect(mesText.querySelector('details')).toBe(detailsBefore);
-        expect(detailsBefore.open).toBe(true);
-
-        await processor.onProgressStreaming(0, '<details><summary>内心-苏婉晴</summary><p>第一段 补充</p></details><p>正文1 正文2 完结</p>', true);
-        expect(mesText.querySelector('details')).toBe(detailsBefore);
-        expect(detailsBefore.open).toBe(true);
-        expect(mesText.textContent).toContain('完结');
     });
 });

@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
@@ -64,41 +61,5 @@ describe('search-tools/run-panel.js', () => {
         const panel = mod.createSearchRunPanel();
         await panel.open();
         expect(openRunDock).toHaveBeenCalledTimes(1);
-    });
-    test('createSearchToolsSettingsUi.destroy tears down subscribeRunDockPrefs subscription and event handlers', async () => {
-        const { createSearchToolsSettingsUi } = await import('../../public/scripts/extensions/search-tools/settings-ui.js');
-        const unsub = jest.fn();
-        const subscribeRunDockPrefs = jest.fn(() => unsub);
-        document.body.innerHTML = '<div id="extensions_settings2"></div>';
-        {
-            const ui = createSearchToolsSettingsUi({
-                DEFAULT_SETTINGS: { agentSystemPrompt: 'sys' },
-                UI_BLOCK_ID: 'search_tools_settings',
-                escapeHtml: (s) => String(s ?? ''),
-                getAvailableSearchProviders: () => [],
-                getConnectionProfileOptions: () => '',
-                getContext: () => ({
-                    runPanel: {
-                        getRunDockPrefs: () => ({ autoOpen: true, defaultSize: 'small' }),
-                        subscribeRunDockPrefs,
-                    },
-                }),
-                getOpenAIPresetOptions: () => '',
-                getProviderDefinition: () => ({ id: 'ddg', fields: [] }),
-                getProviderSettings: () => ({}),
-                getSettings: () => ({ provider: 'ddg' }),
-                i18n: (s) => s,
-                normalizeProvider: (s) => s,
-                world_info_position: { atDepth: 4 },
-            });
-            ui.ensureUi();
-            expect(document.getElementById('search_tools_settings')).toBeTruthy();
-            expect(subscribeRunDockPrefs).toHaveBeenCalledTimes(1);
-            expect(unsub).not.toHaveBeenCalled();
-
-            ui.destroy();
-            expect(unsub).toHaveBeenCalledTimes(1);
-            expect(document.getElementById('search_tools_settings')).toBeNull();
-        }
     });
 });

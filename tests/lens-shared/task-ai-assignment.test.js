@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
@@ -14,21 +11,54 @@ import { getTaskAiAssignment, getWorkbenchApi } from '../../public/scripts/lens-
 import { fieldChoices } from '../../public/scripts/lens-shared/settings-schema/sources.js';
 import { loadPrefs, savePrefs } from '../../public/scripts/lens-shared/prefs.js';
 
+function createMemoryStorage() {
+    const store = new Map();
+    return {
+        get length() {
+            return store.size;
+        },
+        key(index) {
+            return [...store.keys()][index] ?? null;
+        },
+        getItem(key) {
+            const k = String(key);
+            return store.has(k) ? store.get(k) : null;
+        },
+        setItem(key, value) {
+            store.set(String(key), String(value));
+        },
+        removeItem(key) {
+            store.delete(String(key));
+        },
+        clear() {
+            store.clear();
+        },
+    };
+}
+
 describe('platform task AI assignment and native drawer controls without Workbench runtime', () => {
+    let hadLocalStorage = false;
+    let prevLocalStorageDescriptor;
+
     beforeEach(() => {
-        document.head.innerHTML = '';
-        document.body.innerHTML = '<div id="extensions_settings2"></div>';
-        globalThis.localStorage?.clear?.();
-        if (!globalThis.CSS) globalThis.CSS = {};
-        if (typeof globalThis.CSS.escape !== 'function') {
-            globalThis.CSS.escape = (s) => String(s);
-        }
+        hadLocalStorage = Object.prototype.hasOwnProperty.call(globalThis, 'localStorage');
+        prevLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            value: createMemoryStorage(),
+            configurable: true,
+            writable: true,
+            enumerable: true,
+        });
     });
 
     afterEach(() => {
         delete globalThis.Luker;
         delete globalThis.toastr;
-        globalThis.localStorage?.clear?.();
+        if (hadLocalStorage && prevLocalStorageDescriptor) {
+            Object.defineProperty(globalThis, 'localStorage', prevLocalStorageDescriptor);
+        } else {
+            delete globalThis.localStorage;
+        }
         jest.restoreAllMocks();
     });
 

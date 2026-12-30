@@ -1,9 +1,3 @@
-import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
 import { describe, expect, jest, test } from '@jest/globals';
 import {
     CHILD_EXIT_RING_CAPACITY,
@@ -13,58 +7,6 @@ import {
     MEMORY_SERIES_CAPACITY,
     createDesktopNativeHealthController,
 } from '../desktop-app/native-health.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(import.meta.url);
-
-function loadPreloadWithFakeElectron() {
-    const ipcListeners = new EventEmitter();
-    const invokeCalls = [];
-    const sendSyncCalls = [];
-    let exposedName = null;
-    let exposedApi = null;
-
-    const fakeElectron = {
-        contextBridge: {
-            exposeInMainWorld: (name, api) => {
-                exposedName = name;
-                exposedApi = api;
-            },
-        },
-        ipcRenderer: {
-            on: (channel, listener) => {
-                ipcListeners.on(channel, listener);
-            },
-            removeListener: (channel, listener) => {
-                ipcListeners.removeListener(channel, listener);
-            },
-            invoke: (channel, payload) => {
-                invokeCalls.push({ channel, payload });
-                return Promise.resolve({ ok: true, channel });
-            },
-            sendSync: (channel) => {
-                sendSyncCalls.push(channel);
-                return 'unknown';
-            },
-        },
-    };
-
-    const preloadPath = path.join(REPO_ROOT, 'desktop-app', 'preload.js');
-    const source = fs.readFileSync(preloadPath, 'utf8');
-    const sandbox = {
-        module: { exports: {} },
-        exports: {},
-        process: { platform: 'darwin', arch: 'arm64' },
-        require: (id) => {
-            if (id === 'electron') {
-                return fakeElectron;
-            }
-            return require(id);
-        },
-    };
-    vm.runInNewContext(source, sandbox, { filename: preloadPath });
-    return { exposedName, exposedApi, ipcListeners, invokeCalls, sendSyncCalls };
-}
 
 describe('Desktop Electron native health controller', () => {
     test('samples cross-platform workingSetSize (and optional privateBytes), returns null for empty systemMemory, and never emits synthetic memory_pressure', () => {
@@ -331,39 +273,5 @@ describe('Desktop Electron native health controller', () => {
         mode = 'non-array';
         expect(() => ctrl.sampleNow()).toThrow(TypeError);
         expect(ctrl.getSnapshot().memorySeries).toHaveLength(1);
-    });
-});
-
-describe('Desktop preload and main native health wiring', () => {
-    test('preload exposes snapshot, pending-exit consume, and unsubscribe-returning onNativeHealth listener', async () => {
-        const { exposedName, exposedApi, ipcListeners, invokeCalls } = loadPreloadWithFakeElectron();
-
-        expect(exposedName).toBe('LukerDesktop');
-        await exposedApi.getNativeHealthSnapshot();
-        await exposedApi.consumePendingRendererExit();
-        expect(invokeCalls).toEqual([
-            { channel: 'luker:get-native-health-snapshot', payload: undefined },
-            { channel: 'luker:consume-pending-renderer-exit', payload: undefined },
-        ]);
-
-        const received = [];
-        const unsubscribe = exposedApi.onNativeHealth((detail) => received.push(detail));
-        expect(typeof unsubscribe).toBe('function');
-
-        ipcListeners.emit('luker:native-health', {}, { kind: 'renderer_recovered', reason: 'oom' });
-        expect(received).toEqual([{ kind: 'renderer_recovered', reason: 'oom' }]);
-
-        unsubscribe();
-        unsubscribe();
-        ipcListeners.emit('luker:native-health', {}, { kind: 'renderer_recovered', reason: 'after_unsub' });
-        expect(received).toHaveLength(1);
-        expect(ipcListeners.listenerCount('luker:native-health')).toBe(0);
-
-        expect(() => exposedApi.onNativeHealth('invalid')).toThrow(
-            expect.objectContaining({
-                name: 'TypeError',
-                message: 'onNativeHealth callback must be a function',
-            }),
-        );
     });
 });

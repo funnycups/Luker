@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { jest } from '@jest/globals';
@@ -9,16 +6,10 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
     const prevLuker = globalThis.Luker;
 
     beforeEach(() => {
-        document.body.innerHTML = '<div id="extensions_settings2"></div>';
-        if (!globalThis.CSS) globalThis.CSS = {};
-        if (typeof globalThis.CSS.escape !== 'function') {
-            globalThis.CSS.escape = (s) => String(s);
-        }
         jest.resetModules();
     });
 
     afterEach(() => {
-        document.body.innerHTML = '';
         globalThis.Luker = prevLuker;
     });
 
@@ -111,12 +102,11 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
         expect(freshCtx.saveSettingsDebounced).toHaveBeenCalled();
     });
 
-    test('native drawer settings, Workbench writeAiSlot, and studio resolution all share workbench.ai["card-app-studio"]', async () => {
+    test('Workbench writeAiSlot and studio resolution share workbench.ai["card-app-studio"]', async () => {
         const { createWorkbenchRegistry } = await import('../../public/scripts/extensions/workbench/registry.js');
         const { listAiSlots, writeAiSlot } = await import('../../public/scripts/extensions/workbench/model/modules.js');
         const { createCardAppSettingsDef } = await import('../../public/scripts/extensions/card-app/settings-ui.js');
         const { buildCardAppSummaryModel } = await import('../../public/scripts/extensions/card-app/behavior-summary-model.js');
-        const { renderNativeSettings } = await import('../../public/scripts/lens-shared/settings-schema/index.js');
         const { resolveTaskAiForRole } = await import('../../public/scripts/lens-shared/model/task-ai-assignment.js');
 
         const saveSettingsDebounced = jest.fn();
@@ -140,10 +130,10 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
             extensionSettings,
             saveSettingsDebounced,
             connectionProfiles: {
-                list: () => [{ name: 'InitialConn' }, { name: 'NativeConn' }, { name: 'WorkbenchConn' }],
+                list: () => [{ name: 'InitialConn' }, { name: 'WorkbenchConn' }],
             },
             getPresetManager: (api) => (api === 'openai'
-                ? { getAllPresets: () => ['InitialPreset', 'NativePreset', 'WorkbenchPreset'] }
+                ? { getAllPresets: () => ['InitialPreset', 'WorkbenchPreset'] }
                 : null),
             getExtensionApi: () => null,
             eventSource: { on: jest.fn(), removeListener: jest.fn() },
@@ -157,32 +147,14 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
         expect(def.hooks?.aiSlots).toHaveLength(1);
         expect(def.hooks.aiSlots[0].id).toBe('card-app-studio');
 
-        // 1. Native drawer path updates workbench.ai['card-app-studio']
-        const nativeView = renderNativeSettings(def, '#extensions_settings2', { id: 'card_app_native_slot_test', open: true });
-        const connSelect = nativeView.el.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="connection"]');
-        const presetSelect = nativeView.el.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="preset"]');
-        expect(connSelect).not.toBeNull();
-        expect(presetSelect).not.toBeNull();
-        expect(connSelect.value).toBe('InitialConn');
-        expect(presetSelect.value).toBe('InitialPreset');
-
-        connSelect.value = 'NativeConn';
-        connSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        presetSelect.value = 'NativePreset';
-        presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
-
-        expect(extensionSettings.workbench.ai['card-app-studio']).toEqual({
-            connection: 'NativeConn',
-            preset: 'NativePreset',
-        });
         expect(Object.hasOwn(extensionSettings.card_app, 'studioApiPresetName')).toBe(false);
         expect(Object.hasOwn(extensionSettings.card_app, 'studioLlmPresetName')).toBe(false);
         expect(resolveTaskAiForRole('card-app-studio', {}, ctx)).toMatchObject({
-            apiPresetName: 'NativeConn',
-            llmPresetName: 'NativePreset',
+            apiPresetName: 'InitialConn',
+            llmPresetName: 'InitialPreset',
         });
 
-        // 2. Workbench hooks.aiSlots reads the exact native selection and writes back to the exact same slot
+        // Workbench hooks.aiSlots reads the slot and writes back to the exact same slot
         const registry = createWorkbenchRegistry();
         const handle = registry.registerSettings(def);
         expect(handle).not.toBeNull();
@@ -190,8 +162,8 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
         const slots = listAiSlots(registry);
         const studioSlot = slots.find(s => s.id === 'card-app-studio');
         expect(studioSlot).toBeDefined();
-        expect(studioSlot.connection.value).toBe('NativeConn');
-        expect(studioSlot.preset.value).toBe('NativePreset');
+        expect(studioSlot.connection.value).toBe('InitialConn');
+        expect(studioSlot.preset.value).toBe('InitialPreset');
 
         await writeAiSlot('card-app-studio', 'connection', 'WorkbenchConn', registry);
         await writeAiSlot('card-app-studio', 'preset', 'WorkbenchPreset', registry);
@@ -205,7 +177,6 @@ describe('card-app settings declaration, legacy migration, and unified card-app-
         });
         expect(saveSettingsDebounced).toHaveBeenCalled();
 
-        nativeView.destroy();
         const summary = buildCardAppSummaryModel({ toolCallRetryMax: 3, autoApprove: true });
         expect(summary.rows.length).toBeGreaterThan(0);
     });

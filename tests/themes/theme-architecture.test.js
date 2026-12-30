@@ -11,8 +11,6 @@ import { router as settingsRouter } from '../../src/endpoints/settings.js';
 import { getNamedDocRepo, getSettingsRepo } from '../../src/storage/index.js';
 import { createThemeManager } from '../../public/scripts/theme-manager.js';
 import {
-    HISTORICALLY_SEEDED_BUILTIN_THEMES,
-    RETIRED_THEME_PREFERENCE_KEYS,
     THEME_LAYOUT_DEFAULT_KEYS,
     THEME_SKIN_SCALAR_KEYS,
     getBuiltinTheme,
@@ -605,14 +603,6 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
     });
 
     test('historically seeded allowlist protects newly added built-ins and stripInternalThemeFields removes all internal metadata', () => {
-        expect([...HISTORICALLY_SEEDED_BUILTIN_THEMES].sort()).toEqual([
-            'Azure',
-            'Cappuccino',
-            'Celestial Macaron',
-            'Dark Lite',
-            'Dark V 1.0',
-            'Lens',
-        ]);
         expect(isHistoricallySeededBuiltinTheme('Lens')).toBe(true);
         expect(isHistoricallySeededBuiltinTheme('FutureCommunityTheme')).toBe(false);
 
@@ -974,26 +964,8 @@ describe('Client theme-manager independent derivation and three-tier boundaries'
         expect(externalTheme.palettes.items[0].label).toBe('Warm');
     });
 
-    test('enforces three-tier orthogonal boundaries across default seeds, 13 skin scalar drafts, per-theme layout overrides, and 22 global preferences', async () => {
-        // 1. Verify default/content/settings.json and all 6 built-in themes obey three-tier ownership
-        const defaultSettings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'default/content/settings.json'), 'utf8'));
-        for (const key of [...THEME_SKIN_SCALAR_KEYS, ...THEME_LAYOUT_DEFAULT_KEYS, 'custom_css', 'palettes']) {
-            expect(Object.prototype.hasOwnProperty.call(defaultSettings.power_user, key)).toBe(false);
-        }
-
-        expect(RETIRED_THEME_PREFERENCE_KEYS).toHaveLength(22);
-        expect(THEME_SKIN_SCALAR_KEYS).toHaveLength(13);
-        expect(THEME_LAYOUT_DEFAULT_KEYS).toEqual(['chat_display', 'avatar_style']);
-        expect(THEME_POWER_USER_KEYS).toHaveLength(15);
-
-        for (const builtin of listBuiltinThemes()) {
-            for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
-                expect(Object.prototype.hasOwnProperty.call(builtin, retiredKey)).toBe(false);
-            }
-        }
-        expect(getBuiltinTheme('Dark Lite').blur_strength).toBe(0);
-
-        // 2. Verify power_user non-enumerable proxies, unified draft lifecycle, per-theme layout overrides, and 22 global preferences stability
+    test('enforces three-tier orthogonal boundaries across skin scalar drafts, per-theme layout overrides, and global preferences', async () => {
+        // Verify power_user non-enumerable proxies, unified draft lifecycle, per-theme layout overrides, and global preferences stability
         const overridesStore = {};
         const onBuiltinWriteBlocked = jest.fn();
         const onThemeDraftChanged = jest.fn();

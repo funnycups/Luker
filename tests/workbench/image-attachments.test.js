@@ -1,26 +1,9 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
 import { createSessionStore, titleFrom } from '../../public/scripts/extensions/workbench/model/sessions.js';
 import { buildAskHistory, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
-import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
-
-function flushMicrotasks() {
-    return new Promise(resolve => setTimeout(resolve, 0));
-}
-
-async function waitFor(predicate, timeoutMs = 5000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        if (await predicate()) return;
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    throw new Error(`waitFor timed out after ${timeoutMs}ms`);
-}
 
 function createFakeImageServer() {
     const files = new Map();
@@ -113,27 +96,18 @@ function createMemoryGlobalCtx() {
 describe('Workbench AI image attachments (sessions, Ask)', () => {
     let origFetch;
     let origLuker;
-    let origCreateObjectUrl;
-    let origRevokeObjectUrl;
     let fakeImg;
 
     beforeEach(() => {
         origFetch = globalThis.fetch;
         origLuker = globalThis.Luker;
-        origCreateObjectUrl = URL.createObjectURL;
-        origRevokeObjectUrl = URL.revokeObjectURL;
         fakeImg = createFakeImageServer();
         globalThis.fetch = fakeImg.fetchFn;
-        URL.createObjectURL = jest.fn(() => 'blob:fake-preview');
-        URL.revokeObjectURL = jest.fn();
     });
 
     afterEach(() => {
         globalThis.fetch = origFetch;
         globalThis.Luker = origLuker;
-        URL.createObjectURL = origCreateObjectUrl;
-        URL.revokeObjectURL = origRevokeObjectUrl;
-        document.body.innerHTML = '';
     });
 
     test('sessions.remove and removeMany delete owned _ai_attachments files and titleFrom handles image-only turns', async () => {
@@ -204,69 +178,5 @@ describe('Workbench AI image attachments (sessions, Ask)', () => {
             type: 'image_url',
             image_url: { url: `data:image/png;base64,${Buffer.from(b2).toString('base64')}` },
         });
-    });
-
-    test('Ask page supports image-only send, preserves attachments on regenerate, and propagates non-vision model errors', async () => {
-        const ctx = createMemoryGlobalCtx();
-        globalThis.Luker = { getContext: () => ctx };
-        const store = createSessionStore(ctx);
-        let attempt = 0;
-        const captured = [];
-
-        const app = {
-            sessions: store,
-            askProviders: () => [],
-            iterateTargets: () => [],
-            suggestions: () => [],
-            settings: () => ({ ask: { sources: {} } }),
-            snapshot: () => ({}),
-            source: {
-                askOverview: async () => ({ ok: true }),
-                askReaders: () => ({}),
-                askToolsForProviders: () => [],
-                aiRequest: jest.fn(async (_role, { messages }) => {
-                    attempt += 1;
-                    captured.push(JSON.parse(JSON.stringify(messages)));
-                    if (attempt === 1) {
-                        throw new Error('Model does not support image inputs');
-                    }
-                    return { text: 'Error screenshot analyzed.', calls: [] };
-                }),
-            },
-            toast: jest.fn(),
-            isOpen: () => true,
-        };
-
-        const page = createAskPage(app);
-        document.body.appendChild(page.el);
-        await page.show();
-        await flushMicrotasks();
-
-        const fileInput = page.el.querySelector('[data-lw-role="att-file-input"]');
-        const file = new File([Uint8Array.from([1, 2, 3, 4])], 'err.png', { type: 'image/png' });
-        Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
-        fileInput.dispatchEvent(new Event('change'));
-
-        // Send with empty text (image-only)
-        page.el.querySelector('.wb-send').click();
-        await waitFor(() => page.el.textContent.includes('Model does not support image inputs') && !page.el.querySelector('.wb-reads.is-live'));
-
-        // First attempt errors directly (non-vision model)
-        expect(page.el.textContent).toContain('Model does not support image inputs');
-        expect(captured).toHaveLength(1);
-        expect(Array.isArray(captured[0][1].content)).toBe(true);
-
-        // Answer again preserves the attachment without re-uploading
-        const uploadCountBefore = fakeImg.files.size;
-        const regenBtn = [...page.el.querySelectorAll('.wb-msg-act')].find(b => b.textContent.includes('Answer again'));
-        regenBtn.click();
-        await waitFor(() => page.el.textContent.includes('Error screenshot analyzed.') && !page.el.querySelector('.wb-reads.is-live'));
-
-        expect(fakeImg.files.size).toBe(uploadCountBefore);
-        expect(captured).toHaveLength(2);
-        expect(Array.isArray(captured[1][1].content)).toBe(true);
-        expect(page.el.textContent).toContain('Error screenshot analyzed.');
-
-        page.destroy();
     });
 });

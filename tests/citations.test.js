@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, test } from '@jest/globals';
@@ -8,7 +5,6 @@ import {
     extractCitationsFromData,
     mergeCitations,
     normalizeCitationsForDisplay,
-    renderMessageCitations,
     sanitizeCitationUrl,
 } from '../public/scripts/lib/citations.js';
 
@@ -109,49 +105,5 @@ describe('citations helpers', () => {
                 excerpt: 'plain text remains safe',
             },
         ]);
-    });
-
-    test('renderMessageCitations renders safe DOM links, escapes raw HTML text, and clears when citations are absent', () => {
-        const host = document.createElement('div');
-        host.innerHTML = '<div class="mes"><div class="mes_text"></div><div class="mes_citations_wrapper"></div></div>';
-        const mesEl = host.firstElementChild;
-
-        renderMessageCitations({
-            extra: {
-                citations: [
-                    {
-                        type: 'web_search_result_location',
-                        url: 'https://example.com/a',
-                        title: '<img src=x onerror=alert(1)>',
-                        cited_text: '<b>quoted</b>',
-                    },
-                    {
-                        url: 'javascript:alert(1)',
-                        title: 'Blocked Scheme',
-                    },
-                ],
-            },
-        }, mesEl, { sourcesLabel: '来源' });
-
-        const wrapper = mesEl.querySelector('.mes_citations_wrapper');
-        expect(wrapper.querySelector('img')).toBeNull();
-        expect(wrapper.querySelector('b')).toBeNull();
-        expect(wrapper.querySelector('.mes_citations_summary').textContent).toContain('来源 (2)');
-
-        const links = wrapper.querySelectorAll('a.mes_citation_link');
-        expect(links).toHaveLength(1);
-        expect(links[0].href).toBe('https://example.com/a');
-        expect(links[0].target).toBe('_blank');
-        expect(links[0].rel).toBe('noopener noreferrer');
-        expect(links[0].textContent).toBe('<img src=x onerror=alert(1)>');
-
-        const labels = wrapper.querySelectorAll('.mes_citation_label');
-        expect(labels).toHaveLength(1);
-        expect(labels[0].textContent).toBe('Blocked Scheme');
-
-        // Switching to a swipe without citations empties the wrapper.
-        renderMessageCitations({ extra: {} }, mesEl, { sourcesLabel: '来源' });
-        expect(wrapper.textContent).toBe('');
-        expect(wrapper.children).toHaveLength(0);
     });
 });

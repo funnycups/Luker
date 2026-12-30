@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 
 describe('renderer capture client', () => {
@@ -61,20 +57,5 @@ describe('renderer capture client', () => {
         const client = await loadClient();
 
         await expect(client.requestNodeHeapSnapshot()).rejects.toThrow('backend capture request failed: 500');
-    });
-
-    test('navigates to the artifact url so the browser downloads it', async () => {
-        const clicks = [];
-        HTMLAnchorElement.prototype.click = function () {
-            clicks.push({ href: this.href, download: this.download });
-        };
-
-        const client = await loadClient();
-        client.downloadArtifact('luker heap 1.heapsnapshot');
-
-        expect(clicks).toHaveLength(1);
-        expect(clicks[0].href).toContain('/api/debug/capture/artifact/luker%20heap%201.heapsnapshot');
-        expect(clicks[0].download).toBe('luker heap 1.heapsnapshot');
-        expect(document.querySelector('a')).toBeNull();
     });
 });

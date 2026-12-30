@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
@@ -65,7 +62,6 @@ function createEventBus() {
 afterEach(() => {
     deactivateWorkbench();
     delete globalThis.Luker;
-    document.body.innerHTML = '';
 });
 
 describe('binding-lifecycle helpers', () => {

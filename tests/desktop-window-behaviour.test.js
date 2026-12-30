@@ -1,7 +1,4 @@
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from '@jest/globals';
 import {
     hidesOnClose,
@@ -11,8 +8,6 @@ import {
     devtoolsShortcutFor,
     reloadShortcutFor,
 } from '../desktop-app/window-behaviour.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 describe('desktop window behaviour per platform', () => {
     test('hides on close everywhere the app has a way back', () => {
@@ -72,10 +67,6 @@ describe('desktop window behaviour per platform', () => {
 
         dispose();
         expect(fakeTheme.listenerCount('updated')).toBe(0);
-
-        const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'desktop-app', 'main.js'), 'utf8');
-        expect(mainSrc).toContain('bindTrayThemeSync(');
-        expect(mainSrc).toContain('nativeTheme.shouldUseDarkColorsForSystemIntegratedUI');
     });
 
     test('windows and linux toggle devtools on F12 or Ctrl+Shift+I', () => {

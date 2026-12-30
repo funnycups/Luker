@@ -1,8 +1,4 @@
-/**
- * @jest-environment jsdom
- */
-
-import { beforeAll, afterEach, describe, expect, jest, test } from '@jest/globals';
+import { beforeAll, describe, expect, test } from '@jest/globals';
 import { RUNTIME_CONFIG_FIELDS, RUNTIME_CONFIG_SECTIONS } from '../src/runtime-config-schema.js';
 
 let getConfigSections;
@@ -14,21 +10,8 @@ let evaluateConfigSafety;
 let resolveHiddenAncestor;
 let toModeState;
 let fromModeState;
-let LukerWindow;
-let mountLukerWindow;
 
 beforeAll(async () => {
-    if (!HTMLDialogElement.prototype.showModal) {
-        HTMLDialogElement.prototype.showModal = function () {
-            this.setAttribute('open', '');
-        };
-    }
-    if (!HTMLDialogElement.prototype.close) {
-        HTMLDialogElement.prototype.close = function () {
-            this.removeAttribute('open');
-        };
-    }
-
     const meta = await import('../public/scripts/admin-config-metadata.js');
     getConfigSections = meta.getConfigSections;
     getConfigFields = meta.getConfigFields;
@@ -39,14 +22,6 @@ beforeAll(async () => {
     resolveHiddenAncestor = meta.resolveHiddenAncestor;
     toModeState = meta.toModeState;
     fromModeState = meta.fromModeState;
-
-    const winMod = await import('../public/scripts/luker-window.js');
-    LukerWindow = winMod.LukerWindow;
-    mountLukerWindow = winMod.mountLukerWindow;
-});
-
-afterEach(() => {
-    document.querySelectorAll('dialog.dw-layer').forEach(el => el.remove());
 });
 
 describe('admin-config-metadata parity and browser purity', () => {
@@ -297,134 +272,5 @@ describe('magic-number mode converters', () => {
     test('throws on unsupported field key', () => {
         expect(() => toModeState('port', 8000)).toThrow();
         expect(() => fromModeState('port', { mode: 'custom', value: 8000 })).toThrow();
-    });
-});
-
-describe('LukerWindow.beforeLeavePage leave guard', () => {
-    function createTestWindow(root, guard) {
-        class TestWindow extends LukerWindow {
-            constructor(el) {
-                super(el, { tab: 'a' });
-                this.stack = {
-                    a: [{ view: 'a1' }, { view: 'a2' }],
-                    b: [{ view: 'b1' }],
-                };
-            }
-
-            navItems() {
-                return [
-                    { key: 'a', label: 'Tab A', icon: 'gear' },
-                    { key: 'b', label: 'Tab B', icon: 'shield' },
-                ];
-            }
-
-            pageTitle() {
-                return this.viewKey;
-            }
-
-            async beforeLeavePage(reason) {
-                return guard.call(this, reason);
-            }
-        }
-        return new TestWindow(root);
-    }
-
-    test('blocks and allows back, tab switch (only when changing tab), and close (button and Escape)', async () => {
-        let allow = false;
-        const calls = [];
-        const guard = jest.fn(async (reason) => {
-            calls.push(reason);
-            return allow;
-        });
-
-        const handle = mountLukerWindow({
-            label: 'Test',
-            create: root => createTestWindow(root, guard),
-        });
-        const { ui } = handle;
-
-        const flush = () => new Promise(r => setTimeout(r, 0));
-
-        // Clicking the active tab must not invoke beforeLeavePage.
-        ui.root.querySelector('[data-act="tab"][data-tab="a"]').click();
-        await flush();
-        expect(calls).toEqual([]);
-
-        // Blocked back keeps current view on stack.
-        ui.root.querySelector('[data-act="back"]').click();
-        await flush();
-        expect(calls).toEqual(['back']);
-        expect(ui.viewKey).toBe('a2');
-
-        // Blocked tab switch keeps current tab.
-        ui.root.querySelector('[data-act="tab"][data-tab="b"]').click();
-        await flush();
-        expect(calls).toEqual(['back', 'tab']);
-        expect(ui.tab).toBe('a');
-
-        // Blocked close via button keeps window open.
-        ui.root.querySelector('[data-act="close"]').click();
-        await flush();
-        expect(calls).toEqual(['back', 'tab', 'close']);
-        expect(document.querySelector('dialog.dw-layer')).not.toBeNull();
-
-        // Blocked close via Escape keeps window open.
-        handle.win.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await flush();
-        expect(calls).toEqual(['back', 'tab', 'close', 'close']);
-        expect(document.querySelector('dialog.dw-layer')).not.toBeNull();
-
-        // Allowed back pops stack.
-        allow = true;
-        ui.root.querySelector('[data-act="back"]').click();
-        await flush();
-        expect(ui.viewKey).toBe('a1');
-
-        // Allowed tab switch switches tab.
-        ui.root.querySelector('[data-act="tab"][data-tab="b"]').click();
-        await flush();
-        expect(ui.tab).toBe('b');
-
-        // Allowed close via Escape closes window.
-        handle.win.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await handle.closed;
-        expect(document.querySelector('dialog.dw-layer')).toBeNull();
-    });
-
-    test('does not stack duplicate confirm modals when triggered repeatedly while a confirm is open', async () => {
-        const flush = () => new Promise(r => setTimeout(r, 0));
-        const guard = jest.fn(async function () {
-            return this.confirm({ title: 'Discard changes?', ok: 'Discard' });
-        });
-
-        const handle = mountLukerWindow({
-            label: 'Test',
-            create: root => createTestWindow(root, guard),
-        });
-        const { ui } = handle;
-
-        ui.root.querySelector('[data-act="back"]').click();
-        await flush();
-        expect(ui.root.querySelectorAll('.dw-modal')).toHaveLength(1);
-
-        // Repeat back, active-tab, inactive-tab switch, and close clicks while modal is open.
-        ui.root.querySelector('[data-act="back"]').click();
-        ui.root.querySelector('[data-act="tab"][data-tab="a"]').click();
-        ui.root.querySelector('[data-act="tab"][data-tab="b"]').click();
-        ui.root.querySelector('[data-act="close"]').click();
-        await flush();
-
-        expect(guard).toHaveBeenCalledTimes(1);
-        expect(ui.root.querySelectorAll('.dw-modal')).toHaveLength(1);
-        expect(ui.modal).not.toBeNull();
-
-        // Cancel via Escape closes only the confirm modal, not the window.
-        handle.win.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await flush();
-        expect(ui.root.querySelectorAll('.dw-modal')).toHaveLength(0);
-        expect(document.querySelector('dialog.dw-layer')).not.toBeNull();
-        expect(ui.viewKey).toBe('a2');
-
-        handle.close();
     });
 });

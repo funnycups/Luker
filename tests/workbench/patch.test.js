@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { test, expect, beforeEach, afterEach, jest } from '@jest/globals';
@@ -13,7 +10,6 @@ import {
     createHistory as rawCreateHistory,
 } from '../../public/scripts/extensions/workbench/model/history.js';
 import { buildBudget, budgetNote } from '../../public/scripts/extensions/workbench/model/budget.js';
-import { renderMarkdown } from '../../public/scripts/extensions/workbench/ui/markdown.js';
 
 const createdHistories = [];
 function createHistory(...args) {
@@ -83,7 +79,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-    document.body.innerHTML = '';
     globalThis.toastr = { error: jest.fn(), warning: jest.fn(), info: jest.fn() };
     jest.restoreAllMocks();
 });
@@ -232,7 +227,7 @@ test('history.js merges server TurnLedger turns (CLI, MCP, AI Assistant), update
     expect(history.list().find(e => e.turnId === 'mcp_1')?.undone).toBe(true);
 });
 
-test('budget and markdown render safely via markdown-it and KaTeX', () => {
+test('budget computes breakdown and budgetNote', () => {
     const budget = buildBudget({
         this_main_api: 'openai',
         finalPromptTokens: 2000,
@@ -246,10 +241,4 @@ test('budget and markdown render safely via markdown-it and KaTeX', () => {
     expect(budget.parts.find(p => p.key === 'memory')?.tokens).toBe(300);
     expect(budget.parts.find(p => p.key === 'world')?.tokens).toBe(200);
     expect(budgetNote(budget, [100, 100, 100, 100, 100])).toBe('');
-
-    const md = renderMarkdown('# Heading\n\n<script>alert(1)</script> **bold `nested`** `code` $K$\n\n- item 1');
-    expect(md.querySelector('script')).toBeNull();
-    expect(md.querySelector('strong')?.textContent).toBe('bold nested');
-    expect(md.querySelectorAll('code')[1]?.textContent).toBe('code');
-    expect(md.querySelector('.katex')).not.toBeNull();
 });

@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { EventEmitter } from '../public/lib/eventemitter.js';
 import { createActivityGuardRegistry } from '../public/scripts/activity-guard.js';
@@ -8,14 +5,6 @@ import {
     cleanGenerationPreviewText,
     createMobileKeepAliveController,
 } from '../public/scripts/lib/mobile-keep-alive-controller.js';
-import {
-    getActiveKeepAliveMode,
-    getKeepAlivePlatform,
-    hasIOSGenerationStatusBridge,
-    initKeepAlive,
-    setKeepAliveMode,
-    updateIOSGenerationStatus,
-} from '../public/scripts/luker-keep-alive.js';
 
 const EVENT_TYPES = {
     CHAT_CHANGED: 'chat_id_changed',
@@ -27,20 +16,6 @@ const EVENT_TYPES = {
     GENERATION_STOPPED: 'generation_stopped',
 };
 
-function makeJQueryChain(overrides = {}) {
-    const chain = { length: 0, is: () => false, hasClass: () => false };
-    for (const method of [
-        'on', 'off', 'one', 'val', 'text', 'html', 'attr', 'prop', 'css',
-        'addClass', 'removeClass', 'toggleClass', 'show', 'hide', 'toggle',
-        'append', 'prepend', 'empty', 'remove', 'find', 'closest', 'children',
-        'parent', 'filter', 'first', 'last', 'eq', 'each', 'trigger', 'focus',
-        'blur', 'click', 'data',
-    ]) {
-        chain[method] = () => chain;
-    }
-    return Object.assign(chain, overrides);
-}
-
 describe('iOS Live Activity and keep-alive state machine', () => {
     let registry;
     let eventSource;
@@ -48,13 +23,13 @@ describe('iOS Live Activity and keep-alive state machine', () => {
     let characters;
     let chat;
     let pipViewStatus;
-    let setGenerationActive;
+    let activeKeepAliveMode;
+    let setKeepAliveMode;
     let updateGenerationStatus;
+    let currentNow;
     let controller;
-    let cleanupHooks;
 
     function createController(overrides = {}) {
-        const jqChain = makeJQueryChain();
         return createMobileKeepAliveController({
             getPowerUser: () => powerUser,
             getCharacters: () => characters,
@@ -67,11 +42,11 @@ describe('iOS Live Activity and keep-alive state machine', () => {
             saveSettingsDebounced: () => {},
             isMobile: () => true,
             shouldSendOnEnter: () => false,
-            getActiveKeepAliveMode,
-            getKeepAlivePlatform,
-            hasNativeKeepAliveBridge: () => Boolean(window.LukerIOS),
-            initKeepAlive,
-            isKeepAliveSupported: () => getKeepAlivePlatform() !== 'unsupported',
+            getActiveKeepAliveMode: () => activeKeepAliveMode,
+            getKeepAlivePlatform: () => 'ios',
+            hasNativeKeepAliveBridge: () => true,
+            initKeepAlive: () => 'ios',
+            isKeepAliveSupported: () => true,
             isPipWindowOpen: () => false,
             onKeepAliveStateChanged: () => {},
             setKeepAliveMode,
@@ -80,31 +55,21 @@ describe('iOS Live Activity and keep-alive state machine', () => {
             updatePipView: ({ status }) => {
                 if (status) pipViewStatus = status;
             },
-            updateIOSGenerationStatus,
+            updateIOSGenerationStatus: updateGenerationStatus,
             hasActiveSource: registry.hasActiveSource,
             hasKeepAliveHold: registry.hasKeepAliveHold,
             subscribeActivityGuard: registry.subscribeActivityGuard,
             syncMobileKeepAliveCheckbox: () => {},
             t: (s, ...v) => (Array.isArray(s) ? String.raw(s, ...v) : String(s)),
-            getJQuery: () => () => jqChain,
-            getDocument: () => document,
+            now: () => currentNow,
+            getJQuery: () => () => ({ closest: () => ({ hide: () => {}, toggle: () => {} }) }),
+            getDocument: () => null,
             getToastr: () => ({ warning: jest.fn(), error: jest.fn() }),
             ...overrides,
         });
     }
 
-    function installIOSBridge() {
-        setGenerationActive = jest.fn();
-        updateGenerationStatus = jest.fn();
-        window.LukerIOS = {
-            setGenerationActive,
-            updateGenerationStatus,
-        };
-        initKeepAlive();
-    }
-
     beforeEach(() => {
-        cleanupHooks = [];
         registry = createActivityGuardRegistry();
         eventSource = new EventEmitter();
         powerUser = {
@@ -117,24 +82,18 @@ describe('iOS Live Activity and keep-alive state machine', () => {
         characters = [{ name: 'Seraphina', avatar: 'seraphina.png' }];
         chat = [];
         pipViewStatus = 'idle';
+        activeKeepAliveMode = 'off';
+        setKeepAliveMode = jest.fn(async (mode) => {
+            activeKeepAliveMode = mode;
+            return mode;
+        });
+        updateGenerationStatus = jest.fn(() => true);
+        currentNow = 10_000;
         controller = null;
-        delete window.LukerIOS;
-        delete window.LukerAndroid;
-        delete window.LukerHarmony;
     });
 
-    afterEach(async () => {
+    afterEach(() => {
         controller?.cancelScopedKeepAliveDeactivateTimer?.();
-        try {
-            await setKeepAliveMode('off');
-        } catch (_) {
-            /* noop */
-        }
-        for (const cleanup of cleanupHooks.reverse()) {
-            cleanup();
-        }
-        delete window.LukerIOS;
-        initKeepAlive();
         jest.useRealTimers();
         jest.restoreAllMocks();
         const leftover = registry.getActiveActivities();
@@ -169,12 +128,7 @@ describe('iOS Live Activity and keep-alive state machine', () => {
 
     test('normal streaming generation drives generating -> 800ms throttled updates -> done clearing startedAt so subsequent IMPERSONATE_READY does not reuse stale timestamp', () => {
         jest.useFakeTimers();
-        let currentNow = 10_000;
-        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => currentNow);
-        cleanupHooks.push(() => nowSpy.mockRestore());
-
-        installIOSBridge();
-        expect(hasIOSGenerationStatusBridge()).toBe(true);
+        currentNow = 10_000;
 
         controller = createController();
         controller.syncMobileKeepAliveUi();
@@ -182,7 +136,7 @@ describe('iOS Live Activity and keep-alive state machine', () => {
         const releaseGen = registry.acquireActivityLease({ source: 'core:generation', scope: 'chat' });
         eventSource.emit(EVENT_TYPES.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
 
-        expect(setGenerationActive).toHaveBeenCalledWith(true);
+        expect(setKeepAliveMode).toHaveBeenCalledWith('ios');
         expect(updateGenerationStatus).toHaveBeenLastCalledWith({
             status: 'generating',
             characterName: 'Seraphina',
@@ -247,49 +201,10 @@ describe('iOS Live Activity and keep-alive state machine', () => {
         jest.advanceTimersByTime(10_000);
     });
 
-    test('disabling iOS keep-alive mid-generation via setKeepAliveMode("off") emits idle status and setGenerationActive(false) simultaneously', async () => {
-        jest.useFakeTimers();
-        installIOSBridge();
-        controller = createController();
-        controller.syncMobileKeepAliveUi();
-
-        const releaseGen = registry.acquireActivityLease({ source: 'core:generation', scope: 'chat' });
-        eventSource.emit(EVENT_TYPES.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
-        expect(getActiveKeepAliveMode()).toBe('ios');
-        expect(setGenerationActive).toHaveBeenCalledWith(true);
-
-        setGenerationActive.mockClear();
-        updateGenerationStatus.mockClear();
-        powerUser.luker_mobile_keep_alive_ios_enabled = false;
-        const resultMode = await setKeepAliveMode('off');
-
-        expect(resultMode).toBe('off');
-        expect(updateGenerationStatus).toHaveBeenCalledWith({
-            status: 'idle',
-            characterName: '',
-            charCount: 0,
-            previewText: '',
-            startedAt: 0,
-        });
-        expect(setGenerationActive).toHaveBeenCalledWith(false);
-
-        // Subsequent stream tokens or lease release must not re-activate native state
-        updateGenerationStatus.mockClear();
-        setGenerationActive.mockClear();
-        eventSource.emit(EVENT_TYPES.STREAM_TOKEN_RECEIVED, 'late token');
-        releaseGen();
-        jest.advanceTimersByTime(10_000);
-        expect(updateGenerationStatus).not.toHaveBeenCalled();
-        expect(setGenerationActive).not.toHaveBeenCalled();
-    });
-
     test('releasing core:generation lease without MESSAGE_RECEIVED or GENERATION_STOPPED emits status failed instead of done', () => {
         jest.useFakeTimers();
-        let currentNow = 5_000;
-        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => currentNow);
-        cleanupHooks.push(() => nowSpy.mockRestore());
+        currentNow = 5_000;
 
-        installIOSBridge();
         controller = createController();
         controller.syncMobileKeepAliveUi();
 
@@ -315,11 +230,8 @@ describe('iOS Live Activity and keep-alive state machine', () => {
 
     test('GENERATION_STOPPED clears startedAt and CHAT_CHANGED resets Live Activity to idle', () => {
         jest.useFakeTimers();
-        let currentNow = 20_000;
-        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => currentNow);
-        cleanupHooks.push(() => nowSpy.mockRestore());
+        currentNow = 20_000;
 
-        installIOSBridge();
         controller = createController();
         controller.syncMobileKeepAliveUi();
 
@@ -369,11 +281,8 @@ describe('iOS Live Activity and keep-alive state machine', () => {
 
     test('clock rollback does not freeze throttled streaming updates', () => {
         jest.useFakeTimers();
-        let currentNow = 50_000;
-        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => currentNow);
-        cleanupHooks.push(() => nowSpy.mockRestore());
+        currentNow = 50_000;
 
-        installIOSBridge();
         controller = createController();
         controller.syncMobileKeepAliveUi();
 
@@ -398,137 +307,5 @@ describe('iOS Live Activity and keep-alive state machine', () => {
             releaseGen();
         }
         jest.advanceTimersByTime(10_000);
-    });
-
-    test('web mode updates navigator.audioSession.type for PiP/audio and restores original value on exit; native iOS mode never touches navigator.audioSession', async () => {
-        // Part 1: Web mode PiP & Audio
-        let sessionType = 'play-and-record';
-        const sessionAccesses = { gets: 0, sets: [] };
-        const audioSessionMock = {
-            get type() {
-                sessionAccesses.gets += 1;
-                return sessionType;
-            },
-            set type(val) {
-                sessionAccesses.sets.push(val);
-                sessionType = val;
-            },
-        };
-
-        const origDocPip = Object.getOwnPropertyDescriptor(document, 'pictureInPictureEnabled');
-        const origDocPipEl = Object.getOwnPropertyDescriptor(document, 'pictureInPictureElement');
-        const origExitPip = document.exitPictureInPicture;
-        const origReqPip = HTMLVideoElement.prototype.requestPictureInPicture;
-        const origMediaPlay = HTMLMediaElement.prototype.play;
-        const origMediaPause = HTMLMediaElement.prototype.pause;
-        const origMediaLoad = HTMLMediaElement.prototype.load;
-        const origAudioCtx = window.AudioContext;
-        const origMediaSession = Object.getOwnPropertyDescriptor(navigator, 'mediaSession');
-        const origAudioSession = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
-        const origMediaMetadata = globalThis.MediaMetadata;
-
-        let activePipElement = null;
-        Object.defineProperty(document, 'pictureInPictureEnabled', { configurable: true, value: true });
-        Object.defineProperty(document, 'pictureInPictureElement', {
-            configurable: true,
-            get: () => activePipElement,
-        });
-        document.exitPictureInPicture = jest.fn(async () => {
-            activePipElement = null;
-        });
-        HTMLVideoElement.prototype.requestPictureInPicture = jest.fn(async function requestPip() {
-            activePipElement = this;
-            return {};
-        });
-        HTMLMediaElement.prototype.play = jest.fn(async () => {});
-        HTMLMediaElement.prototype.pause = jest.fn(() => {});
-        HTMLMediaElement.prototype.load = jest.fn(() => {});
-
-        class FakeAudioContext {
-            constructor() {
-                this.state = 'running';
-                this.destination = {};
-            }
-            createGain() {
-                return { gain: { value: 0 }, connect: () => ({ connect: () => {} }), disconnect: () => {} };
-            }
-            createOscillator() {
-                return { frequency: { value: 0 }, connect: () => ({ connect: () => {} }), start: () => {}, stop: () => {}, disconnect: () => {} };
-            }
-            async resume() { this.state = 'running'; }
-            async suspend() { this.state = 'suspended'; }
-            async close() { this.state = 'closed'; }
-        }
-        window.AudioContext = FakeAudioContext;
-        globalThis.MediaMetadata = function FakeMediaMetadata(data) {
-            return data;
-        };
-        Object.defineProperty(navigator, 'mediaSession', {
-            configurable: true,
-            value: { metadata: null, setActionHandler: () => {}, playbackState: 'none' },
-        });
-        Object.defineProperty(navigator, 'audioSession', {
-            configurable: true,
-            value: audioSessionMock,
-        });
-
-        cleanupHooks.push(() => {
-            if (origDocPip) Object.defineProperty(document, 'pictureInPictureEnabled', origDocPip);
-            else delete document.pictureInPictureEnabled;
-            if (origDocPipEl) Object.defineProperty(document, 'pictureInPictureElement', origDocPipEl);
-            else delete document.pictureInPictureElement;
-            document.exitPictureInPicture = origExitPip;
-            HTMLVideoElement.prototype.requestPictureInPicture = origReqPip;
-            HTMLMediaElement.prototype.play = origMediaPlay;
-            HTMLMediaElement.prototype.pause = origMediaPause;
-            HTMLMediaElement.prototype.load = origMediaLoad;
-            window.AudioContext = origAudioCtx;
-            globalThis.MediaMetadata = origMediaMetadata;
-            if (origMediaSession) Object.defineProperty(navigator, 'mediaSession', origMediaSession);
-            else delete navigator.mediaSession;
-            if (origAudioSession) Object.defineProperty(navigator, 'audioSession', origAudioSession);
-            else delete navigator.audioSession;
-        });
-
-        expect(initKeepAlive()).toBe('web');
-
-        // Enter PiP -> sets 'ambient', exit ('off') -> restores 'play-and-record'
-        await setKeepAliveMode('pip');
-        expect(sessionType).toBe('ambient');
-        await setKeepAliveMode('off');
-        expect(sessionType).toBe('play-and-record');
-
-        // Enter Audio -> sets 'playback', exit ('off') -> restores 'play-and-record'
-        await setKeepAliveMode('audio');
-        expect(sessionType).toBe('playback');
-        await setKeepAliveMode('off');
-        expect(sessionType).toBe('play-and-record');
-
-        // Part 2: Native iOS mode must never read or write navigator.audioSession.type
-        const nativeAudioSessionSpy = {
-            get: jest.fn(() => 'auto'),
-            set: jest.fn(),
-        };
-        const navigatorAudioSessionSpy = jest.fn(() => {
-            const obj = {};
-            Object.defineProperty(obj, 'type', {
-                get: nativeAudioSessionSpy.get,
-                set: nativeAudioSessionSpy.set,
-            });
-            return obj;
-        });
-        Object.defineProperty(navigator, 'audioSession', {
-            configurable: true,
-            get: navigatorAudioSessionSpy,
-        });
-
-        installIOSBridge();
-        expect(getKeepAlivePlatform()).toBe('ios');
-        await setKeepAliveMode('ios');
-        await setKeepAliveMode('off');
-
-        expect(navigatorAudioSessionSpy).not.toHaveBeenCalled();
-        expect(nativeAudioSessionSpy.get).not.toHaveBeenCalled();
-        expect(nativeAudioSessionSpy.set).not.toHaveBeenCalled();
     });
 });

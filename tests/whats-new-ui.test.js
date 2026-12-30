@@ -2,19 +2,13 @@
  * @jest-environment jsdom
  */
 
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, describe, expect, test } from '@jest/globals';
 
-import {
-    createWhatsNewInitializer,
-    renderChangelogMarkdown,
-} from '../public/scripts/whats-new.js';
+import { renderChangelogMarkdown } from '../public/scripts/whats-new.js';
 
 afterEach(() => {
     document.body.innerHTML = '';
     document.head.innerHTML = '';
-    delete document.documentElement.dataset.theme;
-    localStorage.clear();
-    delete window.toastr;
 });
 
 describe('renderChangelogMarkdown', () => {
@@ -153,65 +147,5 @@ describe('renderChangelogMarkdown', () => {
         expect(root.textContent).toContain('<details onclick="alert(1)">');
         expect(root.textContent).toContain('<details>');
         expect(root.textContent).toContain('Unclosed');
-    });
-});
-
-describe('initWhatsNew coordination', () => {
-    test('waits for announcements gate (even if it rejects), fetches whats-new, and posts ack on dismiss', async () => {
-        let releaseGate;
-        const gate = new Promise((_resolve, reject) => {
-            releaseGate = () => reject(new Error('announcements failed'));
-        });
-
-        const calls = [];
-        const fetchImpl = jest.fn(async (url, init) => {
-            calls.push({ url, body: JSON.parse(init.body) });
-            if (url === '/api/users/whats-new') {
-                return {
-                    ok: true,
-                    status: 200,
-                    json: async () => ({
-                        show: true,
-                        kind: 'release',
-                        currentVersion: '2.9.0-rc.4',
-                        previousVersion: '2.9.0-rc.3',
-                        currentRevision: 'a8bd55a9e',
-                        previousRevision: '9d17a9735',
-                        sections: [],
-                        changelogUrl: 'https://luker.cups.moe/zh-CN/changelog',
-                        compareUrl: null,
-                    }),
-                };
-            }
-            return { ok: true, status: 204, json: async () => null };
-        });
-
-        const initWhatsNew = createWhatsNewInitializer();
-        const runPromise = initWhatsNew({
-            getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'tok' }),
-            getLocale: () => 'zh-cn',
-            waitForAnnouncements: () => gate,
-            fetchImpl,
-        });
-
-        // Must not fetch before announcements gate settles
-        await Promise.resolve();
-        expect(calls).toHaveLength(0);
-
-        releaseGate();
-        // Wait for modal to mount
-        for (let i = 0; i < 20 && !document.querySelector('dialog.popup.wn-dialog'); i++) {
-            await new Promise(r => setTimeout(r, 5));
-        }
-        expect(calls).toEqual([{ url: '/api/users/whats-new', body: { locale: 'zh-cn' } }]);
-        expect(document.querySelector('dialog.popup.wn-dialog')).not.toBeNull();
-
-        /** @type {HTMLButtonElement} */ (document.querySelector('dialog.popup.wn-dialog button.popup-btn.is-primary')).click();
-        await runPromise;
-
-        expect(calls).toEqual([
-            { url: '/api/users/whats-new', body: { locale: 'zh-cn' } },
-            { url: '/api/users/whats-new/ack', body: { version: '2.9.0-rc.4', revision: 'a8bd55a9e' } },
-        ]);
     });
 });

@@ -1,9 +1,6 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 import { createWorkbenchApi } from '../../public/scripts/extensions/workbench/api.js';
 import { askTools, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
@@ -26,60 +23,6 @@ import {
     seedDefaultCustomToolsIfNeeded,
 } from '../../public/scripts/extensions/workbench/model/custom-tools.js';
 
-let popupInstances = [];
-let mockEditors = [];
-
-class FakePopup {
-    constructor(content, type, inputValue, options = {}) {
-        this.content = content;
-        this.type = type;
-        this.inputValue = inputValue;
-        this.options = options;
-        this.result = null;
-        this.dlg = document.createElement('dialog');
-        this.dlg.innerHTML = typeof content === 'string' ? content : '';
-        document.body.appendChild(this.dlg);
-        popupInstances.push(this);
-    }
-
-    async show() {
-        return new Promise((resolve) => {
-            this._resolve = resolve;
-            this.options.onOpen?.(this);
-        });
-    }
-
-    async attemptClose(result) {
-        this.result = result;
-        if (typeof this.options.onClosing === 'function') {
-            const allow = await this.options.onClosing(this);
-            if (allow === false) {
-                return false;
-            }
-        }
-        this.options.onClose?.(this);
-        this.dlg.remove();
-        this._resolve?.(result);
-        return true;
-    }
-}
-
-const fakeCreateCodeEditor = jest.fn(async (container, opts = {}) => {
-    let value = String(opts.value ?? '');
-    const host = document.createElement('div');
-    host.dataset.fakeCm = opts.language || 'text';
-    container.replaceChildren(host);
-    const handle = {
-        language: opts.language,
-        destroyed: false,
-        getValue: () => value,
-        setValue: (next) => { value = String(next ?? ''); },
-        destroy: jest.fn(() => { handle.destroyed = true; host.remove(); }),
-    };
-    mockEditors.push(handle);
-    return handle;
-});
-
 function makeFakeContext(overrides = {}) {
     const extSettings = overrides.extensionSettings || {};
     return {
@@ -91,7 +34,6 @@ function makeFakeContext(overrides = {}) {
             getTabId: () => 'tab_ct_1',
             flushPendingWrites: jest.fn(async () => {}),
         },
-        Popup: FakePopup,
         POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
         POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null },
         getExtensionApi: overrides.getExtensionApi || (() => null),
@@ -115,19 +57,6 @@ function makeTurnFetch({ onWrite = null } = {}) {
         throw new Error(`Unexpected fetch ${url}`);
     });
 }
-
-beforeAll(() => {
-    if (!globalThis.requestAnimationFrame) {
-        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
-    }
-});
-
-beforeEach(() => {
-    document.body.innerHTML = '';
-    popupInstances = [];
-    mockEditors = [];
-    fakeCreateCodeEditor.mockClear();
-});
 
 afterEach(() => {
     delete globalThis.Luker;

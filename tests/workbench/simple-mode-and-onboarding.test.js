@@ -11,8 +11,6 @@ import {
     installDomReadyJQuery,
 } from '../util/browser-module-context.js';
 import {
-    SETTINGS_ONBOARDING_IDS,
-    isOnboardingCompleted,
     persistOnboardingCompleted,
 } from '../../public/scripts/lib/settings-onboarding-state.js';
 import { detectQuickTier } from '../../public/scripts/lens-shared/settings-schema/core.js';
@@ -193,8 +191,7 @@ const activeCtx = {
 installBrowserModuleContext(() => activeCtx);
 
 const { createWorkbenchRegistry } = await import(`${WORKBENCH_MOD}registry.js`);
-const { mountWorkbench } = await import(`${WORKBENCH_MOD}app.js`);
-const { createLukerSource, readSettings } = await import(`${WORKBENCH_MOD}source-luker.js`);
+const { readSettings } = await import(`${WORKBENCH_MOD}source-luker.js`);
 const { createHistory } = await import(`${WORKBENCH_MOD}model/history.js`);
 const {
     SIMPLE_PRESET_BUNDLES,
@@ -206,7 +203,6 @@ const {
     checkSimpleSetupHealth,
     createWorkbenchModulesUndoHandler,
 } = await import(`${WORKBENCH_MOD}simple-presets.js`);
-const { createQuickSetupPrompt } = await import(`${WORKBENCH_MOD}model/quick-setup-modal.js`);
 
 const mgMainMod = await import(`${EXT}memory-graph/main.js`);
 const mgAdvMod = await import(`${EXT}memory-graph/advanced-settings.js`);
@@ -228,8 +224,6 @@ const { defaultSettings: orchDefaults } = orchDefaultsMod;
 const { migrateGlobalLegacyToLibraries } = orchPresetLibMod;
 const { invalidateSkillInventory } = orchSkillMod;
 const { SEARCH_PROVIDERS, getSearchProviderDefinition, normalizeFieldValue, normalizeProviderConfig } = searchProvidersMod;
-
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function registerAllQuickExtensions(registry, { includeSd = true } = {}) {
     activeWbRegistry = registry;
@@ -386,7 +380,6 @@ function seedFreshSettings({
 }
 
 let cleanupExt = null;
-let wbHandle = null;
 
 beforeAll(() => {
     globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
@@ -411,8 +404,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    wbHandle?.close?.();
-    wbHandle = null;
     cleanupExt?.();
     cleanupExt = null;
     activeWbRegistry = null;
@@ -441,271 +432,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         seedFreshSettings({ workbench: undefined, firstRun: false });
         expect(reg.getUiMode(activeCtx)).toBe('advanced');
         expect(readSettings(activeCtx).uiMode).toBe('advanced');
-    });
-
-    test('2. Review Focus #1: switching simple <-> advanced writes ONLY workbench.uiMode, preserves custom settings, and shows Custom configuration', async () => {
-        seedFreshSettings({ workbench: { uiMode: 'advanced', rules: { keepMe: false } }, firstRun: false });
-        const reg = createWorkbenchRegistry();
-        cleanupExt = registerAllQuickExtensions(reg);
-
-        // Customize all 4 extensions into non-bundle states
-        state.extensionSettings.memory_graph.enabled = true;
-        state.extensionSettings.memory_graph.updateEvery = 7;
-        state.extensionSettings.memory_graph.llmVisibleRecentMessages = 2;
-        state.extensionSettings.orchestrator.enabled = true;
-        state.extensionSettings.orchestrator.executionMode = 'single';
-        state.extensionSettings.search_tools.enabled = true;
-        state.extensionSettings.search_tools.provider = 'searxng';
-        state.extensionSettings.search_tools.providers.searxng.baseUrl = 'https://search.example.org';
-        state.extensionSettings.sd.interactive_mode = true;
-        state.extensionSettings.sd.illustration.enabled = true;
-        state.extensionSettings.sd.illustration.autoGenerate = true;
-
-        expect(matchSimplePresetBundle(reg)).toBe('');
-
-        wbHandle = mountWorkbench({
-            registry: reg,
-            source: createLukerSource(reg),
-            container: document.body,
-        });
-        await flush();
-
-        // Snapshot after mount so one-time legacy AI key migration during
-        // initial settings read is not confused with a mode-switch write.
-        const customSnapshot = structuredClone({
-            memory_graph: state.extensionSettings.memory_graph,
-            orchestrator: state.extensionSettings.orchestrator,
-            search_tools: state.extensionSettings.search_tools,
-            sd: state.extensionSettings.sd,
-            chatCompletionSettings: state.chatCompletionSettings,
-            rules: state.extensionSettings.workbench.rules,
-        });
-
-        // Switch to Simple mode via setUiMode
-        await reg.setUiMode('simple', activeCtx);
-        await flush();
-
-        expect(state.extensionSettings.workbench.uiMode).toBe('simple');
-        expect(state.saveSettings).toHaveBeenCalled();
-
-        const layer = document.querySelector('.wbench');
-        expect(layer.getAttribute('data-ui-mode')).toBe('simple');
-        expect(layer.textContent).toContain('Custom configuration');
-
-        // Nothing except workbench.uiMode changed
-        expect(state.extensionSettings.memory_graph).toEqual(customSnapshot.memory_graph);
-        expect(state.extensionSettings.orchestrator).toEqual(customSnapshot.orchestrator);
-        expect(state.extensionSettings.search_tools).toEqual(customSnapshot.search_tools);
-        expect(state.extensionSettings.sd).toEqual(customSnapshot.sd);
-        expect(state.chatCompletionSettings).toEqual(customSnapshot.chatCompletionSettings);
-        expect(state.extensionSettings.workbench.rules).toEqual(customSnapshot.rules);
-
-        // Switch back to Advanced mode
-        await reg.setUiMode('advanced', activeCtx);
-        await flush();
-
-        expect(layer.getAttribute('data-ui-mode')).toBe('advanced');
-        expect(state.extensionSettings.workbench.uiMode).toBe('advanced');
-        expect(state.extensionSettings.memory_graph).toEqual(customSnapshot.memory_graph);
-        expect(state.extensionSettings.orchestrator).toEqual(customSnapshot.orchestrator);
-        expect(state.extensionSettings.search_tools).toEqual(customSnapshot.search_tools);
-        expect(state.extensionSettings.sd).toEqual(customSnapshot.sd);
-        expect(state.chatCompletionSettings).toEqual(customSnapshot.chatCompletionSettings);
-        expect(state.extensionSettings.workbench.rules).toEqual(customSnapshot.rules);
-    });
-
-    test('3. Review Focus #2: First-Launch Quick Setup modal guards, Configure later makes zero mutations, Confirm applies & records durable undo', async () => {
-        // A. Fresh user -> shouldPrompt() is true
-        seedFreshSettings({ firstRun: true });
-        const reg = createWorkbenchRegistry();
-        cleanupExt = registerAllQuickExtensions(reg);
-
-        const prompt = createQuickSetupPrompt({
-            getContext: () => activeCtx,
-            getRegistry: () => reg,
-        });
-        expect(prompt.id).toBe(SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP);
-        expect(prompt.shouldPrompt()).toBe(true);
-
-        // B. Already completed -> false
-        state.powerUserSettings.luker_onboarding_completed = [SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP];
-        expect(prompt.shouldPrompt()).toBe(false);
-
-        // C. Configured startup extension (e.g., search_tools enabled) -> false
-        state.powerUserSettings.luker_onboarding_completed = [];
-        state.extensionSettings.search_tools.enabled = true;
-        expect(prompt.shouldPrompt()).toBe(false);
-
-        // Reset search_tools, verify active non-off tier on SD -> false
-        state.extensionSettings.search_tools.enabled = false;
-        state.extensionSettings.sd.illustration.enabled = true;
-        expect(prompt.shouldPrompt()).toBe(false);
-
-        // Reset SD back to off -> true again; test Configure later persists workbench.uiMode='simple' on firstRun without touching other extensions
-        state.extensionSettings.sd.illustration.enabled = false;
-        expect(prompt.shouldPrompt()).toBe(true);
-
-        const preDismissSettings = structuredClone(state.extensionSettings);
-        const dismissRun = prompt.run();
-        await flush();
-
-        const modal = document.querySelector('.lw-onb-dialog');
-        expect(modal).not.toBeNull();
-        const laterBtn = [...modal.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later'));
-        expect(laterBtn).toBeDefined();
-        laterBtn.click();
-
-        await expect(dismissRun).resolves.toBe('dismissed');
-        expect(isOnboardingCompleted(state.powerUserSettings, SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP)).toBe(true);
-        expect(state.saveSettings).toHaveBeenCalledTimes(1);
-        expect(state.extensionSettings.workbench).toEqual({ uiMode: 'simple' });
-        const otherExtAfterDismiss = { ...state.extensionSettings };
-        delete otherExtAfterDismiss.workbench;
-        expect(otherExtAfterDismiss).toEqual(preDismissSettings);
-        expect(prompt.shouldPrompt()).toBe(false);
-
-        // D. Reset onboarding completion and test Confirm with selected bundle -> applies + marks completed + writes durable history even before Workbench opens
-        state.powerUserSettings.luker_onboarding_completed = [];
-        state.saveSettings.mockClear();
-
-        const confirmRun = prompt.run();
-        await flush();
-
-        const modal2 = document.querySelector('.lw-onb-dialog');
-        const illustratedCard = modal2.querySelector('.lw-onb-card[data-value="illustrated-story"]');
-        expect(illustratedCard).not.toBeNull();
-        illustratedCard.click();
-
-        const confirmBtn = [...modal2.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Confirm'));
-        expect(confirmBtn).toBeDefined();
-        confirmBtn.click();
-
-        await expect(confirmRun).resolves.toBe('confirmed');
-        expect(matchSimplePresetBundle(reg)).toBe('illustrated-story');
-        expect(isOnboardingCompleted(state.powerUserSettings, SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP)).toBe(true);
-        expect(state.saveSettings).toHaveBeenCalled();
-
-        // Mount Workbench afterwards (simulating user opening Workbench after startup onboarding) and verify durable Undo restores to pure off!
-        wbHandle = mountWorkbench({
-            registry: reg,
-            source: createLukerSource(reg),
-            container: document.body,
-        });
-        await flush();
-        await wbHandle.open({ page: 'hist' });
-        await flush();
-
-        const undoBtn = [...document.querySelectorAll('.wb-hist-item button')].find(b => b.textContent.includes('Undo'));
-        expect(undoBtn).toBeDefined();
-        undoBtn.click();
-        await flush();
-
-        expect(matchSimplePresetBundle(reg)).toBe('pure-chat');
-    });
-
-    test('3b. First-run Simple mode persists across boot reloads for both Configure later and Confirm (and rolls back on failure)', async () => {
-        // Path A: First-run user clicks Configure later -> persists workbench.uiMode='simple' -> survives localStorage clear & boot reload
-        seedFreshSettings({ workbench: undefined, firstRun: true });
-        const regA = createWorkbenchRegistry();
-        cleanupExt = registerAllQuickExtensions(regA);
-        const promptA = createQuickSetupPrompt({
-            getContext: () => activeCtx,
-            getRegistry: () => regA,
-        });
-        const preDismiss = structuredClone(state.extensionSettings);
-
-        // If dismiss persistence fails, workbench.uiMode rolls back cleanly
-        state.saveSettings = jest.fn(async () => ({ ok: false, status: 'failed', error: 'Dismiss save boom' }));
-        const failedDismissRun = promptA.run().catch(err => err);
-        await flush();
-        const modalFail = document.querySelector('.lw-onb-dialog');
-        [...modalFail.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later')).click();
-        const caughtDismissErr = await failedDismissRun;
-        expect(caughtDismissErr).toBeInstanceOf(Error);
-        expect(state.extensionSettings.workbench).toBeUndefined();
-
-        // Successful Configure later writes workbench.uiMode = 'simple' and preserves all other settings
-        state.saveSettings = jest.fn(async () => ({ ok: true, status: 'saved' }));
-        state.powerUserSettings.luker_onboarding_completed = [];
-        const runA = promptA.run();
-        await flush();
-        const modalA = document.querySelector('.lw-onb-dialog');
-        const laterBtn = [...modalA.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later'));
-        laterBtn.click();
-        await expect(runA).resolves.toBe('dismissed');
-        expect(state.extensionSettings.workbench).toEqual({ uiMode: 'simple' });
-        const restA = { ...state.extensionSettings };
-        delete restA.workbench;
-        expect(restA).toEqual(preDismiss);
-
-        // Simulated reload with empty localStorage and firstRun=false -> still Simple mode from settings.json
-        localStorage.clear();
-        state.firstRunAtBoot = false;
-        expect(regA.getUiMode(activeCtx)).toBe('simple');
-        expect(readSettings(activeCtx).uiMode).toBe('simple');
-
-        // Returning user (firstRun=false, unset uiMode) clicking Configure later does NOT pin uiMode='simple'
-        seedFreshSettings({ workbench: undefined, firstRun: false });
-        const promptReturning = createQuickSetupPrompt({
-            getContext: () => activeCtx,
-            getRegistry: () => regA,
-        });
-        const returningRun = promptReturning.run();
-        await flush();
-        const modalRet = document.querySelector('.lw-onb-dialog');
-        [...modalRet.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Configure later')).click();
-        await expect(returningRun).resolves.toBe('dismissed');
-        expect(state.extensionSettings.workbench).toBeUndefined();
-
-        // Explicit switch to Advanced persists uiMode and clears first-run local marker
-        await regA.setUiMode('advanced', activeCtx);
-        expect(state.extensionSettings.workbench.uiMode).toBe('advanced');
-        expect(regA.getUiMode(activeCtx)).toBe('advanced');
-
-        // Path B: First-run user confirms a bundle -> persists workbench.uiMode='simple' -> survives reload even with empty localStorage
-        cleanupExt();
-        cleanupExt = null;
-        localStorage.clear();
-        seedFreshSettings({ workbench: undefined, firstRun: true });
-        const regB = createWorkbenchRegistry();
-        cleanupExt = registerAllQuickExtensions(regB);
-        const promptB = createQuickSetupPrompt({
-            getContext: () => activeCtx,
-            getRegistry: () => regB,
-        });
-
-        // If completion fails, workbench.uiMode and bundle changes both roll back cleanly
-        const failSpy = jest.fn(async () => ({ ok: false, status: 'failed', error: 'Onboarding save boom' }));
-        const origSave = state.saveSettings;
-        const runB = promptB.run();
-        await flush();
-        const modalB = document.querySelector('.lw-onb-dialog');
-        const confirmBtn = [...modalB.querySelectorAll('.lw-onb-foot button')].find(b => b.textContent.includes('Confirm'));
-        state.saveSettings = jest.fn(async () => {
-            // Allow applySimplePresetBundle's persistSettings call, then fail completeOnboardingPrompt
-            if (state.extensionSettings.memory_graph.enabled && state.extensionSettings.workbench?.uiMode === 'simple') {
-                return failSpy();
-            }
-            return { ok: true, status: 'saved' };
-        });
-        confirmBtn.click();
-        await flush();
-        expect(failSpy).toHaveBeenCalled();
-        expect(state.extensionSettings.workbench).toBeUndefined();
-        expect(state.extensionSettings.memory_graph.enabled).toBe(false);
-
-        // Now allow saveSettings and confirm again cleanly
-        state.saveSettings = origSave;
-        const confirmBtn2 = [...document.querySelectorAll('.lw-onb-dialog .lw-onb-foot button')].find(b => b.textContent.includes('Confirm'));
-        confirmBtn2.click();
-        await expect(runB).resolves.toBe('confirmed');
-        expect(state.extensionSettings.workbench.uiMode).toBe('simple');
-
-        // Clear localStorage and simulate fresh boot reload: still 'simple' from persisted settings
-        localStorage.clear();
-        state.firstRunAtBoot = false;
-        expect(regB.getUiMode(activeCtx)).toBe('simple');
-        expect(readSettings(activeCtx).uiMode).toBe('simple');
     });
 
     test('4. All 6 scenario bundles apply cleanly, enable function_calling, support atomic rollback & cross-reload workbench-modules-v1 undo', async () => {

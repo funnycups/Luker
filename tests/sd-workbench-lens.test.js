@@ -1,7 +1,4 @@
-/**
- * @jest-environment jsdom
- */
-import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import { attachWorkbench } from './_wb-ctx.js';
 import { createWorkbenchRegistry } from '../public/scripts/extensions/workbench/registry.js';
 import { createRunStore } from '../public/scripts/run-panel/store.js';
@@ -37,32 +34,6 @@ jest.unstable_mockModule('../public/scripts/popup.js', () => ({
 }));
 
 const { initSettingsUi } = await import('../public/scripts/extensions/stable-diffusion/illustration/settings-ui.js');
-
-beforeAll(() => {
-    globalThis.structuredClone ??= value => JSON.parse(JSON.stringify(value));
-    if (!globalThis.CSS) globalThis.CSS = {};
-    if (typeof globalThis.CSS.escape !== 'function') {
-        globalThis.CSS.escape = s => String(s).replace(/[^a-zA-Z0-9_\u00a0-\uffff-]/g, c => `\\${c}`);
-    }
-    if (!globalThis.matchMedia) {
-        globalThis.matchMedia = () => ({
-            matches: false,
-            addEventListener: () => {},
-            removeEventListener: () => {},
-        });
-    }
-    if (!globalThis.requestAnimationFrame) {
-        globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
-    }
-    if (!globalThis.cancelAnimationFrame) {
-        globalThis.cancelAnimationFrame = id => clearTimeout(id);
-    }
-});
-
-beforeEach(() => {
-    document.head.innerHTML = '';
-    document.body.innerHTML = '';
-});
 
 function createHarnessContext({ recorder = null, workbenchRegistry = null } = {}) {
     const namespaces = new Map();
@@ -333,10 +304,6 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
         ctx.saveSettingsDebounced = jest.fn();
         ctx.eventTypes = {};
         ctx.eventSource = { on() {}, removeListener() {}, emit() {} };
-
-        const sdContainer = document.createElement('div');
-        sdContainer.id = 'sd_container';
-        document.body.appendChild(sdContainer);
 
         const prevLuker = globalThis.Luker;
         globalThis.Luker = { getContext: () => ctx };

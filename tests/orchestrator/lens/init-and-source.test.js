@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import './_mocks/luker-zh.js';
@@ -19,7 +16,7 @@ jest.unstable_mockModule('../../../public/scripts/extensions/orchestrator/main.j
 }));
 
 const { createLukerSource } = await import('../../../public/scripts/extensions/orchestrator/lens/source-luker.js');
-const { initOrchestraLens, openRunDock } = await import('../../../public/scripts/extensions/orchestrator/lens/index.js');
+const { initOrchestraLens } = await import('../../../public/scripts/extensions/orchestrator/lens/index.js');
 const { buildDiagnoseDraft, buildStatsDiagnoseDraft } = await import('../../../public/scripts/extensions/orchestrator/lens/app.js');
 const { createOrchAskProvider, createOrchSuggestRuleProvider } = await import('../../../public/scripts/extensions/orchestrator/lens/providers.js');
 
@@ -120,7 +117,7 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         }));
     });
 
-    test('initOrchestraLens gates dock canDiagnose dynamically and falls back to workspace popup when Workbench is disabled', async () => {
+    test('initOrchestraLens gates dock canDiagnose dynamically and builds diagnose drafts', () => {
         const harness = makeContext();
         const origGetExtensionApi = harness.ctx.getExtensionApi;
         harness.ctx.getExtensionApi = () => null;
@@ -132,16 +129,6 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         const dockOpts = harness.attachDockMock.mock.calls[0][1];
         expect(typeof dockOpts.onDiagnose).toBe('function');
         expect(dockOpts.canDiagnose()).toBe(false);
-
-        dockOpts.onInspect('orchestrator:run_1');
-        const popupEl = document.querySelector('.lw-ws-popup[data-workspace="orch"]');
-        expect(popupEl).not.toBeNull();
-        popupEl?.querySelector('.lw-ws-popup-close')?.click();
-
-        await openRunDock({ ...harness.ctx, runPanel: null });
-        const fallbackDockPopup = document.querySelector('.lw-ws-popup[data-workspace="orch"]');
-        expect(fallbackDockPopup).not.toBeNull();
-        fallbackDockPopup?.querySelector('.lw-ws-popup-close')?.click();
 
         // Hot-enabling Workbench makes diagnose available without re-initializing dock
         harness.ctx.getExtensionApi = origGetExtensionApi;

@@ -1,9 +1,6 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import lodash from 'lodash';
 import yaml from 'yaml';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
@@ -185,11 +182,6 @@ function createBeta1Harness() {
 }
 
 describe('v2.11.0-beta.1 legacy iteration preset preservation on backup and preset pack import', () => {
-    beforeEach(() => {
-        document.head.innerHTML = '';
-        document.body.innerHTML = '';
-    });
-
     afterEach(() => {
         delete globalThis.Luker;
         delete globalThis.lukerContext;

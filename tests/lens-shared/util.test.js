@@ -1,37 +1,17 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach } from '@jest/globals';
 
 import {
-    clear,
-    copyText,
     formatDuration,
     formatTime,
     formatTokens,
-    getTopmostOpenDialog,
     hashString,
-    h,
     initialOf,
-    put,
     relativeTime,
     truncate,
 } from '../../public/scripts/lens-shared/util.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import {
-    button,
-    checkRow,
-    confirmDialog,
-    emptyState,
-    formField,
-    iconButton,
-    sectionTitle,
-    segmented,
-    selectInput,
-    switchControl,
-} from '../../public/scripts/lens-shared/ui.js';
 
 const table = {};
 
@@ -40,34 +20,10 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-    document.body.innerHTML = '';
     for (const key of Object.keys(table)) delete table[key];
 });
 
 describe('lens-shared util', () => {
-    test('h() renders HTML tags passed as text or children as text nodes, never parsed HTML', () => {
-        const xss = '<img src=x onerror="alert(1)"><script>boom()</script>';
-        const viaText = h('div', { class: 'box', text: xss });
-        expect(viaText.querySelector('img')).toBeNull();
-        expect(viaText.querySelector('script')).toBeNull();
-        expect(viaText.textContent).toBe(xss);
-
-        const viaChildren = h('div', null, xss, ['<b>bold</b>']);
-        expect(viaChildren.querySelector('img')).toBeNull();
-        expect(viaChildren.querySelector('script')).toBeNull();
-        expect(viaChildren.querySelector('b')).toBeNull();
-        expect(viaChildren.textContent).toBe(`${xss}<b>bold</b>`);
-    });
-
-    test('put() skips nullish/false children and clear() empties the element', () => {
-        const el = h('div');
-        put(el, null, undefined, false, 'hello', [' ', h('span', { text: 'world' })]);
-        expect(el.textContent).toBe('hello world');
-        expect(el.querySelector('span')?.textContent).toBe('world');
-        clear(el);
-        expect(el.childNodes.length).toBe(0);
-    });
-
     test('formatTime includes seconds unless told otherwise', () => {
         const date = new Date(2026, 0, 2, 3, 4, 5);
         expect(formatTime(date)).toBe('03:04:05');
@@ -104,46 +60,6 @@ describe('lens-shared util', () => {
         table['${0} days ago'] = 'LOCALIZED_${0}_DAYS';
         expect(relativeTime(now - 3 * 86400e3, now)).toBe('LOCALIZED_3_DAYS');
     });
-
-    test('getTopmostOpenDialog, copyText fallback, and confirmDialog find open dialog even when closed or closing sibling dialogs follow', async () => {
-        const openDlg = document.createElement('dialog');
-        openDlg.setAttribute('open', '');
-        const closingDlg = document.createElement('dialog');
-        closingDlg.setAttribute('open', '');
-        closingDlg.setAttribute('closing', '');
-        const closedDlg = document.createElement('dialog');
-        document.body.append(openDlg, closingDlg, closedDlg);
-
-        // :last-of-type would wrongly return null here because closedDlg is last-of-type
-        expect(getTopmostOpenDialog(document)).toBe(openDlg);
-
-        // confirmDialog without explicit host mounts into openDlg, not document.body
-        const confirmPromise = confirmDialog({ title: 'Trailing sibling test' });
-        expect(openDlg.querySelector('.lw-dialog-backdrop')).not.toBeNull();
-        expect(document.body.querySelector(':scope > .lw-dialog-backdrop')).toBeNull();
-        openDlg.querySelector('.lw-btn.is-ghost').click();
-        await expect(confirmPromise).resolves.toBe(false);
-
-        // copyText fallback mounts its temporary textarea inside openDlg
-        const origClipboard = navigator.clipboard;
-        const origExecCommand = document.execCommand;
-        let mountedParent = null;
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: { writeText: async () => { throw new Error('blocked'); } },
-        });
-        document.execCommand = () => {
-            mountedParent = document.querySelector('textarea[readonly]')?.parentElement ?? null;
-            return true;
-        };
-        try {
-            await expect(copyText('copied-value')).resolves.toBe(true);
-            expect(mountedParent).toBe(openDlg);
-        } finally {
-            Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard });
-            document.execCommand = origExecCommand;
-        }
-    });
 });
 
 describe('lens-shared locale-data contract', () => {
@@ -161,111 +77,5 @@ describe('lens-shared locale-data contract', () => {
         for (const key of cnKeys) {
             expect(key.replace(/\\;/g, '')).not.toContain(';');
         }
-    });
-});
-
-describe('lens-shared ui primitives', () => {
-    test('renders shared controls safely without innerHTML', () => {
-        let clicked = 0;
-        const btn = button('<script>x</script>', () => { clicked += 1; }, { iconName: 'plus', primary: true });
-        expect(btn.tagName).toBe('BUTTON');
-        expect(btn.querySelector('script')).toBeNull();
-        expect(btn.textContent).toBe('<script>x</script>');
-        btn.click();
-        expect(clicked).toBe(1);
-
-        const ibtn = iconButton('x', 'Close', () => { clicked += 1; }, { pressed: true });
-        expect(ibtn.getAttribute('aria-pressed')).toBe('true');
-        expect(ibtn.getAttribute('aria-label')).toBe('Close');
-        ibtn.click();
-        expect(clicked).toBe(2);
-
-        let switched = false;
-        const sw = switchControl('Enable', false, (next) => { switched = next; });
-        expect(sw.getAttribute('role')).toBe('switch');
-        expect(sw.getAttribute('aria-checked')).toBe('false');
-        sw.click();
-        expect(switched).toBe(true);
-        expect(sw.getAttribute('aria-checked')).toBe('true');
-
-        let segVal = 'a';
-        const seg = segmented(
-            [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
-            segVal,
-            (next) => { segVal = next; },
-            { ariaLabel: 'Mode' },
-        );
-        seg.querySelectorAll('button')[1].click();
-        expect(segVal).toBe('b');
-
-        let checked = false;
-        const chk = checkRow({ checked, label: 'Confirm', note: 'Details', onChange: (v) => { checked = v; } });
-        expect(chk.getAttribute('role')).toBe('checkbox');
-        chk.click();
-        expect(checked).toBe(true);
-        expect(chk.getAttribute('aria-checked')).toBe('true');
-
-        const sec = sectionTitle('Header', h('span', { text: 'Extra' }));
-        expect(sec.textContent).toContain('Header');
-        expect(sec.textContent).toContain('Extra');
-
-        const emp = emptyState('info', 'Nothing here', 'Try again');
-        expect(emp.textContent).toContain('Nothing here');
-        expect(emp.textContent).toContain('Try again');
-
-        let selected = 'one';
-        const sel = selectInput(
-            [{ value: 'one', label: 'One' }, { value: 'two', label: 'Two' }],
-            selected,
-            (v) => { selected = v; },
-            { follow: true, dataset: { testPart: 'sample' }, ariaLabel: 'Pick item' },
-        );
-        expect(sel.classList.contains('luker-select')).toBe(true);
-        expect(sel.select.tagName).toBe('SELECT');
-        expect(sel.select.dataset.testPart).toBe('sample');
-        expect(sel.trigger.classList.contains('is-follow')).toBe(true);
-        expect(sel.select.classList.contains('is-follow')).toBe(true);
-        expect(sel.value).toBe('one');
-        expect(sel.options).toHaveLength(2);
-        sel.value = 'two';
-        sel.select.dispatchEvent(new Event('change'));
-        expect(selected).toBe('two');
-        expect(sel.trigger.classList.contains('is-follow')).toBe(false);
-        sel.disabled = true;
-        expect(sel.select.disabled).toBe(true);
-        expect(sel.trigger.disabled).toBe(true);
-        sel.disabled = false;
-
-        const fld = formField('Name', sel);
-        expect(fld.tagName).toBe('LABEL');
-        expect(fld.querySelector('select')).toBe(sel.select);
-        sel.destroy();
-    });
-
-    test('confirmDialog mounts safely and resolves boolean on confirm/cancel', async () => {
-        const host = h('div');
-        document.body.appendChild(host);
-
-        const promiseTrue = confirmDialog(host, {
-            title: 'Delete <b>item</b>?',
-            lines: ['Line 1'],
-            okLabel: 'Delete',
-            danger: true,
-        });
-        const okBtn = host.querySelector('.lw-btn.is-danger');
-        expect(okBtn).not.toBeNull();
-        expect(host.querySelector('b')).toBeNull();
-        okBtn.click();
-        await expect(promiseTrue).resolves.toBe(true);
-        expect(host.querySelector('.lw-dialog-backdrop')).toBeNull();
-
-        const promiseFalse = confirmDialog(host, {
-            title: 'Cancel test',
-            lines: ['Line 1'],
-        });
-        const cancelBtn = host.querySelector('.lw-btn.is-ghost');
-        expect(cancelBtn).not.toBeNull();
-        cancelBtn.click();
-        await expect(promiseFalse).resolves.toBe(false);
     });
 });

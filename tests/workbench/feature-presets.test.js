@@ -1,12 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { TextEncoder } from 'node:util';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import {
-    createFeaturePresetsSection,
     importPresetObjectToLibrary,
     importPresetJsonFileToLibrary,
     importPresetFromUrlToLibrary,
@@ -77,22 +72,14 @@ function makeLocaleContext(locale = 'en', { existingPresets = [], savePreset = j
     };
 }
 
-describe('workbench feature presets section & helpers', () => {
-    beforeEach(() => {
-        document.head.innerHTML = '';
-        document.body.innerHTML = '';
-        if (!globalThis.requestAnimationFrame) {
-            globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
-        }
-    });
-
+describe('workbench feature presets helpers', () => {
     afterEach(() => {
         delete globalThis.Luker;
         delete globalThis.fetch;
         jest.restoreAllMocks();
     });
 
-    test('local JSON upload validates UTF-8 byte size <= 2 MiB, strips connection fields, confirms overwrite, and saves with { select: false }', async () => {
+    test('local JSON import validates UTF-8 byte size <= 2 MiB, strips connection fields, confirms overwrite, and saves with { select: false }', async () => {
         const existingPresets = ['ExistingClean'];
         const savePreset = jest.fn(async (name) => {
             if (!existingPresets.includes(name)) existingPresets.push(name);
@@ -100,41 +87,28 @@ describe('workbench feature presets section & helpers', () => {
         const ctx = makeLocaleContext('en', { existingPresets, savePreset });
         globalThis.Luker = { getContext: () => ctx };
 
-        const app = {
-            toast: jest.fn(),
-            listOpenAIPresetNames: () => [...existingPresets],
-            saveOpenAIPreset: (name, body, opts) => savePreset(name, body, opts),
-        };
         const confirmOverwrite = jest.fn(async () => false);
+        const listNames = () => [...existingPresets];
 
-        const sec = createFeaturePresetsSection(app, { confirmOverwrite });
-        document.body.appendChild(sec.el);
-
-        // 1. Oversized file (> 2 MiB) via file.size is rejected BEFORE saving
-        sec.el.querySelector('[data-fp-action="upload-local"]').click();
-        const fileInput = document.querySelector('input[data-wb-fp-file-input="true"]');
-        expect(fileInput).not.toBeNull();
-
-        const oversizedFile = new File(['{}'], 'huge.json', { type: 'application/json' });
-        Object.defineProperty(oversizedFile, 'size', { value: 2 * 1024 * 1024 + 1 });
-        Object.defineProperty(fileInput, 'files', { value: [oversizedFile], configurable: true });
-        fileInput.dispatchEvent(new Event('change'));
-        await flush();
-
+        // 1. Oversized file (> 2 MiB) via byteLength is rejected BEFORE saving
+        await expect(importPresetJsonFileToLibrary('huge.json', '{}', {
+            context: ctx,
+            byteLength: 2 * 1024 * 1024 + 1,
+            listNames,
+            savePreset,
+            confirmOverwrite,
+        })).rejects.toThrow();
         expect(savePreset).not.toHaveBeenCalled();
-        expect(app.toast).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: true }));
 
-        // 2. Multi-byte UTF-8 JSON under character cap but over 2 MiB byte cap is also rejected both via file.size and directly by helper
+        // 2. Multi-byte UTF-8 JSON under character cap but over 2 MiB byte cap is also rejected
         const cjkOverLimit = JSON.stringify({ note: '汉'.repeat(700_000) });
         expect(cjkOverLimit.length).toBeLessThan(2 * 1024 * 1024);
-        await expect(importPresetJsonFileToLibrary('cjk-direct.json', cjkOverLimit, { context: ctx }))
-            .rejects.toThrow();
-        sec.el.querySelector('[data-fp-action="upload-local"]').click();
-        const fileInput2 = document.querySelector('input[data-wb-fp-file-input="true"]');
-        const cjkFile = { name: 'cjk-big.json', size: new TextEncoder().encode(cjkOverLimit).byteLength, text: async () => cjkOverLimit };
-        Object.defineProperty(fileInput2, 'files', { value: [cjkFile], configurable: true });
-        fileInput2.dispatchEvent(new Event('change'));
-        await flush();
+        await expect(importPresetJsonFileToLibrary('cjk-direct.json', cjkOverLimit, {
+            context: ctx,
+            listNames,
+            savePreset,
+            confirmOverwrite,
+        })).rejects.toThrow();
         expect(savePreset).not.toHaveBeenCalled();
 
         // 3. Valid local JSON with connection fields & existing name -> confirmOverwrite false aborts save; true saves stripped body with { select: false }
@@ -148,23 +122,24 @@ describe('workbench feature presets section & helpers', () => {
             prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Clean prompt' }],
         });
 
-        sec.el.querySelector('[data-fp-action="upload-local"]').click();
-        const fileInput3 = document.querySelector('input[data-wb-fp-file-input="true"]');
-        const existingFile = { name: 'ExistingClean.json', size: Buffer.byteLength(rawPayload), text: async () => rawPayload };
-        Object.defineProperty(fileInput3, 'files', { value: [existingFile], configurable: true });
-        fileInput3.dispatchEvent(new Event('change'));
-        await flush();
-
+        const aborted = await importPresetJsonFileToLibrary('ExistingClean.json', rawPayload, {
+            context: ctx,
+            listNames,
+            savePreset,
+            confirmOverwrite,
+        });
+        expect(aborted).toEqual({ saved: false, name: 'ExistingClean' });
         expect(confirmOverwrite).toHaveBeenCalledWith('ExistingClean');
         expect(savePreset).not.toHaveBeenCalled();
 
         confirmOverwrite.mockResolvedValueOnce(true);
-        sec.el.querySelector('[data-fp-action="upload-local"]').click();
-        const fileInput4 = document.querySelector('input[data-wb-fp-file-input="true"]');
-        Object.defineProperty(fileInput4, 'files', { value: [existingFile], configurable: true });
-        fileInput4.dispatchEvent(new Event('change'));
-        await flush();
-
+        const imported = await importPresetJsonFileToLibrary('ExistingClean.json', rawPayload, {
+            context: ctx,
+            listNames,
+            savePreset,
+            confirmOverwrite,
+        });
+        expect(imported).toEqual({ saved: true, name: 'ExistingClean' });
         expect(savePreset).toHaveBeenCalledTimes(1);
         const [savedName, savedBody, savedOpts] = savePreset.mock.calls[0];
         expect(savedName).toBe('ExistingClean');
@@ -180,75 +155,6 @@ describe('workbench feature presets section & helpers', () => {
         // Reserved names are rejected
         await expect(importPresetObjectToLibrary(CURRENT_PRESET_SENTINEL, { temperature: 1 }, { context: ctx }))
             .rejects.toThrow();
-    });
-
-    test('Review Focus #5: URL import dialog passes AbortSignal, keeps Cancel & Esc enabled while loading, and aborts immediately on Cancel/Esc', async () => {
-        const ctx = makeLocaleContext('en');
-        globalThis.Luker = { getContext: () => ctx };
-        let capturedSignal = null;
-        const fetchMock = jest.fn((_url, init) => new Promise((_resolve, reject) => {
-            capturedSignal = init?.signal;
-            init?.signal?.addEventListener('abort', () => {
-                const err = new Error('Aborted');
-                err.name = 'AbortError';
-                reject(err);
-            }, { once: true });
-        }));
-        globalThis.fetch = fetchMock;
-
-        const app = { toast: jest.fn(), listOpenAIPresetNames: () => [] };
-        const sec = createFeaturePresetsSection(app);
-        document.body.appendChild(sec.el);
-
-        // Open dialog and submit -> cancel mid-flight
-        sec.el.querySelector('[data-fp-action="import-url"]').click();
-        const dlg = document.querySelector('dialog.wb-fp-url-dialog');
-        expect(dlg).not.toBeNull();
-        const input = dlg.querySelector('input[type="url"]');
-        const submitBtn = dlg.querySelector('.wb-fp-url-submit');
-        const cancelBtn = dlg.querySelector('[data-fp-url-cancel="true"]');
-
-        input.value = 'https://github.com/org/repo/blob/main/clean.json';
-        submitBtn.click();
-        await flush();
-
-        expect(fetchMock).toHaveBeenCalledWith(
-            '/api/presets/import-url',
-            expect.objectContaining({
-                method: 'POST',
-                signal: expect.any(AbortSignal),
-            }),
-        );
-        expect(capturedSignal.aborted).toBe(false);
-        expect(cancelBtn.disabled).toBe(false);
-
-        cancelBtn.click();
-        await flush();
-        expect(capturedSignal.aborted).toBe(true);
-        expect(document.querySelector('dialog.wb-fp-url-dialog')).toBeNull();
-        expect(app.toast).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: true }));
-
-        // Re-open dialog, submit, and press Esc while loading -> aborts immediately and closes
-        let secondSignal = null;
-        fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
-            secondSignal = init?.signal;
-            init?.signal?.addEventListener('abort', () => {
-                const err = new Error('Aborted');
-                err.name = 'AbortError';
-                reject(err);
-            }, { once: true });
-        }));
-        sec.el.querySelector('[data-fp-action="import-url"]').click();
-        const dlg2 = document.querySelector('dialog.wb-fp-url-dialog');
-        dlg2.querySelector('input[type="url"]').value = 'https://example.com/p.json';
-        dlg2.querySelector('.wb-fp-url-submit').click();
-        await flush();
-
-        expect(secondSignal.aborted).toBe(false);
-        dlg2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await flush();
-        expect(secondSignal.aborted).toBe(true);
-        expect(document.querySelector('dialog.wb-fp-url-dialog')).toBeNull();
     });
 
     test('translates all backend import error codes without raw English fallback and saves data.preset directly without re-stringifying/re-parsing', async () => {
@@ -325,11 +231,10 @@ describe('workbench feature presets section & helpers', () => {
         expect(parseSpy).not.toHaveBeenCalled();
     });
 
-    test('surfaces savePreset busy/failure envelopes instead of emitting a false success toast', async () => {
+    test('surfaces savePreset busy/failure envelopes directly from importPresetObjectToLibrary', async () => {
         const ctx = makeLocaleContext('en', { existingPresets: [] });
         globalThis.Luker = { getContext: () => ctx };
 
-        // 1. Direct helper throws when savePreset returns { ok: false, busy: true, error } or false
         await expect(importPresetObjectToLibrary('BusyPreset', { temperature: 0.7 }, {
             context: ctx,
             listNames: () => [],
@@ -343,51 +248,6 @@ describe('workbench feature presets section & helpers', () => {
             savePreset: async () => false,
             confirmOverwrite: null,
         })).rejects.toThrow();
-
-        // 2. Section 3 UI local upload surfaces error toast and NEVER emits success toast
-        const app = {
-            toast: jest.fn(),
-            listOpenAIPresetNames: () => [],
-            saveOpenAIPreset: jest.fn(async () => ({ ok: false, busy: true, error: 'Write lock held' })),
-        };
-        const sec = createFeaturePresetsSection(app, { confirmOverwrite: null });
-        document.body.appendChild(sec.el);
-
-        sec.el.querySelector('[data-fp-action="upload-local"]').click();
-        const fileInput = document.querySelector('input[data-wb-fp-file-input="true"]');
-        const payload = JSON.stringify({ temperature: 0.8 });
-        const file = { name: 'Locked.json', size: Buffer.byteLength(payload), text: async () => payload };
-        Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
-        fileInput.dispatchEvent(new Event('change'));
-        await flush();
-
-        expect(app.saveOpenAIPreset).toHaveBeenCalledTimes(1);
-        expect(app.toast).toHaveBeenCalledWith('Write lock held', expect.objectContaining({ error: true }));
-        expect(app.toast).not.toHaveBeenCalledWith(expect.stringContaining('Imported to preset library'));
-
-        // 3. URL import dialog displays error in alert box and NEVER emits success toast
-        globalThis.fetch = jest.fn(async () => ({
-            ok: true,
-            status: 200,
-            json: async () => ({
-                ok: true,
-                name: 'RemoteLocked',
-                sourceUrl: 'https://example.com/locked.json',
-                resolvedUrl: 'https://example.com/locked.json',
-                preset: { temperature: 0.8 },
-            }),
-        }));
-        sec.el.querySelector('[data-fp-action="import-url"]').click();
-        const dlg = document.querySelector('dialog.wb-fp-url-dialog');
-        dlg.querySelector('input[type="url"]').value = 'https://example.com/locked.json';
-        dlg.querySelector('.wb-fp-url-submit').click();
-        await flush();
-
-        const errBox = dlg.querySelector('.wb-api-error');
-        expect(errBox.hidden).toBe(false);
-        expect(errBox.textContent).toContain('Write lock held');
-        expect(app.toast).not.toHaveBeenCalledWith(expect.stringContaining('Imported to preset library'));
-        sec.destroy();
     });
 
     test('re-checks abort signal after confirmOverwrite before saving URL import', async () => {

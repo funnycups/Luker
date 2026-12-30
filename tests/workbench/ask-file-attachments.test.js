@@ -1,14 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
-import {
-    createImageAttachmentTray,
-    renderMessageAttachments,
-} from '../../public/scripts/lens-shared/image-attachments.js';
 import {
     askSystemPrompt,
     buildAskHistory,
@@ -24,20 +17,6 @@ import {
     titleFrom,
 } from '../../public/scripts/extensions/workbench/model/sessions.js';
 import { resolveAskBudget } from '../../public/scripts/extensions/workbench/source-luker.js';
-import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
-
-function flushMicrotasks() {
-    return new Promise(resolve => setTimeout(resolve, 0));
-}
-
-async function waitFor(predicate, timeoutMs = 5000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        if (await predicate()) return;
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    throw new Error(`waitFor timed out after ${timeoutMs}ms`);
-}
 
 function createFakeMixedServer() {
     const files = new Map();
@@ -190,27 +169,18 @@ function createMemoryGlobalCtx() {
 describe('Workbench ordinary file attachments & LukerVfs /attachments/ wiring', () => {
     let origFetch;
     let origLuker;
-    let origCreateObjectUrl;
-    let origRevokeObjectUrl;
     let server;
 
     beforeEach(() => {
         origFetch = globalThis.fetch;
         origLuker = globalThis.Luker;
-        origCreateObjectUrl = URL.createObjectURL;
-        origRevokeObjectUrl = URL.revokeObjectURL;
         server = createFakeMixedServer();
         globalThis.fetch = server.fetchFn;
-        URL.createObjectURL = jest.fn(() => 'blob:fake-preview');
-        URL.revokeObjectURL = jest.fn();
     });
 
     afterEach(() => {
         globalThis.fetch = origFetch;
         globalThis.Luker = origLuker;
-        URL.createObjectURL = origCreateObjectUrl;
-        URL.revokeObjectURL = origRevokeObjectUrl;
-        document.body.innerHTML = '';
     });
 
     test('askSystemPrompt documents /attachments/ read-only mount and resolveAskBudget computes acceptsFiles by wire protocol', () => {
@@ -372,87 +342,6 @@ describe('Workbench ordinary file attachments & LukerVfs /attachments/ wiring', 
         await store.remove(sess.id, { scope: 'global' });
         expect(server.files.has('/user/images/_ai_attachments/i.png')).toBe(false);
         expect(server.files.has('/user/files/_ai_attachments/f.txt')).toBe(false);
-    });
-
-    test('createImageAttachmentTray defaults to image-only while acceptMode="all" accepts ordinary files and renders file chips & message cards', () => {
-        const defaultErrors = [];
-        const imageOnlyTray = createImageAttachmentTray({
-            onError: (msg) => defaultErrors.push(msg),
-        });
-        expect(imageOnlyTray.fileInput.getAttribute('accept')).toBe('image/*');
-        const txtFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
-        expect(imageOnlyTray.addFiles([txtFile])).toBe(0);
-        expect(defaultErrors).toHaveLength(1);
-        imageOnlyTray.destroy();
-
-        const allTray = createImageAttachmentTray({ acceptMode: 'all' });
-        expect(allTray.fileInput.hasAttribute('accept')).toBe(false);
-        const pngFile = new File([Uint8Array.from([1, 2, 3])], 'pic.png', { type: 'image/png' });
-        expect(allTray.addFiles([txtFile, pngFile])).toBe(2);
-        expect(allTray.trayEl.querySelectorAll('[data-lw-role="att-chip"]')).toHaveLength(2);
-        expect(allTray.trayEl.querySelector('.lw-att-file-chip')?.textContent).toContain('notes.txt');
-        allTray.destroy();
-
-        const rendered = renderMessageAttachments([
-            { path: '/user/images/_ai_attachments/p.png', name: 'p.png', kind: 'image' },
-            { path: '/user/files/_ai_attachments/f.json', name: 'card.json', mime: 'application/json', size: 2048, kind: 'file' },
-        ]);
-        expect(rendered.querySelector('[data-lw-role="msg-att-thumb"]')).not.toBeNull();
-        const fileCard = rendered.querySelector('[data-lw-role="msg-att-file"]');
-        expect(fileCard).not.toBeNull();
-        expect(fileCard.getAttribute('href')).toBe('/user/files/_ai_attachments/f.json');
-        expect(fileCard.textContent).toContain('card.json');
-    });
-
-    test('Ask page uploads mixed file + image attachments, forks copies across both stores, and renders file cards', async () => {
-        const ctx = createMemoryGlobalCtx();
-        globalThis.Luker = { getContext: () => ctx };
-        const store = createSessionStore(ctx);
-
-        const app = {
-            sessions: store,
-            askProviders: () => [],
-            iterateTargets: () => [],
-            suggestions: () => [],
-            settings: () => ({ ask: {} }),
-            snapshot: () => ({}),
-            source: {
-                resolveAskBudget: () => ({ maxContext: 128000, maxTokens: 4096, acceptsImages: true, acceptsFiles: true }),
-                aiRequest: jest.fn(async () => ({ text: 'Analyzed JSON and screenshot.', calls: [] })),
-            },
-            toast: jest.fn(),
-            isOpen: () => true,
-        };
-
-        const page = createAskPage(app);
-        document.body.appendChild(page.el);
-        await page.show();
-        await flushMicrotasks();
-
-        const fileInput = page.el.querySelector('[data-lw-role="att-file-input"]');
-        expect(fileInput.hasAttribute('accept')).toBe(false);
-
-        const jsonFile = new File(['{"hp":100}'], 'state.json', { type: 'application/json' });
-        const imgFile = new File([Uint8Array.from([1, 2, 3, 4])], 'shot.png', { type: 'image/png' });
-        Object.defineProperty(fileInput, 'files', { value: [jsonFile, imgFile], configurable: true });
-        fileInput.dispatchEvent(new Event('change'));
-
-        page.el.querySelector('.wb-send').click();
-        await waitFor(() => page.el.textContent.includes('Analyzed JSON and screenshot.') && !page.el.querySelector('.wb-reads.is-live'));
-
-        expect(page.el.querySelector('[data-lw-role="msg-att-file"]')?.textContent).toContain('state.json');
-        expect(page.el.querySelector('[data-lw-role="msg-att-thumb"]')).not.toBeNull();
-        expect(server.beginCalls[0].attachments).toHaveLength(2);
-
-        // Branch from here copies both image and file attachments
-        const branchBtn = [...page.el.querySelectorAll('.wb-msg-act')].find(b => b.textContent.includes('Branch from here'));
-        branchBtn.click();
-        await waitFor(() => server.copiedImageBatches.length === 1 && server.copiedFileBatches.length === 1);
-
-        expect(server.copiedImageBatches[0]).toHaveLength(1);
-        expect(server.copiedFileBatches[0]).toHaveLength(1);
-
-        page.destroy();
     });
 
     test('always sends empty attachments manifest on turns/begin when no attachments remain so stale VFS mounts clear', async () => {

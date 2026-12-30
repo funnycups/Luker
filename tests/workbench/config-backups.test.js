@@ -1,11 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, jest, test } from '@jest/globals';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
-import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
 import {
     deepStripSecrets,
     restoreObjectInPlace,
@@ -392,8 +388,7 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
         expect(imported.warnings.length).toBeGreaterThan(0);
     });
 
-    test('7. backup snapshots capture and restore workbench.uiMode, notify uiMode listeners / live shell, and roll back atomically on failure', async () => {
-        document.body.innerHTML = '';
+    test('7. backup snapshots capture and restore workbench.uiMode, notify uiMode listeners, and roll back atomically on failure', async () => {
         const h = createBackupHarness();
         const prevLuker = globalThis.Luker;
         globalThis.Luker = { getContext: () => h.ctx };
@@ -404,40 +399,19 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
         const simpleSnap = await h.manager.createManual('Simple UI Checkpoint');
         expect(simpleSnap.payload.workbench.uiMode).toBe('simple');
 
-        // Mount live Workbench and switch to advanced mode
-        const wb = mountWorkbench({
-            registry: h.registry,
-            source: {
-                getContext: () => h.ctx,
-                readSettings: () => h.ctx.extensionSettings.workbench,
-                writeSettings: (next) => { h.ctx.extensionSettings.workbench = next; },
-                readSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
-                subscribe: () => () => {},
-                listQuickFeatures: () => [],
-                describeModules: () => ({}),
-                readSimpleControls: () => ({ functionCalling: false, auxiliaryProfile: '', auxiliaryPreset: '' }),
-                setFunctionCalling: () => true,
-                hasEnabledRunPanelProducer: () => false,
-                moduleAlerts: () => [],
-            },
-            container: document.body,
-        });
         const uiModeEvents = [];
         const offUiMode = h.registry.onUiModeChange((next, prev) => uiModeEvents.push({ next, prev }));
 
         try {
             await h.registry.setUiMode('advanced', h.ctx);
-            await new Promise(r => setTimeout(r, 20));
-            expect(document.querySelector('.wbench')?.getAttribute('data-ui-mode')).toBe('advanced');
+            expect(h.registry.getUiMode(h.ctx)).toBe('advanced');
             uiModeEvents.length = 0;
 
-            // Restore snapshot -> workbench.uiMode reverts to 'simple' and live UI switches back
+            // Restore snapshot -> workbench.uiMode reverts to 'simple' and listeners receive change event
             await h.manager.restore(simpleSnap.id);
-            await new Promise(r => setTimeout(r, 20));
             expect(h.ctx.extensionSettings.workbench.uiMode).toBe('simple');
             expect(h.registry.getUiMode(h.ctx)).toBe('simple');
             expect(uiModeEvents).toContainEqual({ next: 'simple', prev: 'advanced' });
-            expect(document.querySelector('.wbench')?.getAttribute('data-ui-mode')).toBe('simple');
 
             // Failure during restore rolls back uiMode (including deleting uiMode when previously absent)
             const failing = createBackupHarness({ failSecondExtensionImport: true });
@@ -483,9 +457,7 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
             }
         } finally {
             offUiMode();
-            wb.close();
             globalThis.Luker = prevLuker;
-            document.body.innerHTML = '';
         }
     });
 

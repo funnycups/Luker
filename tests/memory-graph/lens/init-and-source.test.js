@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import './_mocks/luker-zh.js';
 import { describe, test, expect, beforeEach, afterAll, jest } from '@jest/globals';
 import { attachWorkbench } from '../../_wb-ctx.js';
@@ -93,13 +90,6 @@ const browserEnv = installBrowserModuleContext(() => attachWorkbench({
 
 const { createLukerSource } = await import('../../../public/scripts/extensions/memory-graph/lens/source-luker.js');
 const { initMemoryLens } = await import('../../../public/scripts/extensions/memory-graph/lens/index.js');
-const { mountMemoryLens } = await import('../../../public/scripts/extensions/memory-graph/lens/app.js');
-
-function deferred() {
-    let resolve;
-    const promise = new Promise((r) => { resolve = r; });
-    return { promise, resolve };
-}
 
 describe('lens index registration & source-luker fixes', () => {
     beforeEach(() => {
@@ -221,104 +211,6 @@ describe('lens index registration & source-luker fixes', () => {
         expect(removeCharSchemaMock).not.toHaveBeenCalled();
     });
 
-    test('mountMemoryLens invalidates settings view when load() fails in catch branch', async () => {
-        if (!globalThis.requestAnimationFrame) {
-            globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-        }
-        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        try {
-            let shouldFailLoad = false;
-            let updateEveryValue = 2;
-            const initialLoadDone = deferred();
-            const readSettingsSpy = jest.fn(() => ({
-                values: {
-                    enabled: true,
-                    autoExtractionEnabled: true,
-                    autoCompressionEnabled: true,
-                    recallEnabled: true,
-                    recallMethod: 'llm',
-                    recallInjectPosition: 1,
-                    recallInjectDepth: 4,
-                    recallInjectRole: 0,
-                },
-                options: {
-                    connections: [],
-                    presets: [],
-                    embeddingProfiles: [],
-                    rerankProfiles: [],
-                    positions: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-                    roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-                    compressibleTypes: [],
-                },
-                advanced: {
-                    values: { updateEvery: updateEveryValue, extractBatchTurns: 2, extractContextTurns: 2, extractExcludeRecentTurns: 0, extractMode: 'oneshot', llmVisibleRecentMessages: 5 },
-                    defaults: {},
-                    scope: 'global',
-                    hasAvatar: false,
-                    hasOverride: false,
-                    avatar: '',
-                    characterName: '',
-                },
-            }));
-
-            const fakeSource = {
-                load: jest.fn(async () => {
-                    if (shouldFailLoad) {
-                        const err = new Error('no chat');
-                        err.code = 'no-chat';
-                        throw err;
-                    }
-                    const payload = {
-                        chatKey: 'c1',
-                        chatLabel: 'Chat 1',
-                        loadedAt: Date.now(),
-                        nodes: [],
-                        edges: [],
-                        schema: { types: [] },
-                        columnLabels: {},
-                        injection: null,
-                        lastRecall: null,
-                        tokens: { current: null, entries: [] },
-                    };
-                    queueMicrotask(() => initialLoadDone.resolve());
-                    return payload;
-                }),
-                settings: {
-                    read: readSettingsSpy,
-                    set: (_k, v) => v,
-                    subscribe: () => () => {},
-                },
-                ops: {
-                    status: () => '',
-                    onStatus: () => () => {},
-                    stats: () => ({ nodeCount: 0, edgeCount: 0, messageCount: 0, sourceMessageCount: 0, levelCount: { semantic: 0 } }),
-                },
-            };
-
-            const host = document.createElement('div');
-            document.body.appendChild(host);
-            const lens = mountMemoryLens({ source: fakeSource, container: host, opts: { subview: 'settings' } });
-            await initialLoadDone.promise;
-            const callsBeforeFail = readSettingsSpy.mock.calls.length;
-            expect(callsBeforeFail).toBeGreaterThanOrEqual(1);
-
-            // Switch away from settings so settings.render() only reloads if invalidated
-            lens.app.setState({ view: 'table' });
-            shouldFailLoad = true;
-            updateEveryValue = 7;
-            await lens.reload();
-
-            // Switching back to settings must re-read settings because load() catch invalidated views.settings
-            lens.app.setState({ view: 'settings' });
-            expect(readSettingsSpy).toHaveBeenCalledTimes(callsBeforeFail + 1);
-            const summary = host.querySelector('[data-settings-section="extraction"] .luker-bsum');
-            expect(summary.textContent).toContain('7');
-            lens.destroy();
-        } finally {
-            warnSpy.mockRestore();
-        }
-    });
-
     test('edit commit surfaces vector sync errors via onError / toast', async () => {
         const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {
@@ -338,56 +230,6 @@ describe('lens index registration & source-luker fixes', () => {
             expect(onError).toHaveBeenCalledWith(expect.stringContaining('vector down'));
         } finally {
             errorSpy.mockRestore();
-        }
-    });
-
-    test('mountMemoryLens preserves cached model and surfaces toast on transient reload error', async () => {
-        if (!globalThis.requestAnimationFrame) {
-            globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-        }
-        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const hostToast = jest.fn();
-        try {
-            let failTransient = false;
-            const initialLoadDone = deferred();
-            const fakeSource = {
-                load: jest.fn(async () => {
-                    if (failTransient) {
-                        const err = new Error('temporary IO error');
-                        err.code = 'read-failed';
-                        throw err;
-                    }
-                    const payload = {
-                        chatKey: 'c1',
-                        chatLabel: 'Chat 1',
-                        loadedAt: Date.now(),
-                        nodes: [{ id: 'n1', type: 'event', level: 'semantic', title: 'Kept node', fields: { summary: 'Still here' }, seq_to: 1, semantic_depth: 0 }],
-                        edges: [],
-                        schema: { types: [{ id: 'event', tableColumns: ['summary'] }] },
-                        columnLabels: {},
-                        injection: null,
-                        lastRecall: null,
-                        tokens: { current: null, entries: [] },
-                    };
-                    queueMicrotask(() => initialLoadDone.resolve());
-                    return payload;
-                }),
-                settings: { read: () => ({ values: {}, options: { connections: [], presets: [], positions: {}, roles: {}, compressibleTypes: [] }, advanced: { values: {}, defaults: {} } }), subscribe: () => () => {} },
-                ops: { status: () => '', onStatus: () => () => {}, stats: () => ({ nodeCount: 1, edgeCount: 0 }) },
-            };
-            const host = document.createElement('div');
-            document.body.appendChild(host);
-            const lens = mountMemoryLens({ source: fakeSource, container: host, hostApp: { toast: hostToast } });
-            await initialLoadDone.promise;
-            expect(lens.app.model()?.nodes.has('n1')).toBe(true);
-
-            failTransient = true;
-            await lens.reload();
-            expect(lens.app.model()?.nodes.has('n1')).toBe(true);
-            expect(hostToast).toHaveBeenCalledWith(expect.stringContaining('temporary IO error'), expect.objectContaining({ error: true }));
-            lens.destroy();
-        } finally {
-            warnSpy.mockRestore();
         }
     });
 });

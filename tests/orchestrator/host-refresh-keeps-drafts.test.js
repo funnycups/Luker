@@ -1,5 +1,3 @@
-/** @jest-environment jsdom */
-
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';

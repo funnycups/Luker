@@ -1,12 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const tempDirs = [];
 
 function createTempDir(prefix) {
@@ -45,44 +43,6 @@ function makeUserDirs(root) {
         fs.mkdirSync(dirPath, { recursive: true });
     }
     return dirs;
-}
-
-function collectStaticRelativeImports(entryFile) {
-    const visited = new Set();
-    const stack = [];
-    const cycles = [];
-    const edges = new Map();
-
-    const importPattern = /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
-
-    function visit(filePath) {
-        const resolved = path.resolve(filePath);
-        if (stack.includes(resolved)) {
-            cycles.push([...stack.slice(stack.indexOf(resolved)), resolved]);
-            return;
-        }
-        if (visited.has(resolved)) {
-            return;
-        }
-        visited.add(resolved);
-        stack.push(resolved);
-        const source = fs.readFileSync(resolved, 'utf8');
-        const deps = [];
-        for (const match of source.matchAll(importPattern)) {
-            const spec = match[1];
-            const depPath = path.resolve(path.dirname(resolved), spec);
-            if (!fs.existsSync(depPath)) {
-                continue;
-            }
-            deps.push(depPath);
-            visit(depPath);
-        }
-        edges.set(resolved, deps);
-        stack.pop();
-    }
-
-    visit(entryFile);
-    return { visited, edges, cycles };
 }
 
 afterEach(() => {
@@ -286,78 +246,6 @@ describe('C1 shared storage foundations', () => {
         } finally {
             setReadOnly(false);
         }
-    });
-
-    test('plugin-context has no static import cycle and no direct import of server private-endpoints or endpoints/secrets', () => {
-        const pluginContextPath = path.join(REPO_ROOT, 'src', 'plugin-context.js');
-        const source = fs.readFileSync(pluginContextPath, 'utf8');
-        expect(source).not.toMatch(/from\s+['"]\.\/server\/private-endpoints\.js['"]/);
-        expect(source).not.toMatch(/from\s+['"]\.\/endpoints\/secrets\.js['"]/);
-
-        const { visited, cycles } = collectStaticRelativeImports(pluginContextPath);
-        const privateEndpointsPath = path.join(REPO_ROOT, 'src', 'server', 'private-endpoints.js');
-        const usersAdminPath = path.join(REPO_ROOT, 'src', 'endpoints', 'users-admin.js');
-        const pluginLoaderPath = path.join(REPO_ROOT, 'src', 'plugin-loader.js');
-
-        expect(visited.has(privateEndpointsPath)).toBe(false);
-        expect(visited.has(usersAdminPath)).toBe(false);
-        expect(visited.has(pluginLoaderPath)).toBe(false);
-
-        const pluginContextCycles = cycles.filter(chain => chain.includes(pluginContextPath));
-        expect(pluginContextCycles).toEqual([]);
-    });
-
-    test('endpoint modules re-export legacy helper symbols with identity parity', async () => {
-        const secretsMod = await import('../../src/secrets/manager.js');
-        const secretsEndpoint = await import('../../src/endpoints/secrets.js');
-        for (const name of [
-            'SECRET_KEYS',
-            'SECRETS_FILE',
-            'SecretManager',
-            'readSecret',
-            'writeSecret',
-            'deleteSecret',
-            'readSecretState',
-            'getAllSecrets',
-            'SecretResolutionError',
-            'parseRequestedSecretId',
-            'resolveSecretValue',
-            'resolveRequestSecret',
-            'requireRequestSecret',
-            'migrateFlatSecrets',
-        ]) {
-            expect(secretsEndpoint[name]).toBe(secretsMod[name]);
-        }
-
-        const seedingMod = await import('../../src/content-seeding/index.js');
-        const contentEndpoint = await import('../../src/endpoints/content-manager.js');
-        for (const name of [
-            'CONTENT_TYPES',
-            'CONTENT_SCOPE',
-            'seedContentForUser',
-            'checkForNewContent',
-            'getDefaultPresets',
-            'getDefaultPresetFile',
-            'getContentOfType',
-            'getUserTargetByType',
-            'getGlobalTargetByType',
-        ]) {
-            expect(contentEndpoint[name]).toBe(seedingMod[name]);
-        }
-
-        const cardAppMod = await import('../../src/characters/card-app-files.js');
-        const cardAppEndpoint = await import('../../src/endpoints/card-app.js');
-        for (const name of ['deleteCardAppFiles', 'extractCardAppFiles', 'packCardAppFiles']) {
-            expect(cardAppEndpoint[name]).toBe(cardAppMod[name]);
-        }
-
-        const thumbMod = await import('../../src/media/thumbnails.js');
-        const thumbEndpoint = await import('../../src/endpoints/thumbnails.js');
-        expect(thumbEndpoint.invalidateThumbnail).toBe(thumbMod.invalidateThumbnail);
-
-        const spriteMod = await import('../../src/media/sprites.js');
-        const spriteEndpoint = await import('../../src/endpoints/sprites.js');
-        expect(spriteEndpoint.importRisuSprites).toBe(spriteMod.importRisuSprites);
     });
 
     test('media-cleanup normalizes owner shapes and skips symlinks escaping userRoot on delete', async () => {

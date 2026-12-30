@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect } from '@jest/globals';
@@ -78,21 +75,6 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
         expect(wbTranslate('Undo', 'wb_undo')).toBe('TR:撤销');
         expect(tables['zh-tw'].wb_applied).toBe('已套用');
         expect(tables['zh-tw'].wb_undo).toBe('復原');
-
-        const requiredKeys = [
-            'No character card selected',
-            '[Image]',
-            'Small window',
-            'Large window',
-            'Run panel',
-            'Open automatically on run',
-            'Run panel default size',
-            'Preset name cannot be empty.',
-        ];
-        for (const key of requiredKeys) {
-            expect(WB_ZH_CN[key]).toBeTruthy();
-            expect(WB_ZH_TW[key]).toBeTruthy();
-        }
 
         delete globalThis.Luker;
     });

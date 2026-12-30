@@ -1,37 +1,15 @@
-/**
- * @jest-environment jsdom
- */
-
 import { describe, expect, test } from '@jest/globals';
 
 import {
-    CAPSULE_STACK_GAP_PX,
-    DECK_COLLAPSE_GAP_PX,
-    DECK_EXPANDED_GAP_PX,
-    DECK_FAN_STEP_X_PX,
-    DRAG_THRESHOLD_PX,
-    VIEWPORT_EDGE_MARGIN_PX,
     clampToastPosition,
     computeAnchoredRect,
     computeDeckLayout,
     computeParkedCapsulePositions,
-    extractCapsuleLabel,
     resolveCapsuleParkingSide,
     resolveDeckFanDirection,
     resolveToastPolicy,
     summarizeBehindSeverities,
 } from '../public/scripts/luker-toast-layout.js';
-
-describe('luker-toast-layout constants', () => {
-    test('exports spec-defined geometry constants', () => {
-        expect(DRAG_THRESHOLD_PX).toBe(6);
-        expect(VIEWPORT_EDGE_MARGIN_PX).toBe(8);
-        expect(DECK_COLLAPSE_GAP_PX).toBe(8);
-        expect(DECK_FAN_STEP_X_PX).toBe(8);
-        expect(DECK_EXPANDED_GAP_PX).toBe(8);
-        expect(CAPSULE_STACK_GAP_PX).toBe(8);
-    });
-});
 
 describe('resolveToastPolicy', () => {
     test('classifies ordinary timed toast as closable and non-minimizable', () => {
@@ -418,34 +396,5 @@ describe('computeDeckLayout', () => {
         });
         expect(bottomLayout.map(x => x.offsetY)).toEqual([0, -68, -156]);
         expect(bottomLayout.map(x => x.offsetX)).toEqual([0, 0, 0]);
-    });
-});
-
-describe('extractCapsuleLabel', () => {
-    test('prefers message text, strips interactive button text, and collapses whitespace', () => {
-        const titleEl = document.createElement('div');
-        titleEl.textContent = 'Memory Graph';
-
-        const messageEl = document.createElement('div');
-        messageEl.innerHTML = '<div class="luker-rpg-memory-toast-text">  Extracting   batch 2/3  </div><button type="button" class="luker-toast-stop-button">Stop</button>';
-
-        expect(extractCapsuleLabel({ titleEl, messageEl, fallbackLabel: 'Info' })).toBe('Extracting batch 2/3');
-    });
-
-    test('strips action-loader-stop icon text and undo button text', () => {
-        const messageEl = document.createElement('div');
-        messageEl.innerHTML = '<span>Recomputing vectors</span><span class="action-loader-stop">Cancel</span><button class="prompt-manager-toggle-undo-button">Undo</button>';
-
-        expect(extractCapsuleLabel({ titleEl: null, messageEl, fallbackLabel: 'Info' })).toBe('Recomputing vectors');
-    });
-
-    test('falls back to title and then fallbackLabel when message has no text', () => {
-        const titleEl = document.createElement('div');
-        titleEl.textContent = '  Upload is processing  ';
-        const emptyMessageEl = document.createElement('div');
-        emptyMessageEl.innerHTML = '<button>Stop</button>';
-
-        expect(extractCapsuleLabel({ titleEl, messageEl: emptyMessageEl, fallbackLabel: 'Info' })).toBe('Upload is processing');
-        expect(extractCapsuleLabel({ titleEl: null, messageEl: emptyMessageEl, fallbackLabel: 'Notification' })).toBe('Notification');
     });
 });

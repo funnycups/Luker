@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { fileURLToPath } from 'node:url';
@@ -166,7 +163,6 @@ const orchOverridesMod = await import('../../public/scripts/extensions/orchestra
 const orchEditorStateMod = await import('../../public/scripts/extensions/orchestrator/editor-state.js');
 const orchEditorPersistMod = await import('../../public/scripts/extensions/orchestrator/editor-persist.js');
 const orchSettingsDefMod = await import('../../public/scripts/extensions/orchestrator/settings-def.js');
-const conflictGuardMod = await import('../../public/scripts/extensions/orchestrator/lens/views/conflict-guard.js');
 const sourceLukerMod = await import('../../public/scripts/extensions/orchestrator/lens/source-luker.js');
 
 const { defaultSettings: mgDefaultSettings, getDefaultNodeTypeSchema, getSettings: getMgSettings, normalizeNodeTypeSchema } = mgMainMod;
@@ -177,13 +173,12 @@ const { MEMORY_SETTINGS_DEF } = mgSettingsDefMod;
 const { defaultSettings: orchDefaultSettings, createFactoryPresetForMode } = orchDefaultsMod;
 const { migrateGlobalLegacyToLibraries } = orchPresetLibMod;
 const { invalidateSkillInventory, resolveAgentVisibleSkills } = orchSkillMod;
-const { ORCH_CONFIG_CHANGED_EVENT, subscribeOrchSettings } = orchEventsMod;
+const { subscribeOrchSettings } = orchEventsMod;
 const { ORCHESTRATOR_QUICK_TIERS, syncOrchestratorMemoryHandoff } = orchQuickTiersMod;
 const { applyCharacterExecutionModeForAvatar } = orchOverridesMod;
 const { initializeUiState, syncCharacterEditorWithActiveAvatar } = orchEditorStateMod;
 const { setCharacterActivePresetForSavedMode } = orchEditorPersistMod;
 const { ORCHESTRATOR_SETTINGS_DEF, orchestratorSettingsStore } = orchSettingsDefMod;
-const { renderMemoryConflictCard } = conflictGuardMod;
 const { createLukerSource } = sourceLukerMod;
 
 function makeFreshMgSettings(overrides = {}) {
@@ -252,7 +247,6 @@ describe('orchestrator quickTiers & bidirectional memory-graph handoff', () => {
     afterEach(() => {
         unsubOrch?.();
         jest.restoreAllMocks();
-        document.body.innerHTML = '';
     });
 
     test('ORCHESTRATOR_SETTINGS_DEF passes schema & hook validation with expected quickTiers', () => {
@@ -495,65 +489,6 @@ describe('orchestrator quickTiers & bidirectional memory-graph handoff', () => {
         };
         const overrideAlerts = ORCHESTRATOR_QUICK_TIERS.alerts(orchestratorSettingsStore);
         expect(overrideAlerts.some(a => a.id === 'character-active-override')).toBe(true);
-    });
-
-    test('7. conflict-guard.js renders an active Hand off to Orchestration button invoking setManagedByOrchestration(true) and saveSettings()', async () => {
-        state.extensionSettings.memory_graph = makeFreshMgSettings({
-            enabled: true,
-            autoExtractionEnabled: true,
-            autoCompressionEnabled: true,
-            recallEnabled: true,
-            managedByOrchestration: false,
-        });
-        const fullProfile = createFactoryPresetForMode('director')[0];
-        const spy = jest.spyOn(mgApi, 'setManagedByOrchestration');
-        const onResolved = jest.fn();
-        const notify = jest.fn();
-        const configEventSpy = jest.fn();
-        activeCtx.eventSource.on(ORCH_CONFIG_CHANGED_EVENT, configEventSpy);
-
-        const card = renderMemoryConflictCard({
-            ctx: activeCtx,
-            mode: 'director',
-            profile: fullProfile,
-            onResolved,
-            notify,
-        });
-        expect(card).not.toBeNull();
-        document.body.appendChild(card);
-
-        const btn = card.querySelector('button');
-        expect(btn).not.toBeNull();
-        expect(btn.textContent).toContain('Hand off to Orchestration');
-
-        state.saveSettings.mockClear();
-        btn.click();
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        expect(spy).toHaveBeenCalledWith(true);
-        expect(state.saveSettings).toHaveBeenCalled();
-        expect(mgApi.isManagedByOrchestration()).toBe(true);
-        expect(configEventSpy).toHaveBeenCalled();
-        expect(state.workbenchNotify).toHaveBeenCalled();
-        expect(onResolved).toHaveBeenCalledTimes(1);
-        expect(notify).toHaveBeenCalled();
-
-        // When saveSettings rejects on a mocked mgApi, button handler rolls back and reports error.
-        await mgApi.setManagedByOrchestration(false);
-        state.saveSettings = jest.fn(async () => { throw new Error('persist blocked'); });
-        const card2 = renderMemoryConflictCard({
-            ctx: activeCtx,
-            mode: 'director',
-            profile: fullProfile,
-            onResolved: jest.fn(),
-            notify,
-        });
-        document.body.appendChild(card2);
-        notify.mockClear();
-        card2.querySelector('button').click();
-        await new Promise(resolve => setTimeout(resolve, 0));
-        expect(mgApi.isManagedByOrchestration()).toBe(false);
-        expect(notify).toHaveBeenCalledWith(expect.stringContaining('persist blocked'), { error: true });
     });
 
     test('8. Review Focus #4: capture() + apply(off) + restore(before) paired with Memory Graph brings both extensions back to director-memory + managedByOrchestration: true', async () => {

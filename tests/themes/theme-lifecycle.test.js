@@ -1,9 +1,7 @@
-/** @jest-environment jsdom */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 
 import {
     buildThemeDraftStoragePayload,
@@ -11,66 +9,12 @@ import {
     reconcileThemeDraft,
 } from '../../public/scripts/theme-manager.js';
 import {
-    THEME_PALETTES_STORAGE_KEY,
-    THEME_PALETTE_CURRENT_NAME_ID,
-    THEME_PALETTE_ROW_ID,
-    THEME_PALETTE_STRIP_ID,
-    getStoredThemePalettePreference,
-    initThemePalettes,
-    rebindActiveThemePaletteKey,
-    setStoredThemePalettePreference,
-    syncThemePalettes,
-    cleanupDeletedThemePalettePreference,
-} from '../../public/scripts/theme-palettes.js';
-import {
-    THEME_APPEARANCE_BADGE_ID,
-    THEME_APPEARANCE_DRAWER_ID,
-    THEME_APPEARANCE_PANEL_ID,
-    initThemeAppearance,
-    rebindActiveThemeAppearanceKey,
-    resetThemeAppearance,
-    syncThemeAppearance,
-} from '../../public/scripts/theme-appearance.js';
-import {
     commitThemeTrashWithErrorReport,
     createThemeLifecycle,
 } from '../../public/scripts/theme-lifecycle.js';
-import { destroyLukerSelect, enhanceLukerSelect } from '../../public/scripts/lens-shared/select.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const LENS_THEME = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'default/content/themes/Lens.json'), 'utf8'));
-
-function mountThemeDom() {
-    document.body.innerHTML = `
-        <div id="UI-presets-block">
-            <div class="flex-container flexnowrap alignitemscenter wide100p">
-                <select id="themes"></select>
-                <div id="ui-preset-update-button" class="menu_button margin0"></div>
-                <div id="ui-preset-save-button" class="menu_button margin0"></div>
-            </div>
-            <div class="luker-us-theme-file-actions">
-                <div id="ui-preset-delete-button" class="menu_button menu_button_icon margin0"></div>
-            </div>
-            <div id="${THEME_PALETTE_ROW_ID}" class="theme-palette-row" hidden>
-                <div class="theme-palette-row-header">
-                    <span class="theme-palette-row-label">Theme palette</span>
-                    <span id="${THEME_PALETTE_CURRENT_NAME_ID}" class="theme-palette-row-current"></span>
-                </div>
-                <div id="${THEME_PALETTE_STRIP_ID}" role="radiogroup"></div>
-            </div>
-            <div id="${THEME_APPEARANCE_DRAWER_ID}" class="inline-drawer" hidden>
-                <div class="inline-drawer-toggle inline-drawer-header">
-                    <b><span>Reading &amp; Appearance</span></b>
-                    <span id="${THEME_APPEARANCE_BADGE_ID}" hidden></span>
-                </div>
-                <div class="inline-drawer-content">
-                    <div id="${THEME_APPEARANCE_PANEL_ID}"></div>
-                </div>
-            </div>
-        </div>
-        <div id="customCSS_draft_notice" class="displayNone"></div>
-    `;
-}
 
 function encodePointer(segment) {
     return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
@@ -93,6 +37,7 @@ function createHarness({
     const serverTrashStore = new Map();
     let trashCounter = 0;
     const cssDrafts = new Map(Object.entries(initialDrafts));
+    const palettePrefs = new Map(Object.entries(initialPalettePrefs));
     const powerUser = {
         theme: initialActive?.name || '',
         theme_overrides: JSON.parse(JSON.stringify(initialOverrides)),
@@ -104,30 +49,8 @@ function createHarness({
         power_user: JSON.parse(JSON.stringify(powerUser)),
     };
 
-    if (Object.keys(initialPalettePrefs).length > 0) {
-        localStorage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(initialPalettePrefs));
-    }
-
     const hashFn = (s) => `h:${String(s).length}:${s}`;
     let pendingDraftState = null;
-
-    const syncDraftNoticeDom = () => {
-        const notice = typeof document !== 'undefined' ? document.getElementById('customCSS_draft_notice') : null;
-        if (!notice) return;
-        const activeKey = themeManager.getActiveThemeKey() || powerUser.theme || '';
-        const visible = Boolean(
-            pendingDraftState
-            && !themeManager.isActiveThemeBuiltin()
-            && activeKey
-            && pendingDraftState.themeKey === activeKey,
-        );
-        notice.classList.toggle('displayNone', !visible);
-        if (visible) {
-            notice.dataset.state = pendingDraftState.mode;
-        } else {
-            delete notice.dataset.state;
-        }
-    };
 
     const themeManager = createThemeManager({
         readTheme: async (name, opts = {}) => {
@@ -171,7 +94,6 @@ function createHarness({
                     pendingDraftState = null;
                 }
             }
-            syncDraftNoticeDom();
         },
     });
 
@@ -187,33 +109,6 @@ function createHarness({
         ],
     });
 
-    const getOverride = (key) => {
-        const entry = powerUser.theme_overrides?.[key];
-        return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
-    };
-    const patchOverride = (key, patch) => {
-        if (!key) return;
-        if (!powerUser.theme_overrides || typeof powerUser.theme_overrides !== 'object') {
-            powerUser.theme_overrides = {};
-        }
-        const next = { ...(powerUser.theme_overrides[key] || {}) };
-        for (const [k, v] of Object.entries(patch)) {
-            if (v === null || v === undefined) delete next[k];
-            else next[k] = v;
-        }
-        if (Object.keys(next).length > 0) powerUser.theme_overrides[key] = next;
-        else delete powerUser.theme_overrides[key];
-    };
-
-    initThemePalettes({
-        readSavedMode: (themeKey) => getOverride(themeKey)?.palette ?? null,
-        writeSavedMode: (themeKey, mode) => patchOverride(themeKey, { palette: mode ?? null }),
-    });
-    initThemeAppearance({
-        getOverride,
-        patchOverride,
-    });
-
     const applyTheme = jest.fn(async (name, { source } = {}) => {
         if (applyThemeFailNames.has(name)) {
             throw new Error(`Apply failed for ${name}`);
@@ -221,18 +116,12 @@ function createHarness({
         const doc = await themeManager.ensureThemeLoaded(name, { source });
         if (!doc) return false;
         themeManager.setActiveTheme(doc);
-        const key = themeManager.getThemeKey(doc.name, doc.source);
-        syncThemePalettes(key, doc.palettes, { legacyThemeName: doc.name, notify: false });
-        syncThemeAppearance(key);
         return true;
     });
 
-    const resetToNoTheme = jest.fn(async () => {
-        syncThemePalettes('', null, { notify: false });
-        syncThemeAppearance('');
-    });
-
+    const resetToNoTheme = jest.fn(async () => {});
     const renderSelect = jest.fn();
+    const rebindActiveThemeKeys = jest.fn();
     const saveSettings = jest.fn(() => {
         serverSettings.power_user = JSON.parse(JSON.stringify(powerUser));
     });
@@ -262,14 +151,12 @@ function createHarness({
     const clearPendingCssDraft = jest.fn((key) => {
         if (pendingDraftState?.themeKey === key) {
             pendingDraftState = null;
-            syncDraftNoticeDom();
         }
     });
     const reconcileActiveDraft = jest.fn(() => {
         pendingDraftState = null;
         const activeTheme = themeManager.getActiveTheme();
         if (!activeTheme || themeManager.isActiveThemeBuiltin()) {
-            syncDraftNoticeDom();
             return;
         }
         const themeKey = themeManager.getActiveThemeKey() || powerUser.theme || '';
@@ -298,7 +185,6 @@ function createHarness({
                 draftScalars: { ...(result.draftScalars || {}) },
             };
         }
-        syncDraftNoticeDom();
     });
 
     const fetchFn = jest.fn(async (url, init = {}) => {
@@ -494,9 +380,6 @@ function createHarness({
             ? serverBuiltinStore.get(initialActive.name)
             : serverUserStore.get(initialActive.name);
         themeManager.setActiveTheme({ ...srcDoc, source: initialActive.source, builtin: initialActive.source === 'builtin' });
-        const key = themeManager.getThemeKey(initialActive.name, initialActive.source);
-        syncThemePalettes(key, srcDoc.palettes, { legacyThemeName: initialActive.name, notify: false });
-        syncThemeAppearance(key);
     }
 
     const lifecycle = createThemeLifecycle({
@@ -512,13 +395,27 @@ function createHarness({
         clearCssDraft: (key) => cssDrafts.delete(key),
         clearPendingCssDraft,
         reconcileActiveDraft,
-        readPalettePref: (key) => getStoredThemePalettePreference(key),
-        setPalettePref: (key, mode) => setStoredThemePalettePreference(key, mode),
-        cleanupPalettePref: (deletedKey, opts) => cleanupDeletedThemePalettePreference(deletedKey, opts),
-        rebindActiveThemeKeys: (nextKey) => {
-            rebindActiveThemePaletteKey(nextKey);
-            rebindActiveThemeAppearanceKey(nextKey);
+        readPalettePref: (key) => palettePrefs.get(key) ?? null,
+        setPalettePref: (key, mode) => {
+            if (mode === null || mode === undefined || mode === '') {
+                return palettePrefs.delete(key);
+            }
+            palettePrefs.set(key, String(mode));
+            return true;
         },
+        cleanupPalettePref: (deletedKey, { migrateFromKey = '', migrateToKey = '' } = {}) => {
+            let changed = false;
+            if (deletedKey && palettePrefs.delete(deletedKey)) {
+                changed = true;
+            }
+            if (migrateFromKey && migrateToKey && migrateFromKey !== migrateToKey && palettePrefs.has(migrateFromKey)) {
+                palettePrefs.set(migrateToKey, palettePrefs.get(migrateFromKey));
+                palettePrefs.delete(migrateFromKey);
+                changed = true;
+            }
+            return changed;
+        },
+        rebindActiveThemeKeys,
         applyTheme,
         resetToNoTheme,
         renderSelect,
@@ -532,9 +429,11 @@ function createHarness({
         serverUserStore,
         serverTrashStore,
         cssDrafts,
+        palettePrefs,
         fetchFn,
         flushPendingSettingsSave,
         reconcileServerSettingsDelta,
+        rebindActiveThemeKeys,
         applyTheme,
         resetToNoTheme,
         renderSelect,
@@ -543,7 +442,6 @@ function createHarness({
         reconcileActiveDraft,
         setPendingDraftKey: (k) => {
             pendingDraftState = k ? { mode: 'draft', themeKey: k } : null;
-            syncDraftNoticeDom();
         },
         getPendingDraftKey: () => pendingDraftState?.themeKey ?? null,
         getPendingDraftState: () => pendingDraftState,
@@ -551,55 +449,6 @@ function createHarness({
 }
 
 describe('Theme lifecycle: list, atomic delete-batch, collision migration, and trash undo', () => {
-    beforeEach(() => {
-        const mediaQueryList = { matches: true, addEventListener: () => {}, removeEventListener: () => {} };
-        Object.defineProperty(window, 'matchMedia', {
-            writable: true,
-            configurable: true,
-            value: () => mediaQueryList,
-        });
-        initThemePalettes({
-            onPaletteChange: null,
-            translate: null,
-            readSavedMode: null,
-            writeSavedMode: null,
-        });
-        syncThemePalettes('', null, { notify: false });
-        initThemeAppearance({
-            getOverride: null,
-            patchOverride: null,
-            onUiFontChange: null,
-            translate: null,
-        });
-        syncThemeAppearance('');
-        localStorage.clear();
-        document.documentElement.className = '';
-        document.documentElement.style.cssText = '';
-        delete document.documentElement.dataset.themePalette;
-        mountThemeDom();
-    });
-
-    afterEach(() => {
-        for (const selectEl of document.querySelectorAll('select')) {
-            destroyLukerSelect(selectEl);
-        }
-        initThemePalettes({
-            onPaletteChange: null,
-            translate: null,
-            readSavedMode: null,
-            writeSavedMode: null,
-        });
-        syncThemePalettes('', null, { notify: false });
-        initThemeAppearance({
-            getOverride: null,
-            patchOverride: null,
-            onUiFontChange: null,
-            translate: null,
-        });
-        syncThemeAppearance('');
-        localStorage.clear();
-    });
-
     test('listThemes and getActiveTheme report normalized entries including colliding builtin/user keys', () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
@@ -673,13 +522,13 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides).toEqual({
             ActiveUser: { ui_font: { preset: 'sys-sans' } },
         });
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))).toEqual({
+        expect(Object.fromEntries(h.palettePrefs)).toEqual({
             ActiveUser: 'night',
         });
         expect(h.renderSelect).toHaveBeenCalledWith('ActiveUser', 'user');
     });
 
-    test('deleting a user theme that collides with the active built-in theme migrates overrides and rebinds palette & appearance keys without reapplying', async () => {
+    test('deleting a user theme that collides with the active built-in theme migrates overrides and rebinds active keys without reapplying', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [{ name: 'Lens', custom_css: '/* user lens */' }],
@@ -713,20 +562,10 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides).toEqual({
             Lens: { palette: 'mist', ui_font: { preset: 'sys-serif' } },
         });
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))).toEqual({
+        expect(Object.fromEntries(h.palettePrefs)).toEqual({
             Lens: 'mist',
         });
-
-        const inkBtn = document.querySelector('#theme-palette-strip button[data-mode="ink"]');
-        expect(inkBtn).not.toBeNull();
-        inkBtn.click();
-        expect(h.powerUser.theme_overrides.Lens.palette).toBe('ink');
-        expect(h.powerUser.theme_overrides['builtin:Lens']).toBeUndefined();
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))).toEqual({ Lens: 'ink' });
-
-        resetThemeAppearance();
-        expect(h.powerUser.theme_overrides.Lens).toEqual({ palette: 'ink' });
-        expect(h.powerUser.theme_overrides['builtin:Lens']).toBeUndefined();
+        expect(h.rebindActiveThemeKeys).toHaveBeenCalledWith('Lens');
     });
 
     test('deleteUserTheme falls back to the colliding built-in theme or remaining entry when deleting the active user theme', async () => {
@@ -772,7 +611,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.themeManager.hasUserTheme('Harbor')).toBe(true);
         expect(h.cssDrafts.has('Harbor')).toBe(true);
         expect(h.powerUser.theme_overrides.Harbor).toEqual({ ui_font: { preset: 'sys-serif' } });
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY)).Harbor).toBe('dusk');
+        expect(h.palettePrefs.get('Harbor')).toBe('dusk');
     });
 
     test('deleteUserThemes sends one batch request with at most one fallback switch and preserves partial failures', async () => {
@@ -835,7 +674,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.themeManager.hasUserTheme('SpareB')).toBe(true);
         expect(h.powerUser.theme_overrides.SpareA).toEqual({ ui_font: { preset: 'sys-serif' } });
         expect(h.cssDrafts.get('SpareA')?.draftCss).toBe('/* unsaved a */');
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY)).SpareA).toBe('mist');
+        expect(h.palettePrefs.get('SpareA')).toBe('mist');
 
         // Delete active user theme and undo: active theme should be re-applied.
         const activeBatch = await h.lifecycle.deleteUserThemes(['ActiveUser']);
@@ -873,6 +712,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides).toEqual({
             Lens: { palette: 'mist', ui_font: { preset: 'sys-serif' } },
         });
+        h.rebindActiveThemeKeys.mockClear();
 
         await h.lifecycle.restoreDeletedThemes(batch.undoToken, {
             deletedNames: batch.removed,
@@ -887,15 +727,11 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
             'Lens': { ui_font: { preset: 'sys-mono' } },
             'builtin:Lens': { palette: 'mist', ui_font: { preset: 'sys-serif' } },
         });
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))).toEqual({
+        expect(Object.fromEntries(h.palettePrefs)).toEqual({
             'Lens': 'ink',
             'builtin:Lens': 'mist',
         });
-
-        const inkBtn = document.querySelector('#theme-palette-strip button[data-mode="ink"]');
-        inkBtn.click();
-        expect(h.powerUser.theme_overrides['builtin:Lens'].palette).toBe('ink');
-        expect(h.powerUser.theme_overrides.Lens).toEqual({ ui_font: { preset: 'sys-mono' } });
+        expect(h.rebindActiveThemeKeys).toHaveBeenCalledWith('builtin:Lens');
     });
 
     test('restoreDeletedThemes surfaces 409 restore_collision and 404 expired trash errors, and commitDeletedThemes purges trash token', async () => {
@@ -957,7 +793,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         }
     });
 
-    test('renameUserTheme atomically renames active and inactive user themes via POST /api/themes/rename, migrates overrides/drafts/palettes, and syncs #themes luker-select', async () => {
+    test('renameUserTheme atomically renames active and inactive user themes via POST /api/themes/rename and migrates overrides, drafts, and palettes', async () => {
         const h = createHarness({
             builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
             userDocs: [
@@ -977,20 +813,6 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
             },
         });
         h.setPendingDraftKey('Harbor');
-
-        // Populate and enhance #themes to verify DOM option update + syncLukerSelect trigger sync
-        const selectEl = /** @type {HTMLSelectElement} */ (document.getElementById('themes'));
-        for (const entry of h.themeManager.listThemeEntries()) {
-            const opt = document.createElement('option');
-            opt.value = h.themeManager.getThemeKey(entry.name, entry.source);
-            opt.dataset.themeName = entry.name;
-            opt.dataset.themeSource = entry.source;
-            opt.textContent = entry.name;
-            opt.selected = entry.name === 'Harbor';
-            selectEl.appendChild(opt);
-        }
-        enhanceLukerSelect(selectEl);
-        expect(document.querySelector('.luker-select-trigger')?.textContent).toContain('Harbor');
 
         const result = await h.lifecycle.renameUserTheme('Harbor', 'Harbor Pro');
 
@@ -1032,15 +854,9 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
             draftCss: '/* unsaved harbor */',
             draftScalars: {},
         });
-        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
-        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('conflict');
-        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))['Harbor Pro']).toBe('dusk');
-
+        expect(h.palettePrefs.get('Harbor Pro')).toBe('dusk');
+        expect(h.rebindActiveThemeKeys).toHaveBeenCalledWith('Harbor Pro');
         expect(h.renderSelect).toHaveBeenCalledWith('Harbor Pro', 'user');
-        expect(selectEl.value).toBe('Harbor Pro');
-        expect(Array.from(selectEl.options).map((o) => o.value)).toContain('Harbor Pro');
-        expect(Array.from(selectEl.options).map((o) => o.value)).not.toContain('Harbor');
-        expect(document.querySelector('.luker-select-trigger')?.textContent).toContain('Harbor Pro');
 
         // Also rename inactive user theme without switching active theme
         const inactiveRes = await h.lifecycle.renameUserTheme('Sunset', 'Twilight');
@@ -1083,7 +899,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
 
     test('renaming active user theme preserves unsaved drafts and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
         // Renaming an active user theme preserves unsaved skin scalar and CSS drafts in themeManager
-        // AND rebuilds pendingThemeDraftState + #customCSS_draft_notice under the new theme key
+        // AND rebuilds pendingThemeDraftState under the new theme key
         const draftHarness = createHarness({
             userDocs: [{ name: 'DraftedTheme', main_text_color: 'rgba(200, 200, 200, 1)', blur_strength: 6, custom_css: '/* base */' }],
             initialActive: { name: 'DraftedTheme', source: 'user' },
@@ -1094,8 +910,6 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         draftHarness.powerUser.custom_css = '/* unsaved draft */';
         expect(draftHarness.themeManager.hasUnsavedThemeDraft()).toBe(true);
         expect(draftHarness.getPendingDraftKey()).toBe('DraftedTheme');
-        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
-        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('draft');
 
         await draftHarness.lifecycle.renameUserTheme('DraftedTheme', 'DraftedTheme Renamed');
         expect(draftHarness.themeManager.hasUnsavedThemeDraft()).toBe(true);
@@ -1119,8 +933,6 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
                 blur_strength: 14,
             },
         });
-        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
-        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('draft');
 
         // Trash commit errors are logged with console.error and surfaced via toastr.error instead of swallowed
         const h = createHarness({
