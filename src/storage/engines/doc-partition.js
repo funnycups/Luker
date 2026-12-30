@@ -372,7 +372,8 @@ export function rebaseBodyPatchOpsForSuffix(ops, offset) {
 }
 
 /**
- * Splits a settings root object into normalized `(section, entryKey, docJson)` rows.
+ * Splits a settings root object into normalized rows without serializing values.
+ * Values are borrowed from the source document and must not be mutated.
  *
  * Rules:
  * - Every top-level key other than `extension_settings` lives in `section = ''`.
@@ -384,9 +385,9 @@ export function rebaseBodyPatchOpsForSuffix(ops, offset) {
  *   stored directly in `(section = '', entryKey = 'extension_settings')`.
  *
  * @param {Record<string, unknown>} doc
- * @returns {Array<{ section: string, entryKey: string, docJson: string }>}
+ * @returns {Array<{ section: string, entryKey: string, doc: unknown }>}
  */
-export function splitSettingsDocument(doc) {
+export function settingsValueRows(doc) {
     if (!isPlainObject(doc)) {
         return [];
     }
@@ -399,14 +400,14 @@ export function splitSettingsDocument(doc) {
                 rows.push({
                     section: SETTINGS_ROOT_SECTION,
                     entryKey: SETTINGS_EXT_SECTION,
-                    docJson: '{}',
+                    doc: {},
                 });
             } else {
                 for (const [extKey, extVal] of extEntries) {
                     rows.push({
                         section: SETTINGS_EXT_SECTION,
                         entryKey: extKey,
-                        docJson: JSON.stringify(extVal),
+                        doc: extVal,
                     });
                 }
             }
@@ -415,10 +416,17 @@ export function splitSettingsDocument(doc) {
         rows.push({
             section: SETTINGS_ROOT_SECTION,
             entryKey: key,
-            docJson: JSON.stringify(value),
+            doc: value,
         });
     }
     return rows;
+}
+
+/** Materialize wire-format rows only for engines that store partitions separately. */
+export function splitSettingsDocument(doc) {
+    return settingsValueRows(doc).map(({ section, entryKey, doc: value }) => ({
+        section, entryKey, docJson: JSON.stringify(value),
+    }));
 }
 
 /**

@@ -102,6 +102,29 @@ describe('settings domain service', () => {
         expect(JSON.parse(raw)).toEqual({ user_name: 'FreshUser' });
     });
 
+    testWithResources('large autosave compares exact bytes across Unicode chunk boundaries', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
+        const owner = ownerOf(h);
+        const prefix = JSON.stringify({ script: '' }, null, 4).indexOf('""') + 1;
+        const script = 'a'.repeat(65535 - prefix) + '🌐' + '界'.repeat(70000) + 'a';
+        const original = JSON.stringify({ script }, null, 4);
+        const previous = settingsEndpoint.getSettingsBackupFilePrefix(h.handle) + '20000101-000000.json';
+        fs.mkdirSync(h.dirs.backups, { recursive: true });
+        fs.writeFileSync(path.join(h.dirs.backups, previous), original);
+        await saveSettings(owner, { script });
+        await flushSettingsBackups(h.dirs.root);
+        expect(await listSettingsSnapshots(owner)).toHaveLength(1);
+
+        const changed = script.slice(0, -1) + 'b';
+        await saveSettings(owner, { script: changed });
+        await flushSettingsBackups(h.dirs.root);
+        const snapshots = await listSettingsSnapshots(owner);
+        expect(snapshots).toHaveLength(2);
+        expect(await loadSettingsSnapshot(owner, previous)).toBe(original);
+        const latest = snapshots.find(s => s.name !== previous);
+        expect(JSON.parse(await loadSettingsSnapshot(owner, latest.name))).toEqual({ script: changed });
+    });
+
     testWithResources('resetSettings and POST /api/users/reset-settings reset DB settings in SQLite mode', async (scope) => {
         const h = await makeEndpointHarness({
             scope,
