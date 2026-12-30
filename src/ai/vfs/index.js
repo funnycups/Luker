@@ -1,11 +1,11 @@
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { InMemoryFs } from 'just-bash';
 
 import { PUBLIC_DIRECTORIES } from '../../constants.js';
+import { serverDirectory } from '../../server-directory.js';
 import { encodeScopePath } from '../../skills/scope.js';
 import { normalizeExtKeyForMatch } from './extension-skills.js';
 import { getChat, getChatState } from '../../chats/service.js';
@@ -171,8 +171,7 @@ import {
 
 export { withOwnerVfsWriteLock, withVfsPersistentWrite };
 
-const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, '..', '..', '..');
+const DEFAULT_REPO_ROOT = serverDirectory;
 const serverVersionCache = new Map();
 
 function readServerVersionForRoot(repoRoot) {

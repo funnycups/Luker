@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
 import getPublicLibConfig, { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
@@ -126,7 +125,7 @@ function resolveAppVersionSync() {
     return cachedAppVersion;
 }
 
-const BUILDER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const BUILDER_DIR = path.join(serverDirectory, 'src', 'frontend-bundles');
 export const BUILDER_SOURCE_FILES = Object.freeze([
     path.join(serverDirectory, 'package.json'),
     path.join(serverDirectory, 'package-lock.json'),

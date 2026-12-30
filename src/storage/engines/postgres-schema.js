@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { serverDirectory } from '../../server-directory.js';
 import { runMigrations } from './schema-runner.js';
 import { parseChatDocument } from './chat-record.js';
 import {
@@ -10,8 +10,7 @@ import {
 
 export const CURRENT_SCHEMA_VERSION = 3;
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
+const MIGRATIONS_DIR = path.join(serverDirectory, 'src', 'storage', 'engines', 'migrations');
 
 const META_TABLE = `CREATE TABLE IF NOT EXISTS _storage_meta (
     "key" VARCHAR(128) NOT NULL,

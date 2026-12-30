@@ -1,10 +1,13 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { getNativeGit } from '../../../native/sync-git.js';
+import { serverDirectory } from '../../../server-directory.js';
 import { syncError } from '../../errors.js';
 import { decryptObject, encryptObject } from './crypto.js';
 
-const WORKER_URL = new URL('./verify-worker.js', import.meta.url);
+const WORKER_URL = pathToFileURL(path.join(serverDirectory, 'src', 'sync', 'backends', 's3', 'verify-worker.js'));
 
 let worker = null;
 let nextId = 1;

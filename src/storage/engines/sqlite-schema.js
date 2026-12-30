@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { serverDirectory } from '../../server-directory.js';
 import { runMigrationsSync } from './schema-runner.js';
 import { parseChatDocument } from './chat-record.js';
 import {
@@ -10,8 +10,7 @@ import {
 
 export const CURRENT_SCHEMA_VERSION = 3;
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
+const MIGRATIONS_DIR = path.join(serverDirectory, 'src', 'storage', 'engines', 'migrations');
 
 /**
  * Migrates a v2 SQLite database in-place to v3 using standard 12-step table

@@ -737,7 +737,7 @@ describe('stage-mobile-runtime', () => {
         expect(fs.existsSync(path.join(androidOut, 'node_modules', 'lodash'))).toBe(false);
     });
 
-    test('bundleMobileServer bundles server entries, aligns relative paths, and emits explicit unavailability errors on jitless/mobile', async () => {
+    test('bundleMobileServer bundles server entries including lazy chunks anchored on serverDirectory and emits explicit unavailability errors on jitless/mobile', async () => {
         const repoRoot = makeTempDir('luker-bundle-server-repo-');
         const outDir = makeTempDir('luker-bundle-server-out-');
         tempDirs.push(repoRoot, outDir);
@@ -746,15 +746,13 @@ describe('stage-mobile-runtime', () => {
         fs.writeFileSync(path.join(repoRoot, 'server.js'), [
             'import { serverDirectory } from "./src/server-directory.js";',
             'import { cliTag } from "./src/command-line.js";',
-            'import { mainInfo } from "./src/server-main.js";',
+            'import { loadMainInfo } from "./src/server-main.js";',
+            'const mainInfo = await loadMainInfo();',
             'console.log(JSON.stringify({ serverDirectory, cliTag, ...mainInfo }));',
         ].join('\n'));
         fs.writeFileSync(path.join(repoRoot, 'plugins.js'), [
-            'import path from "node:path";',
-            'import { fileURLToPath } from "node:url";',
             'import { serverDirectory } from "./src/server-directory.js";',
-            'const __dirname = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));',
-            'console.log(JSON.stringify({ pluginsDir: __dirname, serverDirectory }));',
+            'console.log(JSON.stringify({ pluginsDir: serverDirectory, serverDirectory }));',
         ].join('\n'));
 
         const writeSrc = (rel, content) => {
@@ -768,26 +766,34 @@ describe('stage-mobile-runtime', () => {
             'export const serverDirectory = path.dirname(import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url)));',
         ].join('\n'));
         writeSrc('command-line.js', 'export const cliTag = "cli-ok";\n');
+        writeSrc('util/version-detect.js', [
+            'import path from "node:path";',
+            'import { createRequire } from "node:module";',
+            'import { serverDirectory } from "../server-directory.js";',
+            'const require = createRequire(import.meta.url);',
+            'export const packageJson = require(path.join(serverDirectory, "package.json"));',
+        ].join('\n'));
+        writeSrc('endpoints/ai.js', [
+            'import { packageJson } from "../util/version-detect.js";',
+            'export const aiServerVersion = typeof packageJson?.version === "string" ? packageJson.version.trim() : "";',
+        ].join('\n'));
         writeSrc('storage/engines/sqlite-schema.js', [
             'import path from "node:path";',
-            'import { fileURLToPath } from "node:url";',
-            'const __dirname = path.dirname(fileURLToPath(import.meta.url));',
-            'const MIGRATIONS_DIR = path.join(__dirname, \'migrations\');',
-            'export const sqliteMigrationsDir = MIGRATIONS_DIR;',
+            'import { serverDirectory } from "../../server-directory.js";',
+            'export const sqliteMigrationsDir = path.join(serverDirectory, "src", "storage", "engines", "migrations");',
         ].join('\n'));
         writeSrc('storage/engines/migrations/sqlite/0001-initial.sql', 'SELECT 1;\n');
         writeSrc('tokenizers/sample.json', '{}\n');
         writeSrc('sync/backends/s3/verify-runner.js', [
-            'const WORKER_URL = new URL(\'./verify-worker.js\', import.meta.url);',
-            'export const workerUrlHref = WORKER_URL.href;',
+            'import path from "node:path";',
+            'import { pathToFileURL } from "node:url";',
+            'import { serverDirectory } from "../../../server-directory.js";',
+            'export const workerUrlHref = pathToFileURL(path.join(serverDirectory, "src", "sync", "backends", "s3", "verify-worker.js")).href;',
         ].join('\n'));
         writeSrc('sync/backends/s3/verify-worker.js', 'export const workerReady = true;\n');
         writeSrc('ai/vfs/index.js', [
-            'import path from "node:path";',
-            'import { fileURLToPath } from "node:url";',
-            'const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));',
-            'const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, \'..\', \'..\', \'..\');',
-            'export const vfsRepoRoot = DEFAULT_REPO_ROOT;',
+            'import { serverDirectory } from "../../server-directory.js";',
+            'export const vfsRepoRoot = serverDirectory;',
         ].join('\n'));
         writeSrc('server-main.js', [
             'import Database from "better-sqlite3";',
@@ -795,11 +801,14 @@ describe('stage-mobile-runtime', () => {
             'import { sqliteMigrationsDir } from "./storage/engines/sqlite-schema.js";',
             'import { workerUrlHref } from "./sync/backends/s3/verify-runner.js";',
             'import { vfsRepoRoot } from "./ai/vfs/index.js";',
-            'let sqliteErr = null;',
-            'try { new Database(":memory:"); } catch (e) { sqliteErr = e.message; }',
-            'let transformersErr = null;',
-            'try { pipeline("feature-extraction"); } catch (e) { transformersErr = e.message; }',
-            'export const mainInfo = { sqliteMigrationsDir, workerUrlHref, vfsRepoRoot, sqliteErr, transformersErr };',
+            'export async function loadMainInfo() {',
+            '  const { aiServerVersion } = await import("./endpoints/ai.js");',
+            '  let sqliteErr = null;',
+            '  try { new Database(":memory:"); } catch (e) { sqliteErr = e.message; }',
+            '  let transformersErr = null;',
+            '  try { pipeline("feature-extraction"); } catch (e) { transformersErr = e.message; }',
+            '  return { sqliteMigrationsDir, workerUrlHref, vfsRepoRoot, aiServerVersion, sqliteErr, transformersErr };',
+            '}',
         ].join('\n'));
 
         const stats = await bundleMobileServer({
@@ -812,11 +821,13 @@ describe('stage-mobile-runtime', () => {
         expect(fs.existsSync(path.join(outDir, 'src', 'storage', 'engines', 'migrations', 'sqlite', '0001-initial.sql'))).toBe(true);
         expect(fs.existsSync(path.join(outDir, 'src', 'tokenizers', 'sample.json'))).toBe(true);
         expect(fs.existsSync(path.join(outDir, 'src', 'sync', 'backends', 's3', 'verify-worker.js'))).toBe(true);
+        expect(fs.readdirSync(path.join(outDir, 'src')).some(f => f.startsWith('_chunk-ai-'))).toBe(true);
 
         const realOutDir = fs.realpathSync(outDir);
         const serverOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'server.js')], { encoding: 'utf8' }));
         expect(fs.realpathSync(serverOut.serverDirectory)).toBe(realOutDir);
         expect(serverOut.cliTag).toBe('cli-ok');
+        expect(serverOut.aiServerVersion).toBe('2.11.0');
         expect(fs.realpathSync(serverOut.sqliteMigrationsDir)).toBe(path.join(realOutDir, 'src', 'storage', 'engines', 'migrations'));
         expect(fs.realpathSync(serverOut.vfsRepoRoot)).toBe(realOutDir);
         expect(serverOut.workerUrlHref.endsWith('/src/sync/backends/s3/verify-worker.js')).toBe(true);
@@ -826,5 +837,40 @@ describe('stage-mobile-runtime', () => {
         const pluginsOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'plugins.js')], { encoding: 'utf8' }));
         expect(fs.realpathSync(pluginsOut.pluginsDir)).toBe(realOutDir);
         expect(fs.realpathSync(pluginsOut.serverDirectory)).toBe(realOutDir);
+    });
+
+    test('bundleMobileServer rejects module-relative import.meta path resolution in bundled repository modules', async () => {
+        const repoRoot = makeTempDir('luker-bundle-guard-repo-');
+        const outDir = makeTempDir('luker-bundle-guard-out-');
+        tempDirs.push(repoRoot, outDir);
+
+        fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ name: 'luker', type: 'module', version: '2.11.0' }));
+        fs.writeFileSync(path.join(repoRoot, 'server.js'), 'import "./src/server-main.js";\n');
+        fs.writeFileSync(path.join(repoRoot, 'plugins.js'), 'import { serverDirectory } from "./src/server-directory.js"; export { serverDirectory };\n');
+
+        const writeSrc = (rel, content) => {
+            const full = path.join(repoRoot, 'src', rel);
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, content);
+        };
+        writeSrc('server-directory.js', [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'export const serverDirectory = path.dirname(import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url)));',
+        ].join('\n'));
+        writeSrc('command-line.js', 'export const ok = true;\n');
+        writeSrc('sync/backends/s3/verify-worker.js', 'export const ok = true;\n');
+        writeSrc('endpoints/bad.js', [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'export const badRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");',
+        ].join('\n'));
+        writeSrc('server-main.js', 'export const load = () => import("./endpoints/bad.js");\n');
+
+        await expect(bundleMobileServer({
+            repoRoot,
+            outputDir: outDir,
+            target: 'harmony',
+        })).rejects.toThrow(/src\/endpoints\/bad\.js.*line 3/);
     });
 });

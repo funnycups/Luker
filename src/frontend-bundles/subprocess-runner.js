@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
+import { serverDirectory } from '../server-directory.js';
 import { resolveCachedFrontendBuild } from './index.js';
 
-const WORKER_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'build-worker.js');
+const WORKER_SCRIPT_PATH = path.join(serverDirectory, 'src', 'frontend-bundles', 'build-worker.js');
 
 const DENO_WORKER_FLAGS = Object.freeze([
     'run',
