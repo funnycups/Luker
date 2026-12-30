@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import process from 'node:process';
 import http from 'node:http';
 import https from 'node:https';
@@ -28,6 +29,8 @@ const requestProxyAgents = new Map();
 const pacProxyAgents = new Map();
 let requestProxyKeepAlive = false;
 let globalProxyUrl = '';
+/** @type {(() => string) | null} */
+let globalProxyUrlResolver = null;
 /** @type {((url: string) => string | Promise<string>) | null} */
 let systemProxyResolver = null;
 /** @type {((url: string) => string | Promise<string>) | null} */
@@ -704,12 +707,82 @@ export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = fals
 }
 
 /**
- * The global proxy configured at startup. The inspector reports it so a
+ * The active global or host system proxy. The inspector reports it so a
  * request's route can be explained after the fact.
  * @returns {{ enabled: boolean, url: string }}
  */
 export function getGlobalProxyInfo() {
-    return { enabled: Boolean(globalProxyUrl), url: globalProxyUrl };
+    const activeUrl = globalProxyUrlResolver ? globalProxyUrlResolver() : globalProxyUrl;
+    return { enabled: Boolean(activeUrl), url: activeUrl };
+}
+
+/**
+ * Creates a stat-cached reader for a host-maintained JSON file carrying live
+ * OS system proxy state (`{ "url": string, "bypass": string[] }`).
+ * Re-reads whenever `ino`, `mtimeMs`, `ctimeMs`, or `size` changes so atomic
+ * rename replacements take effect immediately without restarting the server.
+ * @param {string} filePath
+ * @returns {() => { url: string, bypass: string[] }}
+ */
+function createSystemProxyFileReader(filePath) {
+    /** @type {{ ino: number, mtimeMs: number, ctimeMs: number, size: number, snapshot: { url: string, bypass: string[] } } | null} */
+    let cached = null;
+    /** @type {{ url: string, bypass: string[] }} */
+    const emptySnapshot = Object.freeze({ url: '', bypass: [] });
+
+    return () => {
+        let stat;
+        try {
+            stat = fs.statSync(filePath);
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                cached = null;
+                return emptySnapshot;
+            }
+            console.error(color.red(LOG_HEADER), `Failed to stat system proxy file ${filePath}:`, redactError(error));
+            return cached ? cached.snapshot : emptySnapshot;
+        }
+
+        if (
+            cached
+            && cached.ino === stat.ino
+            && cached.mtimeMs === stat.mtimeMs
+            && cached.ctimeMs === stat.ctimeMs
+            && cached.size === stat.size
+        ) {
+            return cached.snapshot;
+        }
+
+        try {
+            const rawText = fs.readFileSync(filePath, 'utf8').trim();
+            if (!rawText) {
+                const snapshot = emptySnapshot;
+                cached = { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, snapshot };
+                return snapshot;
+            }
+            const parsed = JSON.parse(rawText);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Expected a JSON object');
+            }
+            const rawUrl = String(parsed.url ?? '').trim();
+            let validUrl = '';
+            if (rawUrl) {
+                const validated = isValidUrl(rawUrl) ? validateSupportedProxyUrl(rawUrl) : '';
+                if (!validated) {
+                    console.error(color.red(LOG_HEADER), 'Invalid proxy URL in system proxy file:', sanitizeUrl(rawUrl));
+                } else {
+                    validUrl = validated;
+                }
+            }
+            const bypass = parseProxyBypassList(parsed.bypass);
+            const snapshot = Object.freeze({ url: validUrl, bypass });
+            cached = { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, snapshot };
+            return snapshot;
+        } catch (error) {
+            console.error(color.red(LOG_HEADER), `Failed to read system proxy file ${filePath}:`, redactError(error));
+            return cached ? cached.snapshot : emptySnapshot;
+        }
+    };
 }
 
 /**
@@ -991,6 +1064,7 @@ export function captureRequestProxyState() {
         httpAgent: http.globalAgent,
         httpsAgent: https.globalAgent,
         globalProxyUrl,
+        globalProxyUrlResolver,
         activeGlobalProxyResolver,
         installedGlobalProxyAgent,
         savedAmbientProxyEnv: { ...savedAmbientProxyEnv },
@@ -1039,6 +1113,7 @@ export function restoreRequestProxyState(snapshot) {
     http.globalAgent = snapshot.httpAgent;
     https.globalAgent = snapshot.httpsAgent;
     globalProxyUrl = snapshot.globalProxyUrl;
+    globalProxyUrlResolver = snapshot.globalProxyUrlResolver ?? null;
     activeGlobalProxyResolver = snapshot.activeGlobalProxyResolver;
     installedGlobalProxyAgent = snapshot.installedGlobalProxyAgent ?? null;
     savedAmbientProxyEnv = snapshot.savedAmbientProxyEnv
@@ -1197,14 +1272,16 @@ function installGlobalProxyAgent(getProxyForUrl, enableKeepAlive) {
  * Precedence (below per-profile `network_proxy`):
  * 1. Explicit `requestProxy.enabled: true` (`url`, `bypass`)
  * 2. Registered dynamic host resolver (`setSystemProxyResolver`, e.g. Electron)
- * 3. Host-provided static `systemProxyUrl` / `systemProxyBypass` (mobile shells)
- * 4. Optional native OS system proxy resolver (`osSystemProxyResolver`, pure Node.js)
+ * 3. Host-maintained dynamic state file (`systemProxyFile`, mobile shells)
+ * 4. Host-provided static `systemProxyUrl` / `systemProxyBypass`
+ * 5. Optional native OS system proxy resolver (`osSystemProxyResolver`, pure Node.js)
  *
  * @param {ProxySettings} settings Proxy settings.
  * @typedef {object} ProxySettings
  * @property {boolean} enabled Whether explicit proxy is enabled.
  * @property {string} url Explicit proxy URL.
  * @property {string[]} bypass List of hosts to bypass explicit proxy.
+ * @property {string} [systemProxyFile] Host-maintained JSON file carrying live OS system proxy state.
  * @property {string} [systemProxyUrl] Host-supplied OS system proxy URL.
  * @property {string[] | string} [systemProxyBypass] Host-supplied OS bypass list.
  * @property {((url: string) => string | Promise<string>) | null} [osSystemProxyResolver] Native OS proxy resolver for standalone Node.js.
@@ -1216,6 +1293,7 @@ export default function initRequestProxy({
     enabled,
     url,
     bypass,
+    systemProxyFile = '',
     systemProxyUrl = '',
     systemProxyBypass = [],
     osSystemProxyResolver = null,
@@ -1226,6 +1304,7 @@ export default function initRequestProxy({
     unwrapGlobalProxyAgentAndRestoreEnv();
     requestProxyKeepAlive = Boolean(enableKeepAlive);
     globalProxyUrl = '';
+    globalProxyUrlResolver = null;
     activeGlobalProxyResolver = null;
     for (const agent of pacProxyAgents.values()) {
         try { agent.destroy?.(); } catch { /* ignore */ }
@@ -1299,6 +1378,35 @@ export default function initRequestProxy({
             if (!quiet) {
                 console.info();
                 console.info(color.green(LOG_HEADER), 'Using host system proxy resolver');
+                console.info();
+            }
+            return;
+        }
+
+        const trimmedSystemProxyFile = String(systemProxyFile || '').trim();
+        if (trimmedSystemProxyFile) {
+            if (privateRequestFilterEnabled && !quiet) {
+                console.warn(color.yellow(LOG_HEADER), 'Warning: Dynamic system proxy file is active while private request filter is also enabled. Only URLs that BYPASS the proxy will be checked.');
+            }
+            const readSnapshot = createSystemProxyFileReader(trimmedSystemProxyFile);
+            globalProxyUrlResolver = () => readSnapshot().url;
+            const getProxyForUrl = (reqUrl) => {
+                if (!isProxiableTargetUrl(reqUrl)) {
+                    return '';
+                }
+                const { url: currentUrl, bypass: currentBypass } = readSnapshot();
+                if (!currentUrl || isPacScriptSelfRequest(reqUrl, currentUrl)) {
+                    return '';
+                }
+                return shouldBypassProxy(reqUrl, currentBypass, { bypassLoopback: true }) ? '' : currentUrl;
+            };
+            installGlobalProxyAgent(getProxyForUrl, enableKeepAlive);
+
+            if (!quiet) {
+                const initial = readSnapshot();
+                const initialLabel = initial.url ? sanitizeUrl(initial.url) : 'direct';
+                console.info();
+                console.info(color.green(LOG_HEADER), 'Watching host system proxy file:', color.blue(trimmedSystemProxyFile), `(initial: ${initialLabel})`);
                 console.info();
             }
             return;

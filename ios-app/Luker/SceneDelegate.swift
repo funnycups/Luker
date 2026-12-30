@@ -42,10 +42,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
+        LukerRuntimeManager.shared.refreshSystemProxy()
         (window?.rootViewController as? ViewController)?.handleSceneWillEnterForeground()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        LukerRuntimeManager.shared.refreshSystemProxy()
         LukerNotificationManager.shared.refreshAuthorizationStatus()
         LukerKeepAliveManager.shared.handleAppDidBecomeActive()
         LukerLiveActivityController.shared.handleAppDidBecomeActive()

@@ -2,6 +2,7 @@ import { describe, it, expect } from '@ohos/hypium';
 import {
   assembleEntryParams,
   formatSystemProxyEnv,
+  formatSystemProxyStateJson,
   sanitizeCompileCacheVersion,
   SystemProxyEnv
 } from '../main/ets/BackendEntryParams';
@@ -54,6 +55,25 @@ export default function backendEntryParamsTest(): void {
         '/cache/node-compile-cache/v1'
       );
       expect(params.includes('NODE_COMPILE_CACHE=/cache/node-compile-cache/v1')).assertTrue();
+      expect(params.split('\n').length).assertEqual(4);
+    });
+
+    it('serializes live system proxy state JSON and forwards LUKER_SYSTEM_PROXY_FILE', 0, () => {
+      expect(formatSystemProxyStateJson(undefined)).assertEqual('{"url":"","bypass":[]}');
+      const proxy: SystemProxyEnv = { url: 'http://127.0.0.1:7890', bypass: ['localhost', '*.internal'] };
+      expect(formatSystemProxyStateJson(proxy))
+        .assertEqual('{"url":"http://127.0.0.1:7890","bypass":["localhost","*.internal"]}');
+
+      const params: string = assembleEntryParams(
+        '/data/x',
+        '/bootstrap.js',
+        8000,
+        proxy,
+        undefined,
+        '/files/system-proxy.json'
+      );
+      expect(params.includes('LUKER_SYSTEM_PROXY_FILE=/files/system-proxy.json')).assertTrue();
+      expect(params.includes('LUKER_SYSTEM_PROXY_URL=')).assertFalse();
       expect(params.split('\n').length).assertEqual(4);
     });
   });

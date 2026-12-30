@@ -1,5 +1,6 @@
 import fs from '@ohos.file.fs';
 import { common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { startBackend } from 'libnode_ctl.so';
@@ -8,6 +9,7 @@ import { BackendManager } from './BackendManager';
 import {
   assembleEntryParams,
   formatSystemProxyEnv,
+  formatSystemProxyStateJson,
   sanitizeCompileCacheVersion,
   SystemProxyEnv
 } from './BackendEntryParams';
@@ -17,6 +19,14 @@ const DOMAIN: number = 0xE1EC;
 const BACKEND_PORT: number = 8000;
 const EL2_APP_FILES: string = '/data/storage/el2/base/files';
 const DATA_SUBDIR: string = 'luker-data';
+const SYSTEM_PROXY_STATE_FILE: string = 'system-proxy.json';
+const SYSTEM_PROXY_STATE_TMP_FILE: string = 'system-proxy.json.tmp';
+
+let systemProxyStatePath: string = '';
+let lastWrittenSystemProxyJson: string = '';
+let systemProxyNetConnection: connection.NetConnection | null = null;
+let systemProxyRefreshInFlight: boolean = false;
+let systemProxyRefreshPending: boolean = false;
 
 function dirExists(path: string): boolean {
   try {
@@ -93,6 +103,125 @@ async function readSystemHttpProxy(): Promise<SystemProxyEnv | undefined> {
   }
 }
 
+function writeSystemProxyStateFile(targetPath: string, payload: string): void {
+  const slash: number = targetPath.lastIndexOf('/');
+  const parentDir: string = slash > 0 ? targetPath.slice(0, slash) : '';
+  const tmpPath: string = parentDir.length > 0
+    ? `${parentDir}/${SYSTEM_PROXY_STATE_TMP_FILE}`
+    : `${targetPath}.tmp`;
+  const file: fs.File = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+  try {
+    fs.writeSync(file.fd, payload);
+  } finally {
+    fs.closeSync(file);
+  }
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function pickSystemProxyStatePath(context: common.Context, dataDir: string): string {
+  const candidates: string[] = [];
+  if (context.filesDir !== undefined && context.filesDir.length > 0) {
+    candidates.push(`${context.filesDir}/${SYSTEM_PROXY_STATE_FILE}`);
+  }
+  if (dataDir === `${EL2_APP_FILES}/${DATA_SUBDIR}`) {
+    candidates.push(`${EL2_APP_FILES}/${SYSTEM_PROXY_STATE_FILE}`);
+  }
+  candidates.push(`${dataDir}/.${SYSTEM_PROXY_STATE_FILE}`);
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate: string = candidates[i];
+    try {
+      writeSystemProxyStateFile(candidate, formatSystemProxyStateJson(undefined));
+      return candidate;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'system proxy state path unusable %{public}s: %{public}s', candidate, JSON.stringify(e));
+    }
+  }
+  return `${dataDir}/.${SYSTEM_PROXY_STATE_FILE}`;
+}
+
+export async function refreshSystemProxy(): Promise<void> {
+  if (systemProxyStatePath.length === 0) {
+    return;
+  }
+  if (systemProxyRefreshInFlight) {
+    systemProxyRefreshPending = true;
+    return;
+  }
+  systemProxyRefreshInFlight = true;
+  try {
+    do {
+      systemProxyRefreshPending = false;
+      const resolved: SystemProxyEnv | undefined = await readSystemHttpProxy();
+      const payload: string = formatSystemProxyStateJson(resolved);
+      if (payload === lastWrittenSystemProxyJson) {
+        continue;
+      }
+      try {
+        writeSystemProxyStateFile(systemProxyStatePath, payload);
+        lastWrittenSystemProxyJson = payload;
+        const summary: string = resolved !== undefined ? resolved.url : 'direct';
+        hilog.info(DOMAIN, TAG, 'updated system HTTP proxy state: %{public}s', summary);
+      } catch (e) {
+        hilog.error(DOMAIN, TAG, 'failed to update system HTTP proxy state file: %{public}s', JSON.stringify(e));
+      }
+    } while (systemProxyRefreshPending);
+  } finally {
+    systemProxyRefreshInFlight = false;
+  }
+}
+
+async function startSystemProxyMonitoring(stateFilePath: string): Promise<void> {
+  systemProxyStatePath = stateFilePath;
+  lastWrittenSystemProxyJson = '';
+  await refreshSystemProxy();
+
+  if (systemProxyNetConnection !== null) {
+    return;
+  }
+  try {
+    const netConn: connection.NetConnection = connection.createNetConnection();
+    netConn.on('netAvailable', (_data: connection.NetHandle) => {
+      refreshSystemProxy();
+    });
+    netConn.on('netConnectionPropertiesChange', (_data: connection.NetConnectionPropertyInfo) => {
+      refreshSystemProxy();
+    });
+    netConn.on('netLost', (_data: connection.NetHandle) => {
+      refreshSystemProxy();
+    });
+    netConn.on('netUnavailable', () => {
+      refreshSystemProxy();
+    });
+    netConn.register((error: BusinessError) => {
+      if (error) {
+        hilog.error(DOMAIN, TAG, 'failed to register system proxy netConnection: %{public}d %{public}s', error.code, error.message);
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'registered system proxy netConnection');
+    });
+    systemProxyNetConnection = netConn;
+  } catch (e) {
+    hilog.error(DOMAIN, TAG, 'failed to initialize system proxy netConnection: %{public}s', JSON.stringify(e));
+  }
+}
+
+export function stopSystemProxyMonitoring(): void {
+  const active: connection.NetConnection | null = systemProxyNetConnection;
+  systemProxyNetConnection = null;
+  if (active === null) {
+    return;
+  }
+  try {
+    active.unregister((error: BusinessError) => {
+      if (error) {
+        hilog.warn(DOMAIN, TAG, 'failed to unregister system proxy netConnection: %{public}d %{public}s', error.code, error.message);
+      }
+    });
+  } catch (e) {
+    hilog.warn(DOMAIN, TAG, 'unregister system proxy netConnection threw: %{public}s', JSON.stringify(e));
+  }
+}
+
 function readBundledRuntimeTreeVersion(scriptPath: string): string {
   const slash: number = scriptPath.lastIndexOf('/');
   const sourceRoot: string = slash > 0 ? scriptPath.slice(0, slash) : '';
@@ -152,12 +281,26 @@ function prepareCompileCacheDir(context: common.Context, scriptPath: string): st
   }
 }
 
-export function buildEntryParams(context: common.Context, systemProxy?: SystemProxyEnv): string {
-  const dataDir: string = pickDataDir(context);
+export function buildEntryParams(
+  context: common.Context,
+  systemProxy?: SystemProxyEnv,
+  systemProxyFile?: string,
+  resolvedDataDir?: string
+): string {
+  const dataDir: string = resolvedDataDir !== undefined && resolvedDataDir.length > 0
+    ? resolvedDataDir
+    : pickDataDir(context);
   BackendManager.dataDir = dataDir;
   const scriptPath: string = resolveScriptPath(context.bundleCodeDir);
   const compileCacheDir: string | undefined = prepareCompileCacheDir(context, scriptPath);
-  const entryParams: string = assembleEntryParams(dataDir, scriptPath, BACKEND_PORT, systemProxy, compileCacheDir);
+  const entryParams: string = assembleEntryParams(
+    dataDir,
+    scriptPath,
+    BACKEND_PORT,
+    systemProxy,
+    compileCacheDir,
+    systemProxyFile
+  );
   BackendManager.entryParams = entryParams;
   return entryParams;
 }
@@ -172,11 +315,12 @@ export async function launchInProcessEarly(context: common.Context): Promise<boo
   }
   BackendManager.launchAttempted = true;
   try {
-    const systemProxy: SystemProxyEnv | undefined = await readSystemHttpProxy();
-    if (systemProxy !== undefined) {
-      hilog.info(DOMAIN, TAG, 'forwarding system HTTP proxy: %{public}s', systemProxy.url);
-    }
-    const entryParams: string = buildEntryParams(context, systemProxy);
+    const dataDir: string = pickDataDir(context);
+    BackendManager.dataDir = dataDir;
+    const proxyStatePath: string = pickSystemProxyStatePath(context, dataDir);
+    await startSystemProxyMonitoring(proxyStatePath);
+    hilog.info(DOMAIN, TAG, 'forwarding live system HTTP proxy state file: %{public}s', proxyStatePath);
+    const entryParams: string = buildEntryParams(context, undefined, proxyStatePath, dataDir);
     const rc: string = startBackend(entryParams);
     hilog.info(DOMAIN, TAG, 'startBackend -> %{public}s', rc);
     if (rc.startsWith('err:')) {

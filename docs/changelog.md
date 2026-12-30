@@ -36,6 +36,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed saved PAT origin isolation, loopback multi-user and BasicAuth login fallback, header clearing without re-login, and strict subcommand validation in `luker-cli`.
 - Fixed the Workbench top bar entry hiding top bar icons under custom themes with evenly distributed or layered top bar layouts.
 
+### Client Apps
+
+- Fixed embedded servers in the Android, iOS, and HarmonyOS apps continuing to use startup proxy settings after system proxy or network changes.
+
 </details>
 
 ## v2.11.0-rc.2 (2026-12-29)

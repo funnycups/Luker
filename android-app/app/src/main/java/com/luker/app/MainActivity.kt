@@ -1843,6 +1843,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         LukerCdpCollector.setForeground(true)
+        LukerSystemProxy.refresh(this)
         (application as? LukerApplication)?.setMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onResume")
     }

@@ -3,6 +3,8 @@ package com.luker.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class LukerSystemProxyTest {
     @Test fun formatsIpv4HostnameAndIpv6ProxyConfigs() {
@@ -61,5 +63,41 @@ class LukerSystemProxyTest {
                 LukerSystemProxy.SystemProxyConfig("http://127.0.0.1:7890", listOf("localhost", "*.local")),
             ),
         )
+    }
+
+    @Test fun serializesAndAtomicallyWritesLiveProxyStateFile() {
+        assertEquals(
+            "{\"url\":\"\",\"bypass\":[]}",
+            LukerSystemProxy.toJsonPayload(null),
+        )
+        assertEquals(
+            "{\"url\":\"http://127.0.0.1:7890\",\"bypass\":[\"localhost\",\"*.local\"]}",
+            LukerSystemProxy.toJsonPayload(
+                LukerSystemProxy.SystemProxyConfig("http://127.0.0.1:7890", listOf("localhost", "*.local")),
+            ),
+        )
+
+        val tempDir = Files.createTempDirectory("luker-system-proxy-test").toFile()
+        try {
+            val stateFile = File(tempDir, LukerSystemProxy.STATE_FILE_NAME)
+            assertEquals(
+                listOf("--systemProxyFile", stateFile.absolutePath),
+                LukerSystemProxy.toNodeFileCliArguments(stateFile),
+            )
+
+            LukerSystemProxy.writeStateFile(
+                stateFile,
+                LukerSystemProxy.SystemProxyConfig("http://127.0.0.1:7890", listOf("localhost", "*.internal")),
+            )
+            assertEquals(
+                "{\"url\":\"http://127.0.0.1:7890\",\"bypass\":[\"localhost\",\"*.internal\"]}",
+                stateFile.readText(),
+            )
+
+            LukerSystemProxy.writeStateFile(stateFile, null)
+            assertEquals("{\"url\":\"\",\"bypass\":[]}", stateFile.readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

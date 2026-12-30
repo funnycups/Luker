@@ -8,7 +8,12 @@ import { BackendManager } from '../BackendManager';
 import { ImmersiveManager } from '../ImmersiveManager';
 import { SafeAreaManager } from '../SafeAreaManager';
 import { KeepAliveManager } from '../KeepAliveManager';
-import { launchInProcessEarly, prepareDataDir } from '../BackendLauncher';
+import {
+  launchInProcessEarly,
+  prepareDataDir,
+  refreshSystemProxy,
+  stopSystemProxyMonitoring,
+} from '../BackendLauncher';
 import { LastExit, recordLastExit } from '../crash/LastExit';
 import { AppConfig } from '../AppConfig';
 import { HttpAuthStore } from '../HttpAuthStore';
@@ -109,6 +114,7 @@ export default class EntryAbility extends UIAbility {
     KeepAliveManager.setInBackground(false);
     RuntimeNotification.setForeground(true);
     SafeAreaManager.refresh();
+    refreshSystemProxy();
   }
 
   onBackground(): void {
@@ -117,6 +123,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    stopSystemProxyMonitoring();
     RuntimeNotification.exit();
     KeepAliveManager.release();
     if (!AppConfig.isLiteBuild()) {

@@ -42,6 +42,7 @@ import { captureRuntimeConfigBootSnapshot, recordCliOverrides } from './runtime-
  * @property {string[]} requestProxyBypass Request proxy bypass list
  * @property {string} systemProxyUrl Host-provided OS system proxy URL
  * @property {string[]} systemProxyBypass Host-provided OS system proxy bypass list
+ * @property {string} systemProxyFile Host-maintained JSON file carrying live OS system proxy state
  * @property {function(): URL} getIPv4ListenUrl Get IPv4 listen URL
  * @property {function(): URL} getIPv6ListenUrl Get IPv6 listen URL
  * @property {function(import('./server/http-server.js').ServerStartupResult): Promise<string>} getBrowserLaunchHostname Get browser launch hostname
@@ -98,6 +99,7 @@ export class CommandLineParser {
             requestProxyBypass: [],
             systemProxyUrl: '',
             systemProxyBypass: [],
+            systemProxyFile: '',
             getIPv4ListenUrl: function () {
                 throw new Error('getIPv4ListenUrl is not implemented');
             },
@@ -280,6 +282,11 @@ export class CommandLineParser {
                 default: null,
                 describe: 'Host-provided OS system proxy bypass list (comma separated)',
             })
+            .option('systemProxyFile', {
+                type: 'string',
+                default: null,
+                describe: 'Path to a host-maintained JSON file carrying live OS system proxy state',
+            })
             .option('heartbeatInterval', {
                 type: 'number',
                 default: null,
@@ -405,6 +412,7 @@ export class CommandLineParser {
             requestProxyBypass: cliArguments.requestProxyBypass ?? getConfigValue('requestProxy.bypass', defaultConfig.requestProxyBypass),
             systemProxyUrl: String(cliArguments.systemProxyUrl ?? process.env.LUKER_SYSTEM_PROXY_URL ?? defaultConfig.systemProxyUrl).trim(),
             systemProxyBypass: parseProxyBypassList(cliArguments.systemProxyBypass ?? process.env.LUKER_SYSTEM_PROXY_BYPASS ?? defaultConfig.systemProxyBypass),
+            systemProxyFile: String(cliArguments.systemProxyFile ?? process.env.LUKER_SYSTEM_PROXY_FILE ?? defaultConfig.systemProxyFile).trim(),
             getIPv4ListenUrl: function () {
                 const isValid = ipRegex.v4({ exact: true }).test(this.listenAddressIPv4);
                 return new URL(

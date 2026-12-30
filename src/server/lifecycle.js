@@ -230,14 +230,15 @@ export function createServerLifecycle({
 
         // Configure private request filter and outbound proxy before any startup
         // network traffic (startup update checks, plugin auto-updates, etc.).
+        const trimmedSystemProxyFile = String(cliArgs.systemProxyFile || '').trim();
         const trimmedSystemProxyUrl = String(cliArgs.systemProxyUrl || '').trim();
         const hasValidExplicitProxy = Boolean(
             cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.requestProxyUrl),
         );
         const hasValidStaticSystemProxy = Boolean(
-            !cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(trimmedSystemProxyUrl),
+            !cliArgs.requestProxyEnabled && !trimmedSystemProxyFile && validateSupportedProxyUrlFn(trimmedSystemProxyUrl),
         );
-        const hasHostSystemProxy = !cliArgs.requestProxyEnabled && hasSystemProxyResolverFn();
+        const hasHostSystemProxy = !cliArgs.requestProxyEnabled && (hasSystemProxyResolverFn() || Boolean(trimmedSystemProxyFile));
         const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !trimmedSystemProxyUrl && !hasHostSystemProxy;
         const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
 
@@ -261,6 +262,7 @@ export function createServerLifecycle({
             enabled: cliArgs.requestProxyEnabled,
             url: cliArgs.requestProxyUrl,
             bypass: cliArgs.requestProxyBypass,
+            systemProxyFile: cliArgs.systemProxyFile,
             systemProxyUrl: cliArgs.systemProxyUrl,
             systemProxyBypass: cliArgs.systemProxyBypass,
             osSystemProxyResolver,

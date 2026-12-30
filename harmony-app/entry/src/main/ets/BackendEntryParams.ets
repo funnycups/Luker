@@ -3,6 +3,11 @@ export interface SystemProxyEnv {
   bypass: string[];
 }
 
+export interface SystemProxyStatePayload {
+  url: string;
+  bypass: string[];
+}
+
 function hasControlOrWhitespace(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code: number = text.charCodeAt(i);
@@ -52,6 +57,18 @@ export function formatSystemProxyEnv(
 }
 
 /**
+ * Serializes a HarmonyOS `SystemProxyEnv` snapshot into the JSON state file
+ * format consumed by the embedded Node.js backend (`LUKER_SYSTEM_PROXY_FILE`).
+ */
+export function formatSystemProxyStateJson(systemProxy?: SystemProxyEnv): string {
+  const payload: SystemProxyStatePayload = {
+    url: systemProxy !== undefined ? systemProxy.url : '',
+    bypass: systemProxy !== undefined ? systemProxy.bypass : []
+  };
+  return JSON.stringify(payload);
+}
+
+/**
  * Normalizes a runtime version token into a single safe directory name under
  * `<cacheDir>/node-compile-cache/`.
  */
@@ -77,14 +94,18 @@ export function assembleEntryParams(
   scriptPath: string,
   port: number,
   systemProxy?: SystemProxyEnv,
-  compileCacheDir?: string
+  compileCacheDir?: string,
+  systemProxyFile?: string
 ): string {
   const lines: string[] = [
     `dataDir=${dataDir}`,
     `script=${scriptPath}`,
     `port=${port}`
   ];
-  if (systemProxy !== undefined && systemProxy.url.length > 0) {
+  const trimmedProxyFile: string = systemProxyFile !== undefined ? systemProxyFile.trim() : '';
+  if (trimmedProxyFile.length > 0) {
+    lines.push(`LUKER_SYSTEM_PROXY_FILE=${trimmedProxyFile}`);
+  } else if (systemProxy !== undefined && systemProxy.url.length > 0) {
     lines.push(`LUKER_SYSTEM_PROXY_URL=${systemProxy.url}`);
     if (systemProxy.bypass.length > 0) {
       lines.push(`LUKER_SYSTEM_PROXY_BYPASS=${systemProxy.bypass.join(',')}`);

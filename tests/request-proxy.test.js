@@ -306,6 +306,89 @@ describe('initRequestProxy system proxy integration', () => {
         expect(await resolveProxyForUrl('http://127.0.0.1:8000/api')).toBe('');
         expect(osResolver).toHaveBeenCalledTimes(1);
 
+        // Dynamic host systemProxyFile takes precedence over static systemProxyUrl and osSystemProxyResolver.
+        const proxyFileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'luker-sysproxy-file-'));
+        const proxyStateFile = path.join(proxyFileDir, 'system-proxy.json');
+        const proxyServer = http.createServer((req, res) => {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end(`proxied:${req.url}`);
+        });
+        const directServer = http.createServer((req, res) => {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end(`direct:${req.url}`);
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        await new Promise((resolve) => directServer.listen(0, '127.0.0.1', resolve));
+        const liveProxyUrl = `http://127.0.0.1:${proxyServer.address().port}`;
+        const directPort = directServer.address().port;
+
+        const writeAtomicProxyState = async (payload) => {
+            const tmpPath = `${proxyStateFile}.tmp`;
+            await fs.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
+            await fs.rename(tmpPath, proxyStateFile);
+        };
+
+        try {
+            await writeAtomicProxyState({ url: '', bypass: [] });
+            http.globalAgent = originalHttpAgent;
+            https.globalAgent = originalHttpsAgent;
+            initRequestProxy({
+                enabled: false,
+                url: '',
+                bypass: [],
+                systemProxyFile: proxyStateFile,
+                systemProxyUrl: 'http://127.0.0.1:1',
+                osSystemProxyResolver: osResolver,
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            expect(getGlobalProxyInfo()).toEqual({ enabled: false, url: '' });
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('');
+
+            // Enable system proxy at runtime via atomic file replacement.
+            await writeAtomicProxyState({ url: liveProxyUrl, bypass: ['*.bypass.example'] });
+            expect(getGlobalProxyInfo()).toEqual({ enabled: true, url: liveProxyUrl });
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe(liveProxyUrl);
+            expect(await resolveProxyForUrl('https://svc.bypass.example/v1')).toBe('');
+            expect(await resolveProxyForUrl(`http://127.0.0.1:${directPort}/loopback`)).toBe('');
+
+            const proxiedBody = await new Promise((resolve, reject) => {
+                http.get('http://remote.example/v1/models', (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(proxiedBody).toBe('proxied:http://remote.example/v1/models');
+
+            // Disable system proxy at runtime and verify traffic immediately switches back to direct.
+            await writeAtomicProxyState({ url: '', bypass: [] });
+            expect(getGlobalProxyInfo()).toEqual({ enabled: false, url: '' });
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('');
+
+            const directBody = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${directPort}/direct-check`, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(directBody).toBe('direct:/direct-check');
+
+            // Removing the file also resolves to direct cleanly.
+            await writeAtomicProxyState({ url: liveProxyUrl, bypass: [] });
+            expect(getGlobalProxyInfo()).toEqual({ enabled: true, url: liveProxyUrl });
+            await fs.unlink(proxyStateFile);
+            expect(getGlobalProxyInfo()).toEqual({ enabled: false, url: '' });
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('');
+        } finally {
+            await new Promise((resolve) => proxyServer.close(resolve));
+            await new Promise((resolve) => directServer.close(resolve));
+            await fs.rm(proxyFileDir, { recursive: true, force: true });
+        }
+
         // Static host systemProxyUrl takes precedence over native osSystemProxyResolver.
         http.globalAgent = originalHttpAgent;
         https.globalAgent = originalHttpsAgent;

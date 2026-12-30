@@ -211,7 +211,7 @@ function loadUpdateCliYamlConfig({ repoDir = serverDirectory, configPath = null 
  * Resolves proxy settings for the standalone update CLI using the same
  * configuration keys and precedence as the main Luker server.
  * @param {{ repoDir?: string, configPath?: string | null, env?: NodeJS.ProcessEnv | Record<string, string | undefined> }} [options]
- * @returns {{ enabled: boolean, url: string, bypass: string[], systemProxyUrl: string, systemProxyBypass: string[] }}
+ * @returns {{ enabled: boolean, url: string, bypass: string[], systemProxyFile: string, systemProxyUrl: string, systemProxyBypass: string[] }}
  */
 export function resolveUpdateCliProxySettings({
     repoDir = serverDirectory,
@@ -234,6 +234,7 @@ export function resolveUpdateCliProxySettings({
         ? parseProxyBypassList(envBypass)
         : parseProxyBypassList(proxySection.bypass);
 
+    const systemProxyFile = String(env?.LUKER_SYSTEM_PROXY_FILE ?? '').trim();
     const systemProxyUrl = String(env?.LUKER_SYSTEM_PROXY_URL ?? '').trim();
     const systemProxyBypass = parseProxyBypassList(env?.LUKER_SYSTEM_PROXY_BYPASS ?? '');
 
@@ -241,6 +242,7 @@ export function resolveUpdateCliProxySettings({
         enabled,
         url,
         bypass,
+        systemProxyFile,
         systemProxyUrl,
         systemProxyBypass,
     };

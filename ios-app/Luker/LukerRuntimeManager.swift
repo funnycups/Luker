@@ -4,6 +4,7 @@
 import CFNetwork
 import Darwin
 import Foundation
+import Network
 import UIKit
 
 /// Mirrors android-app/app/src/main/java/com/luker/app/LukerRuntimeManager.kt and
@@ -39,6 +40,7 @@ final class LukerRuntimeManager {
         "codemirror.bundle.js",
     ]
     private static let bootstrapLogFileName = "bootstrap.log"
+    private static let systemProxyStateFileName = "system-proxy.json"
     private static let runtimeTreeVersionFileName = ".runtime-tree-version"
     private static let serverReadyProbeTimeout: TimeInterval = 0.4
     private static let runtimePersistRelativePaths = ["whitelist.txt"]
@@ -48,6 +50,7 @@ final class LukerRuntimeManager {
         ".runtime-version",
         "whitelist.txt",
         "bootstrap.log",
+        "system-proxy.json",
         "_server-plugins",
         "data",
     ]
@@ -55,6 +58,11 @@ final class LukerRuntimeManager {
     private static let copyProgressBatch = 64
 
     private let lock = NSLock()
+    private let proxyLock = NSLock()
+    private let proxyMonitorQueue = DispatchQueue(label: "com.luker.app.system-proxy-monitor", qos: .utility)
+    private var proxyPathMonitor: NWPathMonitor?
+    private var systemProxyStateFileURL: URL?
+    private var lastWrittenSystemProxyData: Data?
     private var started = false
     private(set) var serverPort: Int = LukerRuntimeManager.defaultServerPort
 
@@ -249,14 +257,10 @@ final class LukerRuntimeManager {
                 "--configPath", paths.dataRoot.appendingPathComponent(Self.configFileName).path,
                 "--backupsPath", paths.dataRoot.appendingPathComponent("backups", isDirectory: true).path,
             ]
-            if let systemProxy = LukerSystemProxy.resolve() {
-                arguments.append(contentsOf: LukerSystemProxy.toNodeCliArguments(systemProxy))
-                NSLog("[LukerRuntime] Forwarding iOS system HTTP proxy to runtime: %@", systemProxy.url)
-                LukerDebugTrail.shared.append(
-                    category: "native",
-                    text: "system proxy configured url=\(systemProxy.url) bypassCount=\(systemProxy.bypass.count)"
-                )
-            }
+            let systemProxyStateFile = paths.runtimeRoot.appendingPathComponent(Self.systemProxyStateFileName)
+            startSystemProxyMonitoring(stateFileURL: systemProxyStateFile)
+            arguments.append(contentsOf: LukerSystemProxy.toNodeFileCliArguments(systemProxyStateFile))
+            NSLog("[LukerRuntime] Forwarding live iOS system HTTP proxy state file to runtime: %@", systemProxyStateFile.path)
             configureNodeCompileCache()
             let rawArguments = arguments.map { strdup($0) }
             defer { rawArguments.forEach { free($0) } }
@@ -975,6 +979,54 @@ final class LukerRuntimeManager {
         }
         return lines.joined(separator: "\n")
     }
+    func refreshSystemProxy() {
+        proxyLock.lock()
+        defer { proxyLock.unlock() }
+        refreshSystemProxyLocked()
+    }
+
+    private func startSystemProxyMonitoring(stateFileURL: URL) {
+        proxyLock.lock()
+        defer { proxyLock.unlock() }
+
+        if systemProxyStateFileURL != stateFileURL {
+            systemProxyStateFileURL = stateFileURL
+            lastWrittenSystemProxyData = nil
+        }
+        refreshSystemProxyLocked()
+
+        if proxyPathMonitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] _ in
+                self?.refreshSystemProxy()
+            }
+            monitor.start(queue: proxyMonitorQueue)
+            proxyPathMonitor = monitor
+        }
+    }
+
+    private func refreshSystemProxyLocked() {
+        guard let stateFileURL = systemProxyStateFileURL else { return }
+        let resolved = LukerSystemProxy.resolve()
+        do {
+            let payload = try LukerSystemProxy.jsonPayloadData(resolved)
+            if payload == lastWrittenSystemProxyData,
+               FileManager.default.fileExists(atPath: stateFileURL.path) {
+                return
+            }
+            try LukerSystemProxy.writeStateFile(to: stateFileURL, payloadData: payload)
+            lastWrittenSystemProxyData = payload
+            let summary = resolved?.url ?? "direct"
+            let bypassCount = resolved?.bypass.count ?? 0
+            NSLog("[LukerRuntime] Updated iOS system proxy state: %@ (bypass=%d)", summary, bypassCount)
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "system proxy updated url=\(summary) bypassCount=\(bypassCount)"
+            )
+        } catch {
+            NSLog("[LukerRuntime] Failed to update iOS system proxy state file: %@", String(describing: error))
+        }
+    }
 }
 
 struct LukerSystemProxyConfig: Equatable {
@@ -1050,6 +1102,29 @@ enum LukerSystemProxy {
             args.append(contentsOf: ["--systemProxyBypass", config.bypass.joined(separator: ",")])
         }
         return args
+    }
+
+    static func toNodeFileCliArguments(_ stateFileURL: URL) -> [String] {
+        ["--systemProxyFile", stateFileURL.path]
+    }
+
+    static func jsonPayloadData(_ config: LukerSystemProxyConfig?) throws -> Data {
+        let payload: [String: Any] = [
+            "url": config?.url ?? "",
+            "bypass": config?.bypass ?? [],
+        ]
+        return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    }
+
+    static func writeStateFile(to stateFileURL: URL, config: LukerSystemProxyConfig?) throws {
+        let data = try jsonPayloadData(config)
+        try writeStateFile(to: stateFileURL, payloadData: data)
+    }
+
+    static func writeStateFile(to stateFileURL: URL, payloadData: Data) throws {
+        let parent = stateFileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try payloadData.write(to: stateFileURL, options: .atomic)
     }
 
     private static func isEnabled(_ raw: Any?) -> Bool {

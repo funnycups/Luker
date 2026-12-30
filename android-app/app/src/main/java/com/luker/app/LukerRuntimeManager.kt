@@ -63,6 +63,7 @@ object LukerRuntimeManager {
         ".runtime-version",
         "whitelist.txt",
         "bootstrap.log",
+        LukerSystemProxy.STATE_FILE_NAME,
         "_server-plugins",
         "data",
     )
@@ -211,11 +212,10 @@ object LukerRuntimeManager {
                     "--backupsPath",
                     File(paths.dataRoot, "backups").absolutePath,
                 )
-                val systemProxy = LukerSystemProxy.resolve(context)
-                if (systemProxy != null) {
-                    serverArgs.addAll(LukerSystemProxy.toNodeCliArguments(systemProxy))
-                    Log.i(TAG, "Forwarding Android system HTTP proxy to runtime: ${systemProxy.url}")
-                }
+                val systemProxyStateFile = File(paths.runtimeRoot, LukerSystemProxy.STATE_FILE_NAME)
+                LukerSystemProxy.startMonitoring(context, systemProxyStateFile)
+                serverArgs.addAll(LukerSystemProxy.toNodeFileCliArguments(systemProxyStateFile))
+                Log.i(TAG, "Forwarding live Android system HTTP proxy state file to runtime: ${systemProxyStateFile.absolutePath}")
                 configureNodeCompileCache(context)
                 configureNodeTempDir(context)
                 val args = ServerPluginRuntime.nodeArguments(
