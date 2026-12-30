@@ -13,6 +13,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed rapid repeated clicks on chat branch or checkpoint actions creating duplicate branches and corrupting active chat metadata or snapshot state across chat switches.
 - Fixed chat scroll positions jumping to earlier messages or the start of the latest message when switching back to the browser, resizing the viewport, or rehydrating synced settings.
 - Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
 - Fixed clicking Create API Token under Account → API Tokens opening a blank page.

@@ -13,6 +13,9 @@ import {
     event_types,
     getCharacterName,
     getCurrentChatDetails,
+    getChatTransitionEpoch,
+    isChatTransitionInProgress,
+    watchChatOpens,
     flushPendingSettingsSave,
     reconcileServerSettingsDelta,
     applyIntegrityFromWritePayloadToTarget,
@@ -29,6 +32,7 @@ import {
     openGroupChat,
     selected_group,
 } from './group-chats.js';
+import { getChatStateTargetKey } from './lib/chat-integrity-recovery.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { loader } from './action-loader.js';
 import { getLastMessageId } from './macros.js';
@@ -46,28 +50,71 @@ import {
 } from './utils.js';
 
 const bookmarkNameToken = 'Checkpoint #';
+let branchMutationInFlight = false;
 
-function buildBranchChatStateTarget(chatName) {
-    if (selected_group) {
-        const currentChatId = String(groups?.find(x => x.id == selected_group)?.chat_id || '').trim();
-        const targetChatId = String(chatName || '').trim();
-        return {
-            sourceTarget: currentChatId ? { is_group: true, id: currentChatId } : null,
-            targetTarget: targetChatId ? { is_group: true, id: targetChatId } : null,
-        };
+function setBranchMutationButtonsDisabled(disabled) {
+    if (typeof $ !== 'function') {
+        return;
     }
+    const buttons = $('.mes_create_branch, .mes_create_bookmark');
+    buttons.toggleClass('disabled', disabled);
+    if (disabled) {
+        buttons.attr('aria-disabled', 'true');
+    } else {
+        buttons.removeAttr('aria-disabled');
+    }
+}
 
-    const avatarUrl = String(characters?.[this_chid]?.avatar || '').trim();
-    const currentChatId = String(characters?.[this_chid]?.chat || '').trim();
-    const targetChatId = String(chatName || '').trim();
+async function runExclusiveBranchMutation(task, fallbackReturnValue = null) {
+    if (branchMutationInFlight) {
+        return fallbackReturnValue;
+    }
+    branchMutationInFlight = true;
+    setBranchMutationButtonsDisabled(true);
+    try {
+        return await task();
+    } finally {
+        branchMutationInFlight = false;
+        setBranchMutationButtonsDisabled(false);
+    }
+}
+
+function buildBranchSourceContext(mesId) {
+    const isGroup = Boolean(selected_group);
+    const groupId = isGroup ? String(selected_group || '').trim() : '';
+    const avatarUrl = isGroup ? '' : String(characters?.[this_chid]?.avatar || '').trim();
+    const mainChat = isGroup
+        ? groups?.find(x => x.id == selected_group)?.chat_id
+        : characters?.[this_chid]?.chat;
+    const sourceChatFile = String(mainChat || '').trim();
+    const sourceTarget = isGroup
+        ? (sourceChatFile ? { is_group: true, id: sourceChatFile } : null)
+        : (avatarUrl && sourceChatFile
+            ? { is_group: false, avatar_url: avatarUrl, file_name: sourceChatFile }
+            : null);
+
     return {
-        sourceTarget: avatarUrl && currentChatId
-            ? { is_group: false, avatar_url: avatarUrl, file_name: currentChatId }
-            : null,
-        targetTarget: avatarUrl && targetChatId
-            ? { is_group: false, avatar_url: avatarUrl, file_name: targetChatId }
-            : null,
+        isGroup,
+        groupId,
+        avatarUrl,
+        sourceChatFile,
+        sourceTarget,
+        sourceTargetKey: getChatStateTargetKey(sourceTarget),
+        assistantMessageCount: countAssistantMessagesThroughIndex(mesId),
     };
+}
+
+function buildBranchTargetFromSource(sourceContext, chatName) {
+    const targetChatId = String(chatName || '').trim();
+    if (!targetChatId || !sourceContext) {
+        return null;
+    }
+    if (sourceContext.isGroup) {
+        return { is_group: true, id: targetChatId };
+    }
+    return sourceContext.avatarUrl
+        ? { is_group: false, avatar_url: sourceContext.avatarUrl, file_name: targetChatId }
+        : null;
 }
 
 function countAssistantMessagesThroughIndex(messageIndex) {
@@ -231,11 +278,11 @@ function notifyAtomicMutationError(response, errPayload, title, fallbackMessage)
     toastr.error(errPayload?.error || fallbackMessage, title);
 }
 
-function syncUpdatedGroupChats(updatedGroup) {
-    if (!selected_group || !updatedGroup || !Array.isArray(updatedGroup.chats)) {
+function syncUpdatedGroupChats(updatedGroup, groupId = selected_group) {
+    if (!groupId || !updatedGroup || !Array.isArray(updatedGroup.chats)) {
         return;
     }
-    const group = groups?.find(x => String(x?.id) === String(selected_group));
+    const group = groups?.find(x => String(x?.id) === String(groupId));
     if (group) {
         group.chats = [...updatedGroup.chats];
     }
@@ -250,21 +297,31 @@ async function executeAtomicChatBranch({
     title,
     fallbackErrorMessage,
 }) {
-    const mainChat = selected_group ? groups?.find(x => x.id == selected_group)?.chat_id : characters[this_chid]?.chat;
-    const sourceChatFile = String(mainChat || '').trim();
-    if (!sourceChatFile) {
+    const sourceContext = buildBranchSourceContext(mesId);
+    if (!sourceContext.sourceChatFile || !sourceContext.sourceTarget) {
         toastr.warning('No active chat file.', title);
         return null;
     }
 
+    const isOpenOutdated = watchChatOpens();
+    const initialEpoch = getChatTransitionEpoch();
+    const isStillOnSourceChat = () => !isOpenOutdated()
+        && getChatTransitionEpoch() === initialEpoch
+        && !isChatTransitionInProgress()
+        && getChatStateTargetKey(resolveChatStateTarget()) === sourceContext.sourceTargetKey;
+
     await saveChatConditional();
 
+    if (!isStillOnSourceChat()) {
+        return null;
+    }
+
     const requestBody = {
-        isGroup: Boolean(selected_group),
-        ...(selected_group
-            ? { groupId: String(selected_group) }
-            : { avatarUrl: String(characters[this_chid]?.avatar || '').trim() }),
-        sourceChatFile,
+        isGroup: sourceContext.isGroup,
+        ...(sourceContext.isGroup
+            ? { groupId: sourceContext.groupId }
+            : { avatarUrl: sourceContext.avatarUrl }),
+        sourceChatFile: sourceContext.sourceChatFile,
         mesId: Number(mesId),
         mode,
         ...(swipeId !== null && swipeId !== undefined ? { swipeId } : {}),
@@ -293,33 +350,43 @@ async function executeAtomicChatBranch({
         return null;
     }
 
-    syncUpdatedGroupChats(data?.updatedGroup);
-
-    const lastMes = chat[mesId];
-    if (lastMes && data?.sourceMessageExtra && typeof data.sourceMessageExtra === 'object') {
-        lastMes.extra = structuredClone(data.sourceMessageExtra);
-    }
+    syncUpdatedGroupChats(data?.updatedGroup, sourceContext.groupId);
 
     const sourceIntegrity = typeof data?.sourceIntegrity === 'string' ? data.sourceIntegrity.trim() : '';
     const branchIntegrity = typeof data?.branchIntegrity === 'string' ? data.branchIntegrity.trim() : '';
-    if (sourceIntegrity) {
-        const activeTarget = resolveChatStateTarget();
-        applyIntegrityFromWritePayloadToTarget({ integrity: sourceIntegrity }, activeTarget, chat_metadata);
-        seedChatMetadataSnapshot(activeTarget, chat_metadata);
-        seedChatMessageSnapshot(activeTarget, chat);
-    } else {
-        await refreshChatWriteSnapshotsFromServer();
+    const stillOnSource = isStillOnSourceChat();
+
+    if (stillOnSource) {
+        const lastMes = chat[mesId];
+        if (lastMes && data?.sourceMessageExtra && typeof data.sourceMessageExtra === 'object') {
+            lastMes.extra = structuredClone(data.sourceMessageExtra);
+        }
+
+        if (sourceIntegrity) {
+            applyIntegrityFromWritePayloadToTarget({ integrity: sourceIntegrity }, sourceContext.sourceTarget, null);
+            if (typeof chat_metadata?.integrity === 'string' && chat_metadata.integrity.trim()) {
+                seedChatMetadataSnapshot(sourceContext.sourceTarget, chat_metadata);
+                seedChatMessageSnapshot(sourceContext.sourceTarget, chat);
+            }
+        } else {
+            await refreshChatWriteSnapshotsFromServer(sourceContext.sourceTarget);
+        }
     }
+
     return {
         createdName,
         sourceIntegrity,
         branchIntegrity,
+        sourceContext,
+        stillOnSource,
     };
 }
 
-async function emitBranchCreatedEvent(mesId, createdName, { sourceIntegrity = '', branchIntegrity = '' } = {}) {
-    const { sourceTarget, targetTarget } = buildBranchChatStateTarget(createdName);
-    const assistantMessageCount = countAssistantMessagesThroughIndex(mesId);
+async function emitBranchCreatedEvent(mesId, createdName, { sourceIntegrity = '', branchIntegrity = '', sourceContext = null } = {}) {
+    const resolvedContext = sourceContext ?? buildBranchSourceContext(mesId);
+    const sourceTarget = resolvedContext.sourceTarget;
+    const targetTarget = buildBranchTargetFromSource(resolvedContext, createdName);
+    const assistantMessageCount = resolvedContext.assistantMessageCount;
     if (sourceTarget && targetTarget) {
         const branchPayload = {
             mesId,
@@ -335,16 +402,15 @@ async function emitBranchCreatedEvent(mesId, createdName, { sourceIntegrity = ''
     }
 }
 
-// Export is used by Timelines extension. Do not remove.
-export async function createBranch(mesId, { swipeId = null } = {}) {
+async function createBranchInternal(mesId, { swipeId = null } = {}) {
     if (!chat.length) {
         toastr.warning(t`The chat is empty.`, 'Branch creation failed');
-        return;
+        return null;
     }
 
     if (mesId < 0 || mesId >= chat.length) {
         toastr.warning(t`Invalid message ID.`, 'Branch creation failed');
-        return;
+        return null;
     }
 
     const lastMes = chat[mesId];
@@ -352,7 +418,7 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
 
     if (selectedSwipeId !== null && (!Number.isInteger(selectedSwipeId) || selectedSwipeId < 0 || selectedSwipeId >= (lastMes?.swipes?.length ?? 0))) {
         toastr.warning(t`Invalid swipe ID.`, 'Branch creation failed');
-        return;
+        return null;
     }
 
     const branchResult = await executeAtomicChatBranch({
@@ -363,22 +429,22 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
         fallbackErrorMessage: 'Could not create branch.',
     });
     if (!branchResult?.createdName) {
-        return;
+        return null;
     }
 
     await emitBranchCreatedEvent(mesId, branchResult.createdName, branchResult);
-    return branchResult.createdName;
+    return branchResult;
 }
 
-/**
- * Creates a new bookmark for a message.
- *
- * @param {number} mesId - The ID of the message.
- * @param {Object} [options={}] - Optional parameters.
- * @param {string?} [options.forceName=null] - The name to force for the bookmark.
- * @returns {Promise<string?>} - A promise that resolves to the bookmark name when the bookmark is created.
- */
-export async function createNewBookmark(mesId, { forceName = null } = {}) {
+// Export is used by Timelines extension. Do not remove.
+export async function createBranch(mesId, { swipeId = null } = {}) {
+    return await runExclusiveBranchMutation(async () => {
+        const branchResult = await createBranchInternal(mesId, { swipeId });
+        return branchResult?.createdName;
+    }, undefined);
+}
+
+async function createNewBookmarkInternal(mesId, { forceName = null } = {}) {
     if (this_chid === undefined && !selected_group) {
         toastr.info(t`No character selected.`, 'Create Checkpoint');
         return null;
@@ -404,6 +470,9 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
     if (!name) {
         return null;
     }
+    if (!chat[mesId]) {
+        return null;
+    }
 
     const branchResult = await executeAtomicChatBranch({
         mesId,
@@ -417,15 +486,34 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
         return null;
     }
 
-    const { createdName } = branchResult;
-    await saveItemizedPrompts(createdName);
+    const { createdName, stillOnSource } = branchResult;
+    if (stillOnSource) {
+        await saveItemizedPrompts(createdName);
+    }
     await emitBranchCreatedEvent(mesId, createdName, branchResult);
 
-    const mes = $(`.mes[mesid="${mesId}"]`);
-    updateBookmarkDisplay(mes, createdName);
+    if (stillOnSource) {
+        const mes = $(`.mes[mesid="${mesId}"]`);
+        updateBookmarkDisplay(mes, createdName);
+    }
 
     toastr.success(t`Click the flag icon next to the message to open the checkpoint chat.`, 'Create Checkpoint', { timeOut: 10000 });
     return createdName;
+}
+
+/**
+ * Creates a new bookmark for a message.
+ *
+ * @param {number} mesId - The ID of the message.
+ * @param {Object} [options={}] - Optional parameters.
+ * @param {string?} [options.forceName=null] - The name to force for the bookmark.
+ * @returns {Promise<string?>} - A promise that resolves to the bookmark name when the bookmark is created.
+ */
+export async function createNewBookmark(mesId, { forceName = null } = {}) {
+    return await runExclusiveBranchMutation(
+        () => createNewBookmarkInternal(mesId, { forceName }),
+        null,
+    );
 }
 
 
@@ -547,35 +635,42 @@ export async function convertSoloToGroupChat() {
  * @returns {Promise<string?>} Branch file name
  */
 export async function branchChat(mesId, { swipeId = null } = {}) {
-    if (this_chid === undefined && !selected_group) {
-        toastr.info(t`No character selected.`, 'Create Branch');
-        return null;
-    }
-
-    let guardPromise = null;
-    try {
-        guardPromise = confirmChatSwitchGuard();
-        if (!await guardPromise) {
+    return await runExclusiveBranchMutation(async () => {
+        if (this_chid === undefined && !selected_group) {
+            toastr.info(t`No character selected.`, 'Create Branch');
             return null;
         }
 
-        const fileName = await createBranch(mesId, { swipeId });
-        if (!fileName) {
-            return null;
+        let guardPromise = null;
+        try {
+            guardPromise = confirmChatSwitchGuard();
+            if (!await guardPromise) {
+                return null;
+            }
+
+            const branchResult = await createBranchInternal(mesId, { swipeId });
+            if (!branchResult?.createdName) {
+                return null;
+            }
+
+            const { createdName: fileName, stillOnSource, sourceContext } = branchResult;
+            if (!stillOnSource) {
+                return fileName;
+            }
+
+            await saveItemizedPrompts(fileName);
+
+            if (sourceContext.isGroup) {
+                await openGroupChat(sourceContext.groupId, fileName, { skipSwitchGuard: true });
+            } else {
+                await openCharacterChat(fileName, { skipSwitchGuard: true });
+            }
+
+            return fileName;
+        } finally {
+            guardPromise?.releaseBumpedEpoch?.();
         }
-
-        await saveItemizedPrompts(fileName);
-
-        if (selected_group) {
-            await openGroupChat(selected_group, fileName, { skipSwitchGuard: true });
-        } else {
-            await openCharacterChat(fileName, { skipSwitchGuard: true });
-        }
-
-        return fileName;
-    } finally {
-        guardPromise?.releaseBumpedEpoch?.();
-    }
+    }, null);
 }
 
 function registerBookmarksSlashCommands() {
