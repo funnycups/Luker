@@ -85,6 +85,7 @@ import { dispatchElectronHub } from '../../luker-dispatch/providers/chat-complet
 import { dispatchAzureOpenAI } from '../../luker-dispatch/providers/chat-completions/azure-openai.js';
 import { dispatchOpenAICompatible } from '../../luker-dispatch/providers/chat-completions/openai-compatible.js';
 import { dispatchOpenAIResponses } from '../../luker-dispatch/providers/chat-completions/openai-responses.js';
+import { isLocalPlanRequest, sendChatGPTModels } from '../../luker-chatgpt/routes.js';
 import { fetchGoogleModels, GoogleModelsHttpError } from './google-models.js';
 import { buildVertexModelsUrl, fetchVertexModels, getVertexModelsHost, VertexModelsHttpError } from './vertex-models.js';
 import { normalizeVertexRegion } from '../vertex-host.js';
@@ -443,6 +444,9 @@ function normalizeCommonModelsResponse(source, data) {
 }
 
 router.post('/status', async function (request, statusResponse) {
+    if (request.body?.chat_completion_source === CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES && request.body.responses_auth === 'chatgpt') {
+        return sendChatGPTModels(request, statusResponse);
+    }
     const isDraftProbe = request.body?.draft_probe === true;
     const abortController = new AbortController();
     const onResponseClose = () => {
@@ -1455,6 +1459,14 @@ router.post('/generate', async (req, res) => {
         }
     }
     const body = req.body || {};
+    if (body.responses_auth === 'chatgpt') {
+        if (body.chat_completion_source !== CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES || !isLocalPlanRequest(req)) {
+            return res.status(403).json({ error: { message: 'ChatGPT plan access requires a local OpenAI Responses connection.' } });
+        }
+        // Never resolve a profile proxy or secret for a plan request.
+        for (const name of ['network_proxy', 'proxy_password', 'reverse_proxy', 'responses_url', 'secret_id',
+            'custom_include_headers', 'custom_include_body', 'custom_exclude_body']) delete body[name];
+    }
     const postProcessingType = body.custom_prompt_post_processing;
     // Defer `custom_prompt_post_processing` to a runner hook so plain-text
     // function-calling expansion (history normalization + protocol injection)

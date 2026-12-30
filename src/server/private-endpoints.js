@@ -106,6 +106,7 @@ export function setupPrivateEndpoints(app) {
     app.use('/api/nanogpt', createLazyRouter(() => import('../endpoints/nanogpt.js')));
     app.use('/api/backends/kobold', createLazyRouter(() => import('../endpoints/backends/kobold.js')));
     app.use('/api/backends/chat-completions', chatCompletionsRouter);
+    app.use('/api/luker-chatgpt', createLazyRouter(() => import('../luker-chatgpt/routes.js')));
     app.use('/api/speech', createLazyRouter(() => import('../endpoints/speech.js')));
     app.use('/api/provider-request', createLazyRouter(() => import('../endpoints/provider-request.js')));
     app.use('/api/azure', createLazyRouter(() => import('../endpoints/azure.js')));
