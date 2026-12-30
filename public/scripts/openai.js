@@ -11351,6 +11351,8 @@ function syncCustomModelSelect() {
     syncLukerSelect(select);
 }
 
+let lastCredentialSelectOptions = null;
+
 function renderCustomProviderSetup() {
     const state = oai_settings.custom_provider_state;
     const card = document.getElementById('custom_provider_card');
@@ -11425,13 +11427,63 @@ function renderCustomProviderSetup() {
     $('#custom_provider_forget').prop('disabled', !otherDrafts);
     const credentialSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('custom_credential_select'));
     if (!credentialSelect) return;
-    const unbound = new Option(t`Choose a saved key`, 'unbound');
-    unbound.disabled = active?.auth.mode === 'none';
-    credentialSelect.replaceChildren(unbound);
-    if (active && (active.auth.mode === 'none' || !active.auth.required)) credentialSelect.add(new Option(t`No key`, 'none'));
-    if (active?.credential.mode === 'legacy-custom') credentialSelect.add(new Option(t`Captured Manual key selection`, 'legacy'));
-    if (active?.auth.mode !== 'none') for (const key of CUSTOM_CREDENTIAL_KEYS) for (const secret of secret_state[key] ?? []) credentialSelect.add(new Option(`${key.replace('api_key_', '')}: ${secret.label || t`Unlabeled`} (••••••••)`, JSON.stringify([key, secret.id])));
-    credentialSelect.value = active?.credential.mode === 'reference' ? JSON.stringify([active.credential.key, active.credential.id]) : active?.credential.mode === 'none' ? 'none' : active?.credential.mode === 'legacy-custom' ? 'legacy' : 'unbound';
+    const unboundLabel = t`Choose a saved key`;
+    const unboundDisabled = active?.auth.mode === 'none';
+    const showNoKey = Boolean(active && (active.auth.mode === 'none' || !active.auth.required));
+    const showLegacy = active?.credential.mode === 'legacy-custom';
+    const showSavedKeys = Boolean(isCustomSource && active && active.auth.mode !== 'none');
+    const noKeyLabel = showNoKey ? t`No key` : '';
+    const legacyLabel = showLegacy ? t`Captured Manual key selection` : '';
+    const unlabeledLabel = showSavedKeys ? t`Unlabeled` : '';
+    const secretStateRef = showSavedKeys ? secret_state : null;
+    const optionsUnchanged = lastCredentialSelectOptions !== null
+        && lastCredentialSelectOptions.select === credentialSelect
+        && lastCredentialSelectOptions.unboundLabel === unboundLabel
+        && lastCredentialSelectOptions.unboundDisabled === unboundDisabled
+        && lastCredentialSelectOptions.showNoKey === showNoKey
+        && lastCredentialSelectOptions.noKeyLabel === noKeyLabel
+        && lastCredentialSelectOptions.showLegacy === showLegacy
+        && lastCredentialSelectOptions.legacyLabel === legacyLabel
+        && lastCredentialSelectOptions.showSavedKeys === showSavedKeys
+        && lastCredentialSelectOptions.unlabeledLabel === unlabeledLabel
+        && lastCredentialSelectOptions.secretStateRef === secretStateRef;
+
+    if (!optionsUnchanged) {
+        const fragment = document.createDocumentFragment();
+        const unbound = new Option(unboundLabel, 'unbound');
+        unbound.disabled = unboundDisabled;
+        fragment.append(unbound);
+        if (showNoKey) fragment.append(new Option(noKeyLabel, 'none'));
+        if (showLegacy) fragment.append(new Option(legacyLabel, 'legacy'));
+        if (showSavedKeys) {
+            for (const key of CUSTOM_CREDENTIAL_KEYS) {
+                for (const secret of secret_state[key] ?? []) {
+                    fragment.append(new Option(`${key.replace('api_key_', '')}: ${secret.label || unlabeledLabel} (••••••••)`, JSON.stringify([key, secret.id])));
+                }
+            }
+        }
+        credentialSelect.replaceChildren(fragment);
+        lastCredentialSelectOptions = {
+            select: credentialSelect,
+            unboundLabel,
+            unboundDisabled,
+            showNoKey,
+            noKeyLabel,
+            showLegacy,
+            legacyLabel,
+            showSavedKeys,
+            unlabeledLabel,
+            secretStateRef,
+        };
+    }
+
+    credentialSelect.value = active?.credential.mode === 'reference'
+        ? (showSavedKeys ? JSON.stringify([active.credential.key, active.credential.id]) : 'unbound')
+        : active?.credential.mode === 'none'
+            ? 'none'
+            : active?.credential.mode === 'legacy-custom'
+                ? 'legacy'
+                : 'unbound';
     syncLukerSelect(credentialSelect);
     syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('custom_prompt_post_processing')));
 }
