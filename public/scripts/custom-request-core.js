@@ -6,6 +6,7 @@ import {
     API_URL_SETTING_FIELDS,
     CHAT_PROVIDER_CONNECTION_SETTING_KEYS,
 } from './lib/connection-field-registry.js';
+import { applyChatGPTPlan } from './chatgpt-plan.js';
 import {
     resolveLegacyCustomConnection as defaultResolveLegacyCustomConnection,
     settingsForCustomRequest as defaultSettingsForCustomRequest,
@@ -477,7 +478,7 @@ export function createCompletionServices({
                 }
             });
 
-            return payload;
+            return payload.responses_auth === 'chatgpt' ? applyChatGPTPlan(payload) : payload;
         }
 
         static async sendRequest(data, extractData = true, signal = null, requestOptions = {}) {
@@ -1059,7 +1060,8 @@ export function createCompletionServices({
                 reconcileRequestImages: !Object.hasOwn(effectiveOverridePayload, 'request_images'),
                 reconcileWebSearch: !Object.hasOwn(effectiveOverridePayload, 'enable_web_search'),
             });
-            return merged;
+            // The override pass can restore custom headers after createRequestData.
+            return merged.responses_auth === 'chatgpt' ? applyChatGPTPlan(merged) : merged;
         }
     }
 

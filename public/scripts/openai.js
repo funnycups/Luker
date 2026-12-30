@@ -170,6 +170,8 @@ import { SlashCommandEnumValue } from './slash-commands/SlashCommandEnumValue.js
 import { commonEnumProviders } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { t, translate } from './i18n.js';
+import { getCurrentUserHandle } from './user.js';
+import { applyChatGPTPlan, chatGPTPreferenceKey, getChatGPTPlan, initChatGPTPlan, readProfilePlan, restoreProfilePlan, saveChatGPTModel } from './chatgpt-plan.js';
 import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { AbortReason } from './util/AbortReason.js';
@@ -823,6 +825,32 @@ function isConnectionProfileOnlyPresetField(presetKey) {
     return connectionProfileOnlyPresetKeys.has(String(presetKey || '').trim());
 }
 
+let planControls;
+
+function activePlanKey() {
+    if (oai_settings.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) return '';
+    return chatGPTPreferenceKey(getCurrentUserHandle(), extension_settings?.connectionManager?.selectedProfile);
+}
+
+function activeResponsesPlan() {
+    if (oai_settings.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) return null;
+    const key = activePlanKey();
+    return key ? getChatGPTPlan(key) : getProfileChatGPTPlan(extension_settings?.connectionManager?.selectedProfile);
+}
+
+export function getProfileChatGPTPlan(profileId) {
+    if (!profileId) return null;
+    const profile = extension_settings?.connectionManager?.profiles?.find(p => p.id === profileId);
+    return readProfilePlan(chatGPTPreferenceKey(getCurrentUserHandle(), profileId), profile);
+}
+
+function resetPlanModels() {
+    cancelStatusCheck('Responses connection changed');
+    model_list = [];
+    $('#model_responses_select').empty();
+    resultCheckStatus();
+}
+
 /**
  * Prepare an isolated read-only OpenAI settings snapshot for a single prompt
  * assembly / generation pass without mutating global `oai_settings`, UI state,
@@ -910,6 +938,7 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
 
     delete settings.secret_id;
 
+    let plan = activeResponsesPlan();
     if (apiPresetName) {
         const trimmedProfileName = String(apiPresetName).trim();
         const resolved = resolveChatCompletionRequestProfile({
@@ -923,9 +952,20 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
             throw new Error(`Connection profile "${trimmedProfileName}" not found.`);
         }
         applyConnectionFieldsToSettingsSnapshot(settings, resolved?.apiSettingsOverride);
+        plan = getProfileChatGPTPlan(resolved?.profile?.id);
     }
 
     applyConnectionFieldsToSettingsSnapshot(settings, apiSettingsOverride);
+    if (apiSettingsOverride && Object.keys(apiSettingsOverride).length) {
+        // An independent extension request must never inherit the foreground
+        // chat's subscription, even if both are using the Responses protocol.
+        plan = getProfileChatGPTPlan(apiSettingsOverride.responses_profile_id);
+    }
+    delete settings.responses_auth;
+    if (plan && settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
+        settings.responses_auth = 'chatgpt';
+        settings.openai_responses_model = plan.model;
+    }
 
     const hasExplicitCustomConnection = Object.hasOwn(settings, 'custom_connection');
     const explicitCustomConnection = settings.custom_connection;
@@ -2623,7 +2663,7 @@ export function getChatCompletionModel(settings = null) {
         case chat_completion_sources.CUSTOM:
             return settings.custom_model;
         case chat_completion_sources.OPENAI_RESPONSES:
-            return settings.openai_responses_model;
+            return (settings === oai_settings ? activeResponsesPlan()?.model : undefined) ?? settings.openai_responses_model;
         case chat_completion_sources.COHERE:
             return settings.cohere_model;
         case chat_completion_sources.PERPLEXITY:
@@ -2969,6 +3009,7 @@ function removeStaleCustomModelOptions($select, keepIds) {
 }
 
 function syncCustomModelsToModelPicker({ triggerModelChange = false } = {}) {
+    if (activeResponsesPlan()) return;
     const source = oai_settings.chat_completion_source;
     const binding = getModelBindingForSource(source);
     if (!binding) {
@@ -3232,8 +3273,9 @@ const INPUT_BASED_MODEL_BINDINGS = [
 ];
 
 function saveModelList(data) {
-    model_list = mergeModelRecordsWithCustom(data);
-    model_list.sort((a, b) => a?.id && b?.id && a.id.localeCompare(b.id));
+    const plan = activeResponsesPlan();
+    model_list = plan ? data : mergeModelRecordsWithCustom(data);
+    if (!plan) model_list.sort((a, b) => a?.id && b?.id && a.id.localeCompare(b.id));
 
     if (oai_settings.chat_completion_source == chat_completion_sources.OPENROUTER) {
         model_list = sortModelsBy(model_list, oai_settings.sort_models, chat_completion_sources.OPENROUTER);
@@ -3458,12 +3500,17 @@ function saveModelList(data) {
             $('#model_responses_select').append(
                 $('<option>', {
                     value: model.id,
-                    text: model.id,
+                    text: plan ? model.name || model.id : model.id,
                 }));
         });
 
-        oai_settings.openai_responses_model = reconcileModelSelection('#model_responses_select', model_list, oai_settings.openai_responses_model);
-        $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        if (plan) {
+            const selected = model_list.find(model => model.id === plan.model) ?? model_list[0];
+            $('#model_responses_select').val(selected?.id || '').trigger('change');
+        } else {
+            oai_settings.openai_responses_model = reconcileModelSelection('#model_responses_select', model_list, oai_settings.openai_responses_model);
+            $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        }
         syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_responses_select')));
     }
 
@@ -4155,13 +4202,16 @@ export async function createGenerationParameters(settings, model, type, messages
         }
     }
 
-    if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
-        generate_data.responses_url = settings.responses_url;
+    if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES && settings.responses_auth === 'chatgpt') {
+        applyChatGPTPlan(generate_data);
+    } else {
+        if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
+            generate_data.responses_url = settings.responses_url;
+        }
+        generate_data.custom_include_body = substituteParams(settings.custom_include_body);
+        generate_data.custom_exclude_body = substituteParams(settings.custom_exclude_body);
+        generate_data.custom_include_headers = substituteParams(settings.custom_include_headers);
     }
-
-    generate_data.custom_include_body = substituteParams(settings.custom_include_body);
-    generate_data.custom_exclude_body = substituteParams(settings.custom_exclude_body);
-    generate_data.custom_include_headers = substituteParams(settings.custom_include_headers);
 
     if (settings.chat_completion_source === chat_completion_sources.COHERE) {
         generate_data.top_k = Number(settings.top_k_openai);
@@ -4495,7 +4545,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         }
         : requestBody;
 
-    const networkProxy = getNetworkProxy(apiPresetName, profileLookupOptions);
+    const networkProxy = requestBody.responses_auth === 'chatgpt' ? null : getNetworkProxy(apiPresetName, profileLookupOptions);
     const requestBodyWithProxy = networkProxy
         ? { ...requestBodyWithTimeout, network_proxy: networkProxy }
         : requestBodyWithTimeout;
@@ -4697,6 +4747,9 @@ async function sendOpenAIRequest(type, messages, signal, {
     }
 
     const model = getChatCompletionModel(requestSettings);
+    if (requestSettings.responses_auth === 'chatgpt' && !model) {
+        throw new Error(t`Sign in to ChatGPT and select an available model first.`);
+    }
     const { generate_data, stream, canMultiSwipe, customProviderId } = await createGenerationParameters(requestSettings, model, type, messages, {
         jsonSchema,
         tools,
@@ -4794,6 +4847,12 @@ async function sendOpenAIRequest(type, messages, signal, {
         }))
     )) {
         requestBody.strict_secret_id = true;
+    }
+    if (requestSettings.responses_auth === 'chatgpt') {
+        if (requestBody.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) {
+            throw new Error(t`The ChatGPT request was redirected to another provider. Sending stopped.`);
+        }
+        applyChatGPTPlan(requestBody);
     }
     const shouldTrackLukerGenerationState = !transientSessionId
         && requestScope !== 'extension_internal'
@@ -7721,6 +7780,50 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
     if (customConnectionTransition) return;
     const revision = customConnectionRevision;
     const statusSignal = abortStatusCheck.signal;
+    const planKey = activePlanKey();
+    const plan = activeResponsesPlan();
+    if (plan) {
+        // Do not fall back to the user's API key if sign-in expires or fails.
+        if (!planControls || !planKey) {
+            planControls?.sync();
+            setOnlineStatus('no_connection');
+            return resultCheckStatus();
+        }
+        planControls.sync();
+        const signal = abortStatusCheck.signal;
+        try {
+            if (!await planControls.check()) {
+                if (!signal.aborted) setOnlineStatus('no_connection');
+                return resultCheckStatus();
+            }
+            if (signal.aborted || activePlanKey() !== planKey) return resultCheckStatus();
+            const response = await fetch('/api/backends/chat-completions/status', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({ chat_completion_source: chat_completion_sources.OPENAI_RESPONSES, responses_auth: 'chatgpt' }),
+                signal,
+                mode: 'same-origin',
+                redirect: 'error',
+                cache: 'no-store',
+            });
+            const result = await response.json();
+            if (signal.aborted || activePlanKey() !== planKey) return resultCheckStatus();
+            if (!response.ok || !Array.isArray(result?.data) || !result.data.length) {
+                planControls.message(result?.error?.message || result?.error || t`No models are available. Reconnect to ChatGPT.`);
+                setOnlineStatus('no_connection');
+            } else {
+                saveModelList(result.data);
+                setOnlineStatus(t`Using your ChatGPT plan`);
+            }
+        } catch {
+            if (!signal.aborted && activePlanKey() === planKey) {
+                planControls.message(t`Could not connect to ChatGPT. Try again.`);
+                setOnlineStatus('no_connection');
+            }
+        }
+        updateFeatureSupportFlags();
+        return resultCheckStatus();
+    }
     let customAuth;
     if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         try { customAuth = getCustomAuth(oai_settings); } catch (error) { showCustomProviderError(error); setOnlineStatus('no_connection'); return resultCheckStatus(); }
@@ -9341,7 +9444,17 @@ async function onModelChange(_event, data) {
             return;
         }
         console.log('OpenAI Responses model changed to', value);
-        oai_settings.openai_responses_model = value;
+        const key = activePlanKey();
+        if (!key && activeResponsesPlan()) return;
+        if (getChatGPTPlan(key)) {
+            if (!model_list.some(model => model.id === value)) {
+                $('#model_responses_select').val(getChatGPTPlan(key).model);
+                return;
+            }
+            saveChatGPTModel(key, value);
+        } else {
+            oai_settings.openai_responses_model = value;
+        }
     }
 
     if ($(this).is('#model_siliconflow_select')) {
@@ -9831,6 +9944,11 @@ async function onConnectButtonClick(e) {
     e.stopPropagation();
     if (customConnectionTransition) return;
 
+    if (activeResponsesPlan()) {
+        startStatusLoading();
+        return getStatusOpen();
+    }
+
     /** @type {Object.<string, {key: string, selector: string, proxy?: boolean, keyless?: boolean}>} */
     const apiSourceConfig = {
         [chat_completion_sources.OPENROUTER]: { key: SECRET_KEYS.OPENROUTER, selector: '#api_key_openrouter', proxy: true },
@@ -9920,6 +10038,7 @@ function updateKimiPartialNameVisibility() {
 }
 
 function toggleChatCompletionForms() {
+    if (planControls?.sync()) $('#model_responses_select').empty();
     if (oai_settings.chat_completion_source == chat_completion_sources.CLAUDE) {
         // Claude model id is a free-form text input, no select to re-trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.OPENAI) {
@@ -11488,6 +11607,30 @@ export function initOpenAI() {
         console.warn('[openai] Built-in preset preload failed:', err);
     });
 
+    planControls = initChatGPTPlan({
+        currentKey: activePlanKey,
+        currentPlan: activeResponsesPlan,
+        getHeaders: getRequestHeaders,
+        translate,
+        reset: resetPlanModels,
+        reconnect: reconnectOpenAi,
+        welcome: () => Popup.show.text(t`Using your ChatGPT plan`, t`Eligible requests now use your ChatGPT plan. Manage your limits in ChatGPT settings.`),
+    });
+    const syncPlanProfile = () => {
+        if (planControls?.sync() && activePlanKey()) {
+            resetPlanModels();
+            reconnectOpenAi();
+        }
+    };
+    eventSource.on(event_types.SETTINGS_LOADED, () => {
+        // Profiles and the main API are hydrated after loadOpenAISettings.
+        const cm = extension_settings?.connectionManager;
+        const selected = cm?.profiles?.find(p => p.id === cm.selectedProfile);
+        if (selected) restoreProfilePlan(chatGPTPreferenceKey(getCurrentUserHandle(), selected.id), selected);
+        if (planControls?.sync() && activePlanKey()) resetPlanModels();
+        if (getChatGPTPlan(activePlanKey())) reconnectOpenAi();
+    });
+    eventSource.on(event_types.CONNECTION_PROFILE_LOADED, syncPlanProfile);
     registerConnectionProfileAdditionalParameterSlashCommands();
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({

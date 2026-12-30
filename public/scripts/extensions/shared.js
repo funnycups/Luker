@@ -1,7 +1,7 @@
 import { CONNECT_API_MAP, createModelIcon, getRequestHeaders, substituteParams } from '../../script.js';
 import { extension_settings, openThirdPartyExtensionMenu } from '../extensions.js';
 import { t } from '../i18n.js';
-import { oai_settings, proxies, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT, isCustomConnectionTransition } from '../openai.js';
+import { chat_completion_sources, getProfileChatGPTPlan, oai_settings, proxies, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT, isCustomConnectionTransition } from '../openai.js';
 import { SECRET_KEYS, secret_state } from '../secrets.js';
 import { getCustomAuth, getProfileCustomConnection, resolveLegacyCustomConnection } from '../custom-providers.js';
 import { getPresetManager } from '../preset-manager.js';
@@ -760,6 +760,8 @@ export class ConnectionManagerRequestService {
                         );
                     }
 
+                    const plan = selectedApiMap.source === chat_completion_sources.OPENAI_RESPONSES
+                        && getProfileChatGPTPlan(profile.id);
                     const strictChatSecretId = !legacyProxy.url && isKeylessCustomChatProfile(profile);
                     const requestPayload = {
                         stream,
@@ -792,6 +794,7 @@ export class ConnectionManagerRequestService {
                         custom_exclude_body: knobs.customExcludeBody,
                         custom_include_headers: knobs.customIncludeHeaders,
                         ...overridePayload,
+                        ...(plan ? { model: plan.model, chat_completion_source: selectedApiMap.source, responses_auth: 'chatgpt' } : {}),
                         ...requestTimeoutFields,
                     };
 

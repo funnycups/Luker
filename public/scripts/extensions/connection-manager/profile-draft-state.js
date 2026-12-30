@@ -554,6 +554,7 @@ function areCustomConnectionSnapshotsEqual(savedSnapshot, liveSnapshot) {
  * @param {any[] | null} [params.proxies]
  * @param {Record<string, any> | null | undefined} [params.powerUser]
  * @param {string} [params.activeSecretId]
+ * @param {{model: string}|null} [params.responsesPlan] Live, device-local ChatGPT choice.
  * @param {Record<string, any> | null} [params.customConnectionSnapshot]
  * @param {Record<string, any>} [params.connectApiMap]
  * @returns {boolean}
@@ -566,6 +567,7 @@ export function hasUnsavedConnectionProfileChanges({
     proxies = null,
     powerUser = null,
     activeSecretId = '',
+    responsesPlan = null,
     customConnectionSnapshot = null,
     connectApiMap = {},
 } = {}) {
@@ -600,6 +602,13 @@ export function hasUnsavedConnectionProfileChanges({
 
     const oai = isPlainObject(oaiSettings) ? oaiSettings : {};
     const liveSource = String(oai.chat_completion_source || '').trim();
+    // Subscription and API-key controls share a source but not their model or
+    // credentials. Hidden manual values must not mark a saved plan as dirty.
+    const usesPlan = liveSource === 'openai_responses' && Boolean(responsesPlan);
+    if (liveSource === 'openai_responses' && profile.api === liveSource
+        && Object.hasOwn(profile, 'responses-auth') && (profile['responses-auth'] === 'chatgpt') !== usesPlan) {
+        return true;
+    }
     const rawCustomConn = profile['custom-connection'];
     const excludedCustom = isPlainObject(rawCustomConn)
         && rawCustomConn.version === 1
@@ -666,7 +675,7 @@ export function hasUnsavedConnectionProfileChanges({
         }
     }
 
-    if (supportsBaseUrlOverride(liveSource) || Object.hasOwn(profile, 'base-url')) {
+    if (!usesPlan && (supportsBaseUrlOverride(liveSource) || Object.hasOwn(profile, 'base-url'))) {
         const savedBaseUrl = String(profile['base-url'] ?? '').trim();
         const liveBaseUrl = String(oai.base_url ?? '').trim();
         if (savedBaseUrl !== liveBaseUrl) return true;
@@ -675,7 +684,7 @@ export function hasUnsavedConnectionProfileChanges({
     const savedLegacyProxy = resolveLegacyProxyEntry(profile, proxies);
     const liveReverseProxy = String(oai.reverse_proxy ?? '').trim();
     const liveProxyPassword = String(oai.proxy_password ?? '');
-    if (savedLegacyProxy.url !== liveReverseProxy || savedLegacyProxy.password !== liveProxyPassword) {
+    if (!usesPlan && (savedLegacyProxy.url !== liveReverseProxy || savedLegacyProxy.password !== liveProxyPassword)) {
         return true;
     }
 
@@ -693,7 +702,7 @@ export function hasUnsavedConnectionProfileChanges({
 
     const savedCustomModels = normalizeCustomModelsList(profile['custom-models']);
     const liveCustomModels = normalizeCustomModelsList(oai.chat_completion_custom_models);
-    if (!areStringArraysEqual(savedCustomModels, liveCustomModels)) {
+    if (!usesPlan && !areStringArraysEqual(savedCustomModels, liveCustomModels)) {
         return true;
     }
 
@@ -763,7 +772,7 @@ export function hasUnsavedConnectionProfileChanges({
 
     // Standard / legacy CC profile comparison
     const effectiveSource = liveSource || savedSource;
-    if (Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, effectiveSource)
+    if (!usesPlan && Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, effectiveSource)
         && (Boolean(savedSource) || Object.hasOwn(profile, 'api-url'))) {
         const spec = CHAT_SOURCE_API_URL_FIELDS[effectiveSource];
         const savedUrl = String(profile['api-url'] ?? '').trim() || spec.defaultValue;
@@ -776,7 +785,7 @@ export function hasUnsavedConnectionProfileChanges({
     const modelField = CHAT_SOURCE_MODEL_FIELDS[effectiveSource];
     if (modelField) {
         const savedModel = String(profile.model ?? '').trim();
-        const liveModel = String(oai[modelField] ?? '').trim();
+        const liveModel = String((usesPlan ? responsesPlan.model : oai[modelField]) ?? '').trim();
         if (savedModel !== liveModel) {
             return true;
         }
@@ -787,6 +796,8 @@ export function hasUnsavedConnectionProfileChanges({
     if (savedPpp !== livePpp) {
         return true;
     }
+
+    if (usesPlan) return false;
 
     if (effectiveSource === 'custom') {
         if (String(profile['custom-include-body'] ?? '') !== String(oai.custom_include_body ?? '')) return true;

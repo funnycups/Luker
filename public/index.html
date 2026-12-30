@@ -4006,26 +4006,46 @@
                             </div>
                         </form>
                         <form id="responses_form" data-source="openai_responses">
-                            <h4 data-i18n="Responses Endpoint (Base URL)">Responses Endpoint (Base URL)</h4>
-                            <div class="flex-container">
-                                <input id="responses_url_text" class="text_pole wide100p" value="" autocomplete="off" placeholder="https://api.openai.com/v1">
+                            <div id="responses_auth_choice" hidden>
+                                <h4><label for="responses_auth_mode" data-i18n="Responses access">Responses access</label></h4>
+                                <select id="responses_auth_mode" class="text_pole wide100p">
+                                    <option value="api_key" data-i18n="API Key">API Key</option>
+                                    <option value="chatgpt" data-i18n="ChatGPT plan">ChatGPT plan</option>
+                                </select>
                             </div>
-                            <div>
-                                <small>
-                                    <span data-i18n="Leave empty for the official endpoint.">Leave empty for the official endpoint.</span>
-                                    <code>/responses</code> <span data-i18n="suffix will be added automatically.">suffix will be added automatically.</span>
-                                </small>
+                            <div id="responses_manual">
+                                <h4 data-i18n="Responses Endpoint (Base URL)">Responses Endpoint (Base URL)</h4>
+                                <div class="flex-container">
+                                    <input id="responses_url_text" class="text_pole wide100p" value="" autocomplete="off" placeholder="https://api.openai.com/v1">
+                                </div>
+                                <div>
+                                    <small>
+                                        <span data-i18n="Leave empty for the official endpoint.">Leave empty for the official endpoint.</span>
+                                        <code>/responses</code> <span data-i18n="suffix will be added automatically.">suffix will be added automatically.</span>
+                                    </small>
+                                </div>
+                                <h4>
+                                    <span data-i18n="Responses API Key">Responses API Key</span>
+                                    <small data-i18n="(Optional)">(Optional)</small>
+                                </h4>
+                                <div class="flex-container">
+                                    <input id="api_key_responses" name="api_key_responses" class="text_pole flex1" value="" type="text" autocomplete="off">
+                                    <div title="Manage API keys" data-i18n="[title]Manage API keys" class="menu_button fa-solid fa-key fa-fw manage-api-keys" data-key="api_key_openai_responses"></div>
+                                </div>
+                                <div data-for="api_key_responses" class="neutral_warning" data-i18n="For privacy reasons, your API key will be hidden after you click 'Connect'.">
+                                    For privacy reasons, your API key will be hidden after you click 'Connect'.
+                                </div>
                             </div>
-                            <h4>
-                                <span data-i18n="Responses API Key">Responses API Key</span>
-                                <small data-i18n="(Optional)">(Optional)</small>
-                            </h4>
-                            <div class="flex-container">
-                                <input id="api_key_responses" name="api_key_responses" class="text_pole flex1" value="" type="text" autocomplete="off">
-                                <div title="Manage API keys" data-i18n="[title]Manage API keys" class="menu_button fa-solid fa-key fa-fw manage-api-keys" data-key="api_key_openai_responses"></div>
-                            </div>
-                            <div data-for="api_key_responses" class="neutral_warning" data-i18n="For privacy reasons, your API key will be hidden after you click 'Connect'.">
-                                For privacy reasons, your API key will be hidden after you click 'Connect'.
+                            <div id="responses_chatgpt" hidden>
+                                <div id="responses_chatgpt_status" role="status" aria-live="polite"></div>
+                                <select id="responses_chatgpt_account" class="text_pole wide100p" data-i18n="[aria-label]ChatGPT account" aria-label="ChatGPT account" hidden></select>
+                                <button type="button" class="menu_button" id="responses_chatgpt_login" data-i18n="Continue with ChatGPT">Continue with ChatGPT</button>
+                                <div class="flex-container alignitemscenter">
+                                    <button type="button" class="menu_button" id="responses_chatgpt_other" data-i18n="Use another ChatGPT account">Use another ChatGPT account</button>
+                                    <button type="button" class="menu_button" id="responses_chatgpt_logout" hidden></button>
+                                    <a id="responses_chatgpt_usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" data-i18n="Manage usage">Manage usage</a>
+                                </div>
+                                <small data-i18n="This profile uses the official OpenAI endpoint. API keys and custom endpoints stay separate.">This profile uses the official OpenAI endpoint. API keys and custom endpoints stay separate.</small>
                             </div>
                             <h4 data-i18n="Available Models">Available Models</h4>
                             <div class="flex-container">

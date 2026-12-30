@@ -76,6 +76,9 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
     }
 
     const resolvedSource = String(source || fallbackSource || '').trim();
+    if (resolvedSource === 'openai_responses' && profile.id) {
+        overrides.responses_profile_id = profile.id;
+    }
     const modelField = CHAT_SOURCE_MODEL_FIELDS[resolvedSource];
     const modelValue = String(profile.model || '').trim();
     if (modelField && modelValue) {

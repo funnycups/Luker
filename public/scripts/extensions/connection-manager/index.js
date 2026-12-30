@@ -16,7 +16,7 @@ import { SlashCommandScope } from '../../slash-commands/SlashCommandScope.js';
 import { collapseSpaces, escapeHtml, getUniqueName, isFalseBoolean, isTrueBoolean, uuidv4, waitUntilCondition } from '../../utils.js';
 import { t, translate } from '../../i18n.js';
 import { getSecretLabelById, resolveSecretKey, secret_state, SECRET_KEYS, writeSecret } from '../../secrets.js';
-import { applyProxyProfileEntry, beginCustomConnectionTransition, captureCurrentCustomConnection, commitCustomConnection, connectChatCompletion, getCurrentProxyProfileEntry, oai_settings, proxies, refreshCustomConnection, restoreCustomConnection, settingsToUpdate, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
+import { applyProxyProfileEntry, chat_completion_sources, beginCustomConnectionTransition, captureCurrentCustomConnection, commitCustomConnection, connectChatCompletion, getCurrentProxyProfileEntry, oai_settings, proxies, refreshCustomConnection, restoreCustomConnection, settingsToUpdate, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
 import { CUSTOM_CONNECTION_FIELDS, deactivateCustomConnection, getCustomProvider, getProfileCustomConnection, resolveLegacyCustomConnection } from '../../custom-providers.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
@@ -25,6 +25,8 @@ import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-
 import { buildPluginGroupedPresetModel } from '../../lens-shared/preset-selectors.js';
 import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { buildBulkDeleteConfirmBody } from '../../lens-shared/select-actions.js';
+import { chatGPTPreferenceKey, getChatGPTPlan, manualResponsesFields, readProfilePlan, restoreProfilePlan, setProfileResponsesAuth } from '../../chatgpt-plan.js';
+import { getCurrentUserHandle } from '../../user.js';
 import { showUndoToast } from '../../undo-toast.js';
 import { performFuzzySearch, power_user } from '/scripts/power-user.js';
 import { StreamingDisplay } from '/scripts/streaming-display.js';
@@ -210,6 +212,7 @@ const profilesProvider = () => [
  * @property {string} mode Mode of the connection profile
  * @property {string} [name] Name of the connection profile
  * @property {string} [api] API
+ * @property {'api_key'|'chatgpt'} [responses-auth] OpenAI Responses access mode
  * @property {string} [preset] Settings Preset
  * @property {string} [model] Model
  * @property {string} [openrouter-providers] JSON array of OpenRouter providers
@@ -302,6 +305,17 @@ function normalizeConnectionProfile(profile) {
     return normalizeConnectionProfileCore(profile, { connectApiMap: CONNECT_API_MAP, mainApi: main_api });
 }
 
+// The active form is device-local. A remote editor has no subscription
+// toggle and must not silently convert a saved plan to manual credentials.
+function liveResponsesPlan() {
+    if (main_api !== 'openai' || oai_settings.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) {
+        return null;
+    }
+    const cm = extension_settings.connectionManager;
+    const key = chatGPTPreferenceKey(getCurrentUserHandle(), cm.selectedProfile);
+    return key ? getChatGPTPlan(key) : readProfilePlan('', cm.profiles.find(p => p.id === cm.selectedProfile));
+}
+
 /**
  * Reads the connection profile from the commands.
  * @param {string} mode Mode of the connection profile
@@ -314,6 +328,10 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
         ? [...baseCommands, 'additional-parameters']
         : baseCommands;
     const opposingCommands = mode === 'cc' ? TC_COMMANDS : CC_COMMANDS;
+    // A new profile has its own UUID. Snapshot the currently selected form
+    // before that ID changes and before any asynchronous slash commands run.
+    const responses = mode === 'cc' && oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES;
+    const plan = responses && liveResponsesPlan();
     const custom = mode === 'cc' && oai_settings.chat_completion_source === 'custom';
     const atomic = Object.hasOwn(profile, 'custom-connection') || custom;
     for (const command of commands) {
@@ -328,6 +346,7 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                 continue;
             }
 
+            if (plan && (manualResponsesFields.has(command) || command === 'model')) continue;
             if (command === 'proxy') {
                 const proxyEntry = getCurrentProxyProfileEntry({ persist: true });
                 if (proxyEntry.name || proxyEntry.url || proxyEntry.password) {
@@ -402,6 +421,12 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
             console.error(`Failed to execute command: ${command}`, error);
         }
     }
+
+    if (responses) {
+        profile.api = chat_completion_sources.OPENAI_RESPONSES;
+        if (plan) profile.model = plan.model;
+    }
+    setProfileResponsesAuth(profile, plan ? 'chatgpt' : 'api_key');
 
     if (cleanUp) {
         for (const command of commands) {
@@ -481,6 +506,7 @@ async function createConnectionProfile(forceName = null) {
     }
 
     profile.name = String(name);
+    restoreProfilePlan(chatGPTPreferenceKey(getCurrentUserHandle(), profile.id), profile);
     return profile;
 }
 
@@ -752,6 +778,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
 
         const release = transactional ? beginCustomConnectionTransition() : () => {};
 
+        const plan = restoreProfilePlan(chatGPTPreferenceKey(getCurrentUserHandle(), profile.id), profile);
         const baseCommands = getCommandsForMode(mode);
         const commands = mode === 'cc' && !baseCommands.includes('additional-parameters')
             ? [...baseCommands, 'additional-parameters']
@@ -817,6 +844,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                     throw new Error('Profile application aborted');
                 }
 
+                if (plan && manualResponsesFields.has(command)) continue;
                 if ((snapshot !== undefined || resolvedCustomConnection) && CUSTOM_CONNECTION_COMMANDS.includes(command)) {
                     continue;
                 }
@@ -1067,6 +1095,8 @@ async function updateConnectionProfile(profile) {
     profile.mode = nextMode;
     await readProfileFromCommands(profile.mode, profile, true);
     applyEffectiveAdvancedToProfile(profile, effectiveAdvanced, nextMode, { clearLegacyBlacklist });
+    // The advanced draft can still contain a proxy staged in manual mode.
+    if (profile['responses-auth'] === 'chatgpt') delete profile['network-proxy'];
 }
 
 /**
@@ -1575,6 +1605,7 @@ export async function init() {
             proxies,
             powerUser: power_user,
             activeSecretId: getActiveSecretId(),
+            responsesPlan: liveResponsesPlan(),
             customConnectionSnapshot: captureCustomConnectionForDirtyCheck(profile),
             connectApiMap: CONNECT_API_MAP,
         })) {
@@ -1769,7 +1800,7 @@ export async function init() {
         }
 
         if (networkProxyInput) {
-            const supportedForNetworkProxy = !!profile && profileMode === 'cc';
+            const supportedForNetworkProxy = !!profile && profileMode === 'cc' && !liveResponsesPlan();
             networkProxyInput.disabled = !supportedForNetworkProxy;
             if (forceSyncInputs || document.activeElement !== networkProxyInput) {
                 networkProxyInput.value = supportedForNetworkProxy ? effectiveAdvanced.networkProxy : '';
@@ -2290,7 +2321,7 @@ export async function init() {
     };
     applyCacheBlockVisibility();
     $('#chat_completion_source').on('change', () => cacheBlockRefresh.schedule());
-    $('#chat_completion_source').on('change', () => profileEditorRefresh.schedule());
+    $('#chat_completion_source, #responses_auth_mode').on('change', () => profileEditorRefresh.schedule());
     $('#custom_prompt_post_processing').on('input change', () => profileEditorRefresh.schedule());
     const scheduleUnsavedFromApiControl = (event) => {
         if (event?.target === profiles) {
@@ -3025,7 +3056,15 @@ export async function init() {
             auxiliaryProfile: String(cm.auxiliaryProfile || '').trim(),
             auxiliaryPreset: String(cm.auxiliaryPreset || '').trim(),
             profiles: getChatCompletionConnectionProfiles()
-                .map((profile) => serializePublicProfile(profile, cm, { resolvedMode: resolveProfileMode(profile), proxyPresets: proxies })),
+                .map((profile) => {
+                    // Show a legacy device-only selection without rewriting the
+                    // original profile until the user explicitly saves it.
+                    if (profile.api === 'openai_responses' && !Object.hasOwn(profile, 'responses-auth')) {
+                        const legacy = readProfilePlan(chatGPTPreferenceKey(getCurrentUserHandle(), profile.id), profile);
+                        if (legacy) profile = { ...profile, 'responses-auth': 'chatgpt', model: legacy.model || profile.model };
+                    }
+                    return serializePublicProfile(profile, cm, { resolvedMode: resolveProfileMode(profile), proxyPresets: proxies });
+                }),
             embedProfiles: listEmbeddingProfiles()
                 .filter((p) => String(p?.name || '').trim())
                 .sort(sortByName)
@@ -3254,6 +3293,7 @@ export async function init() {
             await renderDetailsContent(detailsContent);
             toggleProfileSpecificButtons({ forceSyncInputs: true });
             await eventSource.emit(event_types.CONNECTION_PROFILE_CREATED, profile);
+            await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
             return profile.name;
         },
     }));

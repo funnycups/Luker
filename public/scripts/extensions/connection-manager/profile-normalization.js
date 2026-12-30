@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { manualResponsesFields } from '../../chatgpt-plan.js';
 import {
     CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
     CHAT_SOURCE_API_URL_FIELDS,
@@ -740,6 +741,15 @@ export function normalizeConnectionProfile(profile, context = {}) {
         if (chatSource && !Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, chatSource) && String(profile['api-url'] ?? '').trim()) {
             delete profile['api-url'];
             mutated = true;
+        }
+        // Plan profiles must not re-acquire manual connection defaults on load.
+        const usesPlan = chatSource === 'openai_responses' && profile['responses-auth'] === 'chatgpt';
+        if (usesPlan) {
+            for (const field of manualResponsesFields) {
+                if (!Object.hasOwn(profile, field)) continue;
+                delete profile[field];
+                mutated = true;
+            }
         }
     } else if (profile['stop-strings'] === '') {
         delete profile['stop-strings'];
