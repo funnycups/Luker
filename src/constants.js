@@ -3,25 +3,25 @@ import path from 'node:path';
 import { serverDirectory } from './server-directory.js';
 
 export const PUBLIC_DIRECTORIES = {
-    images: 'public/img/',
-    backups: 'backups/',
-    sounds: 'public/sounds',
-    extensions: 'public/scripts/extensions',
-    globalExtensions: 'public/scripts/extensions/third-party',
+    images: path.join(serverDirectory, 'public', 'img'),
+    backups: path.join(serverDirectory, 'backups'),
+    sounds: path.join(serverDirectory, 'public', 'sounds'),
+    extensions: path.join(serverDirectory, 'public', 'scripts', 'extensions'),
+    globalExtensions: path.join(serverDirectory, 'public', 'scripts', 'extensions', 'third-party'),
 };
 
-export let SERVER_PLUGINS_DIRECTORY = 'plugins';
+export let SERVER_PLUGINS_DIRECTORY = path.join(serverDirectory, 'plugins');
 
 export function setGlobalExtensionsDirectory(directory) {
-    PUBLIC_DIRECTORIES.globalExtensions = directory;
+    PUBLIC_DIRECTORIES.globalExtensions = path.resolve(serverDirectory, directory);
 }
 
 export function setServerPluginsDirectory(directory) {
-    SERVER_PLUGINS_DIRECTORY = directory;
+    SERVER_PLUGINS_DIRECTORY = path.resolve(serverDirectory, directory);
 }
 
 export function setBackupsDirectory(directory) {
-    PUBLIC_DIRECTORIES.backups = directory;
+    PUBLIC_DIRECTORIES.backups = path.resolve(serverDirectory, directory);
 }
 
 export const SETTINGS_FILE = 'settings.json';

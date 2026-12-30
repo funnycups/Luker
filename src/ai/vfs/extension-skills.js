@@ -2,7 +2,6 @@ import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 
 import { PUBLIC_DIRECTORIES } from '../../constants.js';
-import { serverDirectory } from '../../server-directory.js';
 import { getSettings } from '../../settings/service.js';
 import { parseSkillFrontmatter } from '../../skills/frontmatter-parser.js';
 import { isStagingEntryName } from '../../sync/staging.js';
@@ -141,7 +140,7 @@ function resolveExtensionScanRoots(ctx) {
     const builtInDir = ctx?.builtInExtensionsDir
         || (ctx?.scriptsDir
             ? path.join(ctx.scriptsDir, 'extensions')
-            : path.resolve(serverDirectory, PUBLIC_DIRECTORIES.extensions));
+            : PUBLIC_DIRECTORIES.extensions);
 
     const roots = [
         { root: builtInDir, source: 'system', excludeThirdParty: true },
@@ -152,7 +151,7 @@ function resolveExtensionScanRoots(ctx) {
 
     const globalDir = ctx?.globalExtensionsDir
         || ctx?.thirdPartyExtensionsDir
-        || path.resolve(serverDirectory, PUBLIC_DIRECTORIES.globalExtensions);
+        || PUBLIC_DIRECTORIES.globalExtensions;
     const userDir = owner?.directories?.extensions || '';
 
     roots.push(

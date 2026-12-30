@@ -11,6 +11,7 @@ import express from 'express';
 import storage from 'node-persist';
 
 import * as constants from '../src/constants.js';
+import { serverDirectory } from '../src/server-directory.js';
 import {
     cleanUploads,
     getCookieSecret,
@@ -316,12 +317,16 @@ describe('getMigrationBackupDirectory', () => {
         constants.setBackupsDirectory(initialBackupsDirectory);
     });
 
-    test('defaults to the relative backups directory under the server directory', () => {
+    test('defaults to the backups directory anchored under the server directory', () => {
         expect(getMigrationBackupDirectory(new Date('2026-10-19')))
-            .toBe(path.join('backups/', '_migration', '2026-10-19'));
+            .toBe(path.join(serverDirectory, 'backups', '_migration', '2026-10-19'));
     });
 
-    test('keeps an absolute backups directory absolute instead of prefixing the cwd', () => {
+    test('resolves a relative backups override against serverDirectory and preserves an absolute override', () => {
+        constants.setBackupsDirectory('./custom-backups');
+        expect(getMigrationBackupDirectory(new Date('2026-10-19')))
+            .toBe(path.join(serverDirectory, 'custom-backups', '_migration', '2026-10-19'));
+
         constants.setBackupsDirectory('/abs/backups');
         const backupDirectory = getMigrationBackupDirectory(new Date('2026-10-19'));
         expect(backupDirectory).toBe(path.join('/abs/backups', '_migration', '2026-10-19'));
