@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
@@ -12,7 +9,7 @@ import {
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
 import { registerRunPanelLocaleData } from '../../public/scripts/run-panel/locale-data.js';
 import { registerLocaleData as registerOrchLocaleData } from '../../public/scripts/extensions/orchestrator/i18n.js';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { attachWorkbench } from '../_wb-ctx.js';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
@@ -43,9 +40,6 @@ let skillInventoryList = [];
 const generateTaskCalls = [];
 let generateTaskImpl = async () => ({ toolCalls: [], text: '', assistantText: '' });
 let resolveByNameImpl = () => null;
-const popupConfirmQueue = [];
-const popupInputQueue = [];
-const popupShownInstances = [];
 
 const ctxState = attachWorkbench({
     groupId: null,
@@ -160,51 +154,6 @@ globalThis.toastr = {
     warning: jest.fn(),
     error: jest.fn(),
 };
-if (!globalThis.ResizeObserver) {
-    globalThis.ResizeObserver = class {
-        observe() {}
-        disconnect() {}
-    };
-}
-if (!globalThis.requestAnimationFrame) {
-    globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-}
-if (!globalThis.cancelAnimationFrame) {
-    globalThis.cancelAnimationFrame = () => {};
-}
-
-class FakePopup {
-    constructor(content, type, inputValue, options) {
-        this.content = content;
-        this.type = type;
-        this.inputValue = inputValue;
-        this.options = options;
-        this._resolve = null;
-        popupShownInstances.push(this);
-    }
-
-    async show() {
-        return new Promise((resolve) => {
-            this._resolve = resolve;
-            if (typeof globalThis.__onFakePopupShow === 'function') {
-                globalThis.__onFakePopupShow(this);
-            } else {
-                resolve(0);
-            }
-        });
-    }
-
-    async complete(result) {
-        this._resolve?.(result);
-    }
-}
-FakePopup.show = {
-    input: async (_heading, _body, defaultValue) => (popupInputQueue.length ? popupInputQueue.shift() : defaultValue),
-    confirm: async () => (popupConfirmQueue.length ? popupConfirmQueue.shift() : 1),
-};
-ctxState.Popup = FakePopup;
-ctxState.POPUP_TYPE = { TEXT: 0, INPUT: 1, CONFIRM: 2, DISPLAY: 4 };
-ctxState.POPUP_RESULT = { AFFIRMATIVE: 1, CANCELLED: 0, CUSTOM1: 1001, CUSTOM2: 1002 };
 
 let resolverMod;
 let agentResolutionMod;
@@ -233,13 +182,11 @@ beforeAll(async () => {
     skillResMod = await import('../../public/scripts/extensions/orchestrator/skill-resolution.js');
     collectSkillsMod = await import('../../public/scripts/extensions/orchestrator/collect-active-skills.js');
     summaryModelsMod = await import('../../public/scripts/extensions/orchestrator/lens/model/behavior-summary-models.js');
-    await import('../../public/scripts/extensions/workbench/source-luker.js');
     ({ clearCurrentRun } = await import('../../public/scripts/extensions/orchestrator/run-state/store.js'));
 });
 
 beforeEach(() => {
     activeLocale = 'en';
-    document.body.innerHTML = '';
     clearBuiltinPresetCache();
     clearCurrentRun();
     skillResMod.invalidateSkillInventory();
@@ -269,15 +216,11 @@ beforeEach(() => {
     ctxState.characters = [{ avatar: 'alice.png', name: 'Alice', data: { extensions: {} } }];
     ctxState.characterId = 0;
     ctxState.workbench.open.mockClear();
-    popupConfirmQueue.length = 0;
-    popupInputQueue.length = 0;
-    popupShownInstances.length = 0;
-    delete globalThis.__onFakePopupShow;
 });
 
 function renderSummaryText(model) {
     return (model.rows || [])
-        .map(row => `${row.role}: ${renderTemplateParts(row.template, row.tokens).map(p => p.textContent).join('')}`)
+        .map(row => `${row.role}: ${parseTemplateParts(row.template, row.tokens).map(p => p.text).join('')}`)
         .join('\n');
 }
 

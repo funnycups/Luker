@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
@@ -18,7 +15,7 @@ import {
 } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
 import { registerLocaleData as registerMgLocaleData } from '../../public/scripts/extensions/memory-graph/i18n.js';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildMgExtractionSectionModel,
     buildMgRecallSectionModel,
@@ -27,7 +24,6 @@ import { attachWorkbench } from '../_wb-ctx.js';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 installDomReadyJQuery();
-globalThis.window = globalThis.window || globalThis;
 globalThis.toastr = {
     info: () => null,
     success: () => null,
@@ -173,12 +169,6 @@ let overridesMod;
 let advancedMod;
 
 beforeAll(async () => {
-    if (!globalThis.requestAnimationFrame) {
-        globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-    }
-    if (!globalThis.cancelAnimationFrame) {
-        globalThis.cancelAnimationFrame = () => {};
-    }
     persistenceMod = await import('../../public/scripts/extensions/memory-graph/persistence.js');
     overridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
     advancedMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
@@ -188,7 +178,6 @@ beforeAll(async () => {
 
 beforeEach(() => {
     activeLocale = 'en';
-    document.body.innerHTML = '';
     generateTaskCalls.length = 0;
     generateTaskImpl = async () => ({ toolCalls: [], text: '' });
     runtimeCtx.extensionSettings.workbench = { ai: {} };
@@ -213,7 +202,7 @@ beforeEach(() => {
 });
 
 function renderRowText(row) {
-    return renderTemplateParts(row.template, row.tokens).map(p => p.textContent).join('');
+    return parseTemplateParts(row.template, row.tokens).map(p => p.text).join('');
 }
 
 describe('Memory Graph behavior summary built-in preset labels', () => {

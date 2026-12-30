@@ -1,11 +1,8 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import './_mocks/luker-zh.js';
 import { describe, test, expect } from '@jest/globals';
-import { renderTemplateParts } from '../../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildOrchDefaultModelSummary,
     buildOrchRuntimeLimitsSummary,
@@ -18,19 +15,19 @@ import {
 function renderModel(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
             tone: row.tone || '',
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity || 'warn',
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
@@ -267,11 +264,11 @@ describe('buildOrchToolsSummary & buildOrchLorebookFilterSummary (2E)', () => {
                 totalAgents: 4,
             });
             const rendered = renderModel(m);
-            const readonlySpans = rendered.allParts.filter(p => p.tagName === 'SPAN' && p.classList.contains('is-readonly'));
+            const readonlyTokens = rendered.allParts.filter(p => p.kind === 'token' && p.interactive === false && p.fields.length === 0);
             expect(rendered.fullText).toContain('3');
             expect(rendered.fullText).toContain('1');
             expect(rendered.fullText).toContain('4');
-            expect(readonlySpans.length).toBeGreaterThanOrEqual(1);
+            expect(readonlyTokens.length).toBeGreaterThanOrEqual(1);
             expect(tokenFieldKeys(m).has('defaultTools')).toBe(true);
         }
 
@@ -339,21 +336,21 @@ describe('buildOrchToolsSummary & buildOrchLorebookFilterSummary (2E)', () => {
         expect(allInvalid.tone).toBe('warn');
         expect(allInvalid.warnings?.length).toBe(1);
         const allInvalidRendered = renderModel(allInvalid);
-        const bookTok = allInvalidRendered.allParts.find((p) => p.dataset?.bsumFields === 'bookPattern');
-        const entryTok = allInvalidRendered.allParts.find((p) => p.dataset?.bsumFields === 'entryPattern');
-        expect(bookTok?.textContent).toContain('0');
-        expect(bookTok?.textContent).not.toContain('2');
-        expect(entryTok?.textContent).toContain('0');
-        expect(entryTok?.textContent).not.toContain('2');
+        const bookTok = allInvalidRendered.allParts.find((p) => p.kind === 'token' && p.fields.includes('bookPattern'));
+        const entryTok = allInvalidRendered.allParts.find((p) => p.kind === 'token' && p.fields.includes('entryPattern'));
+        expect(bookTok?.text).toContain('0');
+        expect(bookTok?.text).not.toContain('2');
+        expect(entryTok?.text).toContain('0');
+        expect(entryTok?.text).not.toContain('2');
 
         const partialValid = buildOrchLorebookFilterSummary({
             bookPattern: '^valid$\n[invalid',
             entryPattern: '',
         });
         expect(partialValid.tone).toBe('warn');
-        const partialBookTok = renderModel(partialValid).allParts.find((p) => p.dataset?.bsumFields === 'bookPattern');
-        expect(partialBookTok?.textContent).toContain('1');
-        expect(partialBookTok?.textContent).not.toContain('2');
+        const partialBookTok = renderModel(partialValid).allParts.find((p) => p.kind === 'token' && p.fields.includes('bookPattern'));
+        expect(partialBookTok?.text).toContain('1');
+        expect(partialBookTok?.text).not.toContain('2');
 
         const bad = buildOrchLorebookFilterSummary({ bookPattern: '[unclosed', entryPattern: '' });
         expect(bad.tone).toBe('warn');

@@ -1,9 +1,6 @@
-/**
- * @jest-environment jsdom
- */
 import './_mocks/luker-zh.js';
 import { describe, test, expect } from '@jest/globals';
-import { renderTemplateParts } from '../../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildMgMasterNoticeModel,
     buildMgExtractionSectionModel,
@@ -19,19 +16,19 @@ import {
 function renderModelText(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity,
             tone: warn.tone,
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
@@ -279,7 +276,7 @@ describe('buildMgExtractionModeModel', () => {
         expect(cappedRendered.fullText).toContain('64');
         expect(unlimitedRendered.fullText).not.toBe(cappedRendered.fullText);
         const sliceCapReadonly = cappedRendered.allParts.find(
-            el => el.tagName === 'SPAN' && el.classList.contains('is-readonly') && el.textContent === '64',
+            part => part.kind === 'token' && part.interactive === false && part.fields.length === 0 && part.text === '64',
         );
         expect(sliceCapReadonly).toBeTruthy();
     });
@@ -475,11 +472,11 @@ describe('buildMgSchemaTypeModel', () => {
         // id === 'event' reports append-only (ignoring latestOnly) and dims primaryKeyColumns
         expect(model.dormantFields).toContain('primaryKeyColumns');
         expect(rendered.rowTexts[1].text).not.toContain('NaN');
-        // Global settings tokens are non-interactive readonly spans (field: null)
-        const horizonSpan = rendered.allParts.find(
-            el => el.tagName === 'SPAN' && el.classList.contains('is-readonly') && el.textContent.includes('50'),
+        // Global settings tokens are non-interactive readonly tokens (field: null)
+        const horizonTok = rendered.allParts.find(
+            part => part.kind === 'token' && part.interactive === false && part.fields.length === 0 && part.text.includes('50'),
         );
-        expect(horizonSpan).toBeTruthy();
+        expect(horizonTok).toBeTruthy();
     });
 
     test('compression: false puts compression fields in dormantFields and global autoCompressionEnabled: false renders readonly span', () => {
@@ -544,10 +541,10 @@ describe('buildMgSchemaTypeModel', () => {
             },
         });
         const renderedPaused = renderModelText(pausedAutoComp);
-        const globalOffSpan = renderedPaused.allParts.find(
-            el => el.tagName === 'SPAN' && el.classList.contains('is-readonly'),
+        const globalOffTok = renderedPaused.allParts.find(
+            part => part.kind === 'token' && part.interactive === false && part.fields.length === 0,
         );
-        expect(globalOffSpan).toBeTruthy();
+        expect(globalOffTok).toBeTruthy();
         expect(pausedAutoComp.dormantFields).not.toContain('threshold');
     });
 });

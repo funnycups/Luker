@@ -1,10 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
 import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
@@ -16,19 +13,19 @@ import {
 function renderModel(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
             tone: row.tone || '',
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity || 'warn',
-            text: parts.map(p => p.textContent).join(''),
+            text: parts.map(p => p.text).join(''),
             parts,
         };
     });
@@ -110,7 +107,6 @@ function installLocale(locale) {
 }
 
 beforeEach(() => {
-    document.body.innerHTML = '';
     installLocale('en');
 });
 

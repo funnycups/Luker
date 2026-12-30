@@ -1,10 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest } from '@jest/globals';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildIllustrationMainSummary,
     buildIllustrationProfileAgentSummary,
@@ -58,19 +55,19 @@ function makeSdModeState(overrides = {}) {
 function renderModel(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
             tone: row.tone || '',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity || 'warn',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
@@ -199,19 +196,18 @@ describe('buildIllustrationMainSummary', () => {
         expect(rendered.warningTexts[0].text).toContain('V4.5');
     });
 
-    test('hostile preset name renders as literal textContent without child elements', () => {
+    test('hostile preset name preserves literal token text without interpolation', () => {
         const hostile = '<img src=x onerror=1>${autoGenerate}';
         const model = buildIllustrationMainSummary(makeMainState({ presetName: hostile }));
-        const parts = renderTemplateParts(model.rows[0].template, model.rows[0].tokens);
-        const presetBtn = parts.find((p) => p instanceof Element && p.dataset?.bsumFields === 'preset');
-        expect(presetBtn).toBeTruthy();
-        expect(presetBtn.children.length).toBe(0);
-        expect(presetBtn.textContent).toBe(hostile);
+        const parts = parseTemplateParts(model.rows[0].template, model.rows[0].tokens);
+        const presetTok = parts.find((p) => p.kind === 'token' && p.fields.includes('preset'));
+        expect(presetTok).toBeTruthy();
+        expect(presetTok.text).toBe(hostile);
     });
 });
 
 describe('buildIllustrationProfileAgentSummary', () => {
-    test('characterReferenceEnabled false sets dormant tone and renders read-only span when absent from DOM', () => {
+    test('characterReferenceEnabled false sets dormant tone and emits read-only token when not activatable', () => {
         const model = buildIllustrationProfileAgentSummary(makeProfileAgentState({
             characterReferenceEnabled: false,
             canActivateCharacterReference: false,
@@ -223,13 +219,14 @@ describe('buildIllustrationProfileAgentSummary', () => {
 
         const rendered = renderModel(model);
         expect(rendered.rowTexts[0].tone).toBe('off');
-        const charRefPart = rendered.rowTexts[0].parts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
+        const charRefPart = rendered.rowTexts[0].parts.find((p) => p.kind === 'token');
         expect(charRefPart).toBeTruthy();
-        expect(charRefPart.tagName).toBe('SPAN');
-        expect(charRefPart.classList.contains('is-readonly')).toBe(true);
+        expect(charRefPart.interactive).toBe(false);
+        expect(charRefPart.fields).toEqual([]);
+        expect(charRefPart.onActivate).toBeNull();
     });
 
-    test('characterReferenceEnabled true renders active state and interactive button when activatable', () => {
+    test('characterReferenceEnabled true renders active state and interactive token when activatable', () => {
         const onActivate = jest.fn(() => true);
         const model = buildIllustrationProfileAgentSummary(makeProfileAgentState({
             characterReferenceEnabled: true,
@@ -240,9 +237,11 @@ describe('buildIllustrationProfileAgentSummary', () => {
         expect(model.tone).toBe('active');
         const rendered = renderModel(model);
         expect(rendered.rowTexts[0].tone).not.toBe('off');
-        const btn = rendered.rowTexts[0].parts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
-        expect(btn.tagName).toBe('BUTTON');
-        expect(btn.dataset.bsumFields).toBe('characterReferenceEnabled');
+        const tok = rendered.rowTexts[0].parts.find((p) => p.kind === 'token');
+        expect(tok).toBeTruthy();
+        expect(tok.interactive).toBe(true);
+        expect(tok.fields).toEqual(['characterReferenceEnabled']);
+        expect(tok.onActivate).toBe(onActivate);
     });
 
     test('paired-inheritance: inherits illustration pair only when both empty; half-set warns and does not inherit partner', () => {

@@ -282,13 +282,16 @@ function resolveMountEntry(spec, root) {
 
 /**
  * Splits a template string into Text nodes and interactive/read-only token elements.
+ * Parses a `${key}` template into ordered text and normalized token descriptors
+ * without touching DOM APIs.
+ *
  * Throws loudly when any `${key}` placeholder lacks an own non-nullish entry in `tokens`.
  *
  * @param {string} template
  * @param {Record<string, object|string|number|boolean>} [tokens]
- * @returns {Array<Text|HTMLButtonElement|HTMLSpanElement>}
+ * @returns {Array<{ kind: 'text', text: string } | { kind: 'token', key: string, text: string, tone: string, fields: string[], onActivate: Function|null, interactive: boolean, title: string|null, ariaLabel: string|null }>}
  */
-export function renderTemplateParts(template, tokens = {}) {
+export function parseTemplateParts(template, tokens = {}) {
     if (typeof template !== 'string') {
         throw new TypeError('behavior-summary: template must be a string');
     }
@@ -300,7 +303,7 @@ export function renderTemplateParts(template, tokens = {}) {
     let match;
     while ((match = PLACEHOLDER_RE.exec(template)) !== null) {
         if (match.index > lastIndex) {
-            parts.push(document.createTextNode(template.slice(lastIndex, match.index)));
+            parts.push({ kind: 'text', text: template.slice(lastIndex, match.index) });
         }
 
         const key = match[1];
@@ -316,39 +319,67 @@ export function renderTemplateParts(template, tokens = {}) {
         const onActivate = typeof token.onActivate === 'function' ? token.onActivate : null;
         const interactive = fields.length > 0 || Boolean(onActivate);
 
-        const className = [
-            'luker-bsum-tok',
-            tone ? `is-${tone}` : '',
-            interactive ? '' : 'is-readonly',
-        ].filter(Boolean).join(' ');
-
-        const commonProps = {
-            class: className,
-            title: token.title ? String(token.title) : null,
-            'aria-label': token.ariaLabel ? String(token.ariaLabel) : null,
+        parts.push({
+            kind: 'token',
+            key,
             text,
-        };
-
-        if (interactive) {
-            const btn = h('button', {
-                type: 'button',
-                ...commonProps,
-                dataset: fields.length > 0 ? { bsumFields: fields.join(',') } : null,
-            });
-            TOKEN_META.set(btn, { fields, onActivate });
-            parts.push(btn);
-        } else {
-            parts.push(h('span', commonProps));
-        }
+            tone,
+            fields,
+            onActivate,
+            interactive,
+            title: token.title ? String(token.title) : null,
+            ariaLabel: token.ariaLabel ? String(token.ariaLabel) : null,
+        });
 
         lastIndex = match.index + match[0].length;
     }
 
     if (lastIndex < template.length) {
-        parts.push(document.createTextNode(template.slice(lastIndex)));
+        parts.push({ kind: 'text', text: template.slice(lastIndex) });
     }
 
     return parts;
+}
+
+/**
+ * Renders a `${key}` template into ordered Text / button / span DOM nodes.
+ * Throws loudly when any `${key}` placeholder lacks an own non-nullish entry in `tokens`.
+ *
+ * @param {string} template
+ * @param {Record<string, object|string|number|boolean>} [tokens]
+ * @returns {Array<Text|HTMLButtonElement|HTMLSpanElement>}
+ */
+export function renderTemplateParts(template, tokens = {}) {
+    return parseTemplateParts(template, tokens).map((part) => {
+        if (part.kind === 'text') {
+            return document.createTextNode(part.text);
+        }
+
+        const className = [
+            'luker-bsum-tok',
+            part.tone ? `is-${part.tone}` : '',
+            part.interactive ? '' : 'is-readonly',
+        ].filter(Boolean).join(' ');
+
+        const commonProps = {
+            class: className,
+            title: part.title,
+            'aria-label': part.ariaLabel,
+            text: part.text,
+        };
+
+        if (part.interactive) {
+            const btn = h('button', {
+                type: 'button',
+                ...commonProps,
+                dataset: part.fields.length > 0 ? { bsumFields: part.fields.join(',') } : null,
+            });
+            TOKEN_META.set(btn, { fields: part.fields, onActivate: part.onActivate });
+            return btn;
+        }
+
+        return h('span', commonProps);
+    });
 }
 
 /**

@@ -1,10 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest } from '@jest/globals';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildConnPlainTextFcSummary,
     buildConnReliabilitySummary,
@@ -66,19 +63,19 @@ function makeGeminiCacheState(overrides = {}) {
 function renderModel(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
             tone: row.tone || '',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity || 'warn',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
@@ -292,16 +289,15 @@ describe('buildConnReliabilitySummary', () => {
         expect(renderModel(model).rowTexts[2].tone).toBe('off');
     });
 
-    test('hostile networkProxy renders as literal textContent without child elements', () => {
+    test('hostile networkProxy preserves literal token text without interpolation', () => {
         const hostile = '<img src=x onerror=1>${rpmLimit}';
         const model = buildConnReliabilitySummary(makeReliabilityState({
             networkProxy: hostile,
         }));
-        const parts = renderTemplateParts(model.rows[1].template, model.rows[1].tokens);
-        const proxyBtn = parts.find((p) => p instanceof Element && p.dataset?.bsumFields === 'networkProxy');
-        expect(proxyBtn).toBeTruthy();
-        expect(proxyBtn.children.length).toBe(0);
-        expect(proxyBtn.textContent).toBe(hostile);
+        const parts = parseTemplateParts(model.rows[1].template, model.rows[1].tokens);
+        const proxyTok = parts.find((p) => p.kind === 'token' && p.fields.includes('networkProxy'));
+        expect(proxyTok).toBeTruthy();
+        expect(proxyTok.text).toBe(hostile);
     });
 });
 
@@ -391,18 +387,19 @@ describe('buildConnClaudeCacheSummary', () => {
         }
     });
 
-    test('postProcessing token renders read-only span when absent and interactive button when present', () => {
+    test('postProcessing token is read-only when absent and interactive when present', () => {
         const absent = buildConnClaudeCacheSummary(makeClaudeCacheState({
             source: 'claude',
             enableSystemPromptCache: true,
             postProcessing: 'single',
             canActivatePostProcessing: false,
         }));
-        const absentWarnParts = renderTemplateParts(absent.warnings[0].template, absent.warnings[0].tokens);
-        const absentTok = absentWarnParts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
+        const absentWarnParts = parseTemplateParts(absent.warnings[0].template, absent.warnings[0].tokens);
+        const absentTok = absentWarnParts.find((p) => p.kind === 'token');
         expect(absentTok).toBeTruthy();
-        expect(absentTok.tagName).toBe('SPAN');
-        expect(absentTok.classList.contains('is-readonly')).toBe(true);
+        expect(absentTok.interactive).toBe(false);
+        expect(absentTok.fields).toEqual([]);
+        expect(absentTok.onActivate).toBeNull();
 
         const onActivate = jest.fn(() => true);
         const present = buildConnClaudeCacheSummary(makeClaudeCacheState({
@@ -412,11 +409,12 @@ describe('buildConnClaudeCacheSummary', () => {
             canActivatePostProcessing: true,
             onPostProcessingActivate: onActivate,
         }));
-        const presentWarnParts = renderTemplateParts(present.warnings[0].template, present.warnings[0].tokens);
-        const presentBtn = presentWarnParts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
-        expect(presentBtn).toBeTruthy();
-        expect(presentBtn.tagName).toBe('BUTTON');
-        expect(presentBtn.dataset.bsumFields).toBe('postProcessing');
+        const presentWarnParts = parseTemplateParts(present.warnings[0].template, present.warnings[0].tokens);
+        const presentTok = presentWarnParts.find((p) => p.kind === 'token');
+        expect(presentTok).toBeTruthy();
+        expect(presentTok.interactive).toBe(true);
+        expect(presentTok.fields).toEqual(['postProcessing']);
+        expect(presentTok.onActivate).toBe(onActivate);
     });
 
     test('source === openrouter includes anthropic/claude* model scope and omits claude post-processing warning', () => {

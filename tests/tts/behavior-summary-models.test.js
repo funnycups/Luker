@@ -1,10 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest } from '@jest/globals';
-import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
+import { parseTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
     buildTtsNarrationSummary,
     buildTtsNpcAttributionSummary,
@@ -48,19 +45,19 @@ function makeNpcState(overrides = {}) {
 function renderModel(model) {
     expect(model).toBeTruthy();
     const rowTexts = (model.rows || []).map((row) => {
-        const parts = renderTemplateParts(row.template, row.tokens);
+        const parts = parseTemplateParts(row.template, row.tokens);
         return {
             role: row.role,
             tone: row.tone || '',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
     const warningTexts = (model.warnings || []).map((warn) => {
-        const parts = renderTemplateParts(warn.template, warn.tokens);
+        const parts = parseTemplateParts(warn.template, warn.tokens);
         return {
             severity: warn.severity || 'warn',
-            text: parts.map((p) => p.textContent).join(''),
+            text: parts.map((p) => p.text).join(''),
             parts,
         };
     });
@@ -282,7 +279,7 @@ describe('buildTtsNarrationSummary', () => {
         }
     });
 
-    test('transient blank playbackRate and hostile provider name render safely', () => {
+    test('transient blank playbackRate and hostile provider name preserve literal token text', () => {
         const blankRate = buildTtsNarrationSummary(makeNarrationState({
             playbackRate: '',
             provider: 'Edge',
@@ -291,11 +288,10 @@ describe('buildTtsNarrationSummary', () => {
 
         const hostile = '<img src=x onerror=1>${enabled}';
         const hostileModel = buildTtsNarrationSummary(makeNarrationState({ provider: hostile }));
-        const parts = renderTemplateParts(hostileModel.rows[0].template, hostileModel.rows[0].tokens);
-        const providerBtn = parts.find((p) => p instanceof Element && p.dataset?.bsumFields === 'provider');
-        expect(providerBtn).toBeTruthy();
-        expect(providerBtn.children.length).toBe(0);
-        expect(providerBtn.textContent).toBe(hostile);
+        const parts = parseTemplateParts(hostileModel.rows[0].template, hostileModel.rows[0].tokens);
+        const providerTok = parts.find((p) => p.kind === 'token' && p.fields.includes('provider'));
+        expect(providerTok).toBeTruthy();
+        expect(providerTok.text).toBe(hostile);
     });
 });
 
@@ -368,9 +364,11 @@ describe('buildTtsNpcAttributionSummary', () => {
         expect(absent.warnings).toHaveLength(1);
         expect(absent.warnings[0].severity).toBe('warn');
         const rendered = renderModel(absent);
-        const absentTok = rendered.warningTexts[0].parts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
-        expect(absentTok.tagName).toBe('SPAN');
-        expect(absentTok.classList.contains('is-readonly')).toBe(true);
+        const absentTok = rendered.warningTexts[0].parts.find((p) => p.kind === 'token');
+        expect(absentTok).toBeTruthy();
+        expect(absentTok.interactive).toBe(false);
+        expect(absentTok.fields).toEqual([]);
+        expect(absentTok.onActivate).toBeNull();
 
         const onActivate = jest.fn(() => true);
         const present = buildTtsNpcAttributionSummary(makeNpcState({
@@ -380,10 +378,12 @@ describe('buildTtsNpcAttributionSummary', () => {
             canActivateMultiVoice: true,
             onMultiVoiceActivate: onActivate,
         }));
-        const presentParts = renderTemplateParts(present.warnings[0].template, present.warnings[0].tokens);
-        const presentBtn = presentParts.find((p) => p instanceof Element && p.classList.contains('luker-bsum-tok'));
-        expect(presentBtn.tagName).toBe('BUTTON');
-        expect(presentBtn.dataset.bsumFields).toBe('multiVoiceEnabled');
+        const presentParts = parseTemplateParts(present.warnings[0].template, present.warnings[0].tokens);
+        const presentTok = presentParts.find((p) => p.kind === 'token');
+        expect(presentTok).toBeTruthy();
+        expect(presentTok.interactive).toBe(true);
+        expect(presentTok.fields).toEqual(['multiVoiceEnabled']);
+        expect(presentTok.onActivate).toBe(onActivate);
     });
 
     test('npcAttributionEnabled && !enabled reflects dormant status and reacts to enabled + blank retryMax', () => {
@@ -411,8 +411,9 @@ describe('buildTtsNpcAttributionSummary', () => {
         expect(rendered.fullText).toContain('CleanPreset');
         expect(rendered.fullText).toContain('2');
         expect(rendered.fullText).not.toBe(renderModel(activeReady).fullText);
-        const enabledBtn = rendered.rowTexts[0].parts.find((p) => p instanceof Element && p.dataset?.bsumFields === 'enabled');
-        expect(enabledBtn.tagName).toBe('BUTTON');
+        const enabledTok = rendered.rowTexts[0].parts.find((p) => p.kind === 'token' && p.fields.includes('enabled'));
+        expect(enabledTok).toBeTruthy();
+        expect(enabledTok.interactive).toBe(true);
 
         const pausedNoMv = buildTtsNpcAttributionSummary(makeNpcState({
             enabled: false,
