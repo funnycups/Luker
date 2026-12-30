@@ -7,14 +7,10 @@ import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../src/
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-// On dev machines the repo-root `config.yaml` exists (created by server.js
-// first-run via `addMissingConfigValues`, then gitignored). On CI it does
-// not — the workflow only checks out tracked files. Fall back to the
-// committed `default/config.yaml` so `getConfig()` finds a valid file and
-// doesn't `process.exit(1)` from every Jest worker on setup.
-const localConfigPath = path.resolve(__dirname, '../config.yaml');
-const defaultConfigPath = path.resolve(__dirname, '../default/config.yaml');
-const configPath = fs.existsSync(localConfigPath) ? localConfigPath : defaultConfigPath;
+// Always bootstrap Jest workers from the committed `default/config.yaml` so
+// local developer settings in the gitignored repo-root `config.yaml` (such as
+// hostWhitelist or thumbnail format overrides) never drift test results from CI.
+const configPath = path.resolve(__dirname, '../default/config.yaml');
 
 if (!getConfigFilePath()) {
     setConfigFilePath(configPath);
