@@ -670,10 +670,6 @@
         max-height: calc(var(--doc-height) - var(--topBarBlockSize)) !important;
     }
 
-    body.luker-immersive-mode #chat {
-        max-height: calc(var(--doc-height) - var(--bottomFormBlockSize)) !important;
-    }
-
 
     #leftSendForm,
     #rightSendForm {

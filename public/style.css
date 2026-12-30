@@ -934,7 +934,7 @@ body .panelControlBar {
 }
 
 #chat {
-    max-height: calc(var(--doc-height) - calc(var(--topBarBlockSize) + var(--bottomFormBlockSize)));
+    min-height: 0;
     overflow-x: hidden;
     padding-bottom: 0;
     overflow-y: scroll;
@@ -969,6 +969,7 @@ body .panelControlBar {
 }
 
 #form_sheld {
+    flex-shrink: 0;
     white-space: nowrap;
     width: 100%;
     margin: 1px auto 0 auto;
@@ -1545,28 +1546,18 @@ body .panelControlBar {
     position: relative;
 }
 
-/* Prevent column flex shrinking from collapsing off-screen messages whose
- * content-visibility: auto applies size containment (min-height: auto -> 0). */
+/* Keep messages non-shrinking inside the flex column and isolate per-message
+ * layout/style work without content-visibility size placeholders, which keep
+ * off-screen scrollHeight understated and jump upward when scroll anchoring is
+ * suppressed or scrollTop is restored across viewport and background changes. */
 #chat > .mes {
     flex-shrink: 0;
+    contain: layout style;
 }
 
-/* Defer off-screen layout and paint for historical chat messages only on
- * engines that support CSS scroll anchoring (overflow-anchor: auto). Without
- * scroll anchoring (WebKit/iOS), unskipping an unseen message above the
- * viewport expands it from the 180px intrinsic estimate without compensating
- * scrollTop, jumping the viewport upward across scrolls, toolbar resizes, and
- * IME toggles. Keep content-visibility steady across inline edits and action
- * menu toggles, and exclude the active tail, animated swipes, and search
- * targets. */
 @supports (overflow-anchor: auto) {
     #chat {
         overflow-anchor: auto;
-    }
-
-    #chat > .mes:where(:not(.last_mes):not(.slide):not(.chat_tools_match_active)) {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 180px;
     }
 }
 
@@ -6071,10 +6062,6 @@ body.luker-immersive-mode:not(.luker-immersive-keep-top-bar) #sheld {
 body.luker-immersive-mode.luker-immersive-keep-top-bar #sheld {
     height: calc(var(--doc-height) - var(--topBarBlockSize) - 1px);
     max-height: calc(var(--doc-height) - var(--topBarBlockSize) - 1px);
-}
-
-body.luker-immersive-mode #chat {
-    max-height: calc(var(--doc-height) - var(--bottomFormBlockSize));
 }
 
 #immersiveExitButton {

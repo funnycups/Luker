@@ -152,12 +152,14 @@ export function isChatScrollAtBottom({
  *   subtracting `deltaHeight` double-shifts the viewport upward under borders,
  *   HiDPI subpixel rounding, or non-bottom reading positions.
  * - When returning from a hidden state, restores bottom pinning if the reader
- *   was pinned at the bottom before hiding.
+ *   was pinned at the bottom before hiding, or restores the pre-hide
+ *   `lastScrollTop` if the browser reset `scrollTop` to `0` while hidden.
  *
  * @param {object} params
  * @param {number} params.lastClientHeight Previous positive `clientHeight` (<= 0 before first layout)
  * @param {boolean} params.wasAtBottom Bottom-pinned state recorded prior to this resize
  * @param {boolean} [params.wasHidden=false] Whether a transient `clientHeight <= 0` hide occurred
+ * @param {number | null} [params.lastScrollTop=null] Previous `scrollTop` recorded while visible
  * @param {number} params.scrollHeight Current `scrollHeight`
  * @param {number} params.clientHeight Current `clientHeight`
  * @param {number} params.scrollTop Current `scrollTop`
@@ -168,12 +170,14 @@ export function isChatScrollAtBottom({
  *   nextClientHeight: number,
  *   nextWasAtBottom: boolean,
  *   nextWasHidden: boolean,
+ *   nextScrollTop: number | null,
  * }}
  */
 export function resolveChatResizeScroll({
     lastClientHeight,
     wasAtBottom,
     wasHidden = false,
+    lastScrollTop = null,
     scrollHeight,
     clientHeight,
     scrollTop,
@@ -186,6 +190,7 @@ export function resolveChatResizeScroll({
             nextClientHeight: lastClientHeight,
             nextWasAtBottom: wasAtBottom,
             nextWasHidden: true,
+            nextScrollTop: lastScrollTop,
         };
     }
 
@@ -196,18 +201,31 @@ export function resolveChatResizeScroll({
             nextClientHeight: clientHeight,
             nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
             nextWasHidden: false,
+            nextScrollTop: scrollTop,
         };
     }
 
     if (wasHidden) {
+        const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
         if (wasAtBottom) {
-            const targetScrollTop = Math.max(0, scrollHeight - clientHeight);
+            return {
+                shouldScroll: Math.abs(scrollTop - maxScrollTop) >= 1,
+                targetScrollTop: maxScrollTop,
+                nextClientHeight: clientHeight,
+                nextWasAtBottom: true,
+                nextWasHidden: false,
+                nextScrollTop: maxScrollTop,
+            };
+        }
+        if (Number.isFinite(lastScrollTop) && lastScrollTop > tolerance && scrollTop <= tolerance) {
+            const targetScrollTop = Math.min(lastScrollTop, maxScrollTop);
             return {
                 shouldScroll: Math.abs(scrollTop - targetScrollTop) >= 1,
                 targetScrollTop,
                 nextClientHeight: clientHeight,
-                nextWasAtBottom: true,
+                nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop: targetScrollTop, tolerance }),
                 nextWasHidden: false,
+                nextScrollTop: targetScrollTop,
             };
         }
         return {
@@ -216,6 +234,7 @@ export function resolveChatResizeScroll({
             nextClientHeight: clientHeight,
             nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
             nextWasHidden: false,
+            nextScrollTop: scrollTop,
         };
     }
 
@@ -227,6 +246,7 @@ export function resolveChatResizeScroll({
             nextClientHeight: clientHeight,
             nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
             nextWasHidden: false,
+            nextScrollTop: scrollTop,
         };
     }
 
@@ -245,6 +265,7 @@ export function resolveChatResizeScroll({
                 nextClientHeight: clientHeight,
                 nextWasAtBottom: true,
                 nextWasHidden: false,
+                nextScrollTop: targetScrollTop,
             };
         }
         return {
@@ -253,6 +274,7 @@ export function resolveChatResizeScroll({
             nextClientHeight: clientHeight,
             nextWasAtBottom: false,
             nextWasHidden: false,
+            nextScrollTop: scrollTop,
         };
     }
 
@@ -262,5 +284,6 @@ export function resolveChatResizeScroll({
         nextClientHeight: clientHeight,
         nextWasAtBottom: isChatScrollAtBottom({ scrollHeight, clientHeight, scrollTop, tolerance }),
         nextWasHidden: false,
+        nextScrollTop: scrollTop,
     };
 }

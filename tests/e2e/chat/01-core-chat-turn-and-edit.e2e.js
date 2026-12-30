@@ -826,7 +826,7 @@ test.describe('Mobile chat IME scroll stability', () => {
                 is_system: false,
                 send_date: 'December 28, 2026 12:00am',
                 mes: idx === 9
-                    ? `Final turn #${idx}: ${paragraph}`
+                    ? `Final turn #${idx}: ${paragraph}\n\n${paragraph}\n\n${paragraph}\n\n${paragraph}\n\n${paragraph}\n\n${paragraph}`
                     : `Turn #${idx}: ${paragraph}\n\n${paragraph}\n\n${paragraph}`,
                 extra: {},
             })),
@@ -942,5 +942,98 @@ test.describe('Mobile chat IME scroll stability', () => {
 
         const afterMidWobble = await page.evaluate(() => Math.round(document.getElementById('chat').scrollTop));
         expect(Math.abs(afterMidWobble - targetMidScroll)).toBeLessThanOrEqual(5);
+
+        // Changing --doc-height in the same frame as an off-screen message above
+        // the viewport grows must not suppress CSS scroll anchoring or overlap
+        // the composer below #chat.
+        await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            chatEl.scrollTop = chatEl.scrollHeight;
+        });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        const anchorCheck = await page.evaluate(async () => {
+            const chatEl = document.getElementById('chat');
+            const formEl = document.getElementById('form_sheld');
+            const earlyMes = chatEl.querySelector('.mes[mesid="1"]');
+            const spacer = document.createElement('div');
+            spacer.style.height = '500px';
+            document.documentElement.style.setProperty('--doc-height', '780px');
+            earlyMes.appendChild(spacer);
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const chatRect = chatEl.getBoundingClientRect();
+            const formRect = formEl.getBoundingClientRect();
+            const result = {
+                distFromBottom: Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop),
+                chatBottom: Math.round(chatRect.bottom),
+                formTop: Math.round(formRect.top),
+                formBottom: Math.round(formRect.bottom),
+            };
+            spacer.remove();
+            document.documentElement.style.setProperty('--doc-height', '844px');
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return result;
+        });
+        expect(anchorCheck.distFromBottom).toBeLessThanOrEqual(5);
+        expect(anchorCheck.chatBottom).toBeLessThanOrEqual(anchorCheck.formTop + 1);
+        expect(anchorCheck.formBottom).toBeLessThanOrEqual(845);
+
+        // Returning to the foreground and triggering settings sync rehydration
+        // with auto_scroll_to_new_message_top enabled must keep a bottom-pinned
+        // reader at the bottom instead of jumping to the start of the last message.
+        await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            chatEl.scrollTop = chatEl.scrollHeight;
+        });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
+        const persistedSettings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+        persistedSettings.power_user = persistedSettings.power_user || {};
+        persistedSettings.power_user.auto_scroll_chat_to_bottom = true;
+        persistedSettings.power_user.auto_scroll_to_new_message_top = true;
+        writeFileSync(settingsPath, JSON.stringify(persistedSettings, null, 4), 'utf8');
+
+        await expect.poll(() => page.evaluate(() => Number(document.body.dataset.syncStatusChecks || '0')), {
+            timeout: 10_000,
+        }).toBeGreaterThanOrEqual(1);
+
+        const checksBefore = await page.evaluate(() => Number(document.body.dataset.syncStatusChecks || '0'));
+
+        const statusRouteHandler = async (route) => {
+            const response = await route.fetch();
+            const body = await response.json();
+            body.liveReconcileSeq = Number(body.liveReconcileSeq ?? 0) + 1;
+            body.lastReconcileCategories = ['settings'];
+            await route.fulfill({ response, json: body });
+        };
+        await page.route('**/api/sync/v1/status', statusRouteHandler, { times: 1 });
+
+        try {
+            await page.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+                Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+            await expect.poll(() => page.evaluate(() => Number(document.body.dataset.syncStatusChecks || '0')), {
+                timeout: 15_000,
+            }).toBeGreaterThan(checksBefore);
+            await expect(page.locator('#auto_scroll_to_new_message_top')).toBeChecked({ timeout: 10_000 });
+        } finally {
+            await page.unroute('**/api/sync/v1/status', statusRouteHandler);
+        }
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        const afterForegroundRehydrate = await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            const lastEl = chatEl.querySelector('.mes.last_mes');
+            return {
+                lastHeight: Math.round(lastEl.getBoundingClientRect().height),
+                clientHeight: Math.round(chatEl.clientHeight),
+                distFromBottom: Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop),
+            };
+        });
+        expect(afterForegroundRehydrate.lastHeight).toBeGreaterThan(afterForegroundRehydrate.clientHeight);
+        expect(afterForegroundRehydrate.distFromBottom).toBeLessThanOrEqual(5);
     });
 });

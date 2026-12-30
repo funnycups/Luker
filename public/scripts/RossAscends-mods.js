@@ -40,6 +40,7 @@ import { chat_completion_sources, oai_settings, POLLINATIONS_ENDPOINT } from './
 import { getTokenCountAsync } from './tokenizers.js';
 import { textgen_types, textgenerationwebui_settings as textgen_settings, getTextGenServer } from './textgen-settings.js';
 import { debounce_timeout, SWIPE_SOURCE } from './constants.js';
+import { event_types } from './events.js';
 
 import { Popup } from './popup.js';
 import { isChatScrollAtBottom, resolveChatResizeScroll } from './chat-scroll.js';
@@ -1020,6 +1021,7 @@ export async function initRossMods() {
 
     if (chatBlock instanceof HTMLElement && typeof ResizeObserver === 'function') {
         let lastClientHeight = chatBlock.clientHeight;
+        let lastScrollTop = lastClientHeight > 0 && chatBlock.scrollHeight > 0 ? chatBlock.scrollTop : null;
         let wasAtBottom = lastClientHeight > 0 && chatBlock.scrollHeight > 0
             ? isChatScrollAtBottom({
                 scrollHeight: chatBlock.scrollHeight,
@@ -1029,7 +1031,26 @@ export async function initRossMods() {
             : false;
         let wasHidden = false;
 
+        eventSource.on(event_types.CHAT_CHANGED, () => {
+            wasHidden = false;
+            lastScrollTop = null;
+            if (chatBlock.clientHeight > 0 && chatBlock.scrollHeight > 0) {
+                lastClientHeight = chatBlock.clientHeight;
+                lastScrollTop = chatBlock.scrollTop;
+                wasAtBottom = isChatScrollAtBottom({
+                    scrollHeight: chatBlock.scrollHeight,
+                    clientHeight: lastClientHeight,
+                    scrollTop: chatBlock.scrollTop,
+                });
+            } else {
+                wasAtBottom = false;
+            }
+        });
+
         chatBlock.addEventListener('scroll', () => {
+            if (wasHidden) {
+                return;
+            }
             const clientHeight = chatBlock.clientHeight;
             const scrollHeight = chatBlock.scrollHeight;
             if (!(clientHeight > 0) || !(scrollHeight > 0)) {
@@ -1039,7 +1060,7 @@ export async function initRossMods() {
                 return;
             }
             lastClientHeight = clientHeight;
-            wasHidden = false;
+            lastScrollTop = chatBlock.scrollTop;
             wasAtBottom = isChatScrollAtBottom({
                 scrollHeight,
                 clientHeight,
@@ -1057,6 +1078,7 @@ export async function initRossMods() {
                     lastClientHeight,
                     wasAtBottom,
                     wasHidden,
+                    lastScrollTop,
                     scrollHeight: chatBlock.scrollHeight,
                     clientHeight: chatBlock.clientHeight,
                     scrollTop: chatBlock.scrollTop,
@@ -1064,6 +1086,7 @@ export async function initRossMods() {
                 lastClientHeight = next.nextClientHeight;
                 wasAtBottom = next.nextWasAtBottom;
                 wasHidden = next.nextWasHidden;
+                lastScrollTop = next.nextScrollTop;
 
                 if (next.shouldScroll) {
                     chatBlock.scrollTop = next.targetScrollTop;

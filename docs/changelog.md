@@ -13,6 +13,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed chat scroll positions jumping to earlier messages or the start of the latest message when switching back to the browser, resizing the viewport, or rehydrating synced settings.
 - Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
 - Fixed clicking Create API Token under Account → API Tokens opening a blank page.
 - Fixed collapsed Impersonate dropdowns rebuilding preset options on unrelated settings saves and prompt title hover effects triggering full-page layout while scrolling the Prompt Manager list.

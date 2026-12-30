@@ -2792,10 +2792,12 @@ function toggleWaifu() {
     return '';
 }
 
-function switchWaifuMode() {
+function switchWaifuMode({ scrollChat = true } = {}) {
     $('body').toggleClass('waifuMode', power_user.waifuMode);
     $('#waifuMode').prop('checked', power_user.waifuMode);
-    scrollChatToBottom();
+    if (scrollChat) {
+        scrollChatToBottom();
+    }
 }
 
 function switchSpoilerMode() {
@@ -3752,7 +3754,7 @@ export async function loadPowerUserSettings(settings, data) {
     await loadSystemPrompts(data);
     await loadReasoningTemplates(data);
     loadMaxContextUnlocked();
-    switchWaifuMode();
+    switchWaifuMode({ scrollChat: false });
     switchSpoilerMode();
     loadMovingUIState();
     loadCharListState();

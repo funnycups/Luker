@@ -195,6 +195,7 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 377,
                 nextWasAtBottom: true,
                 nextWasHidden: false,
+                nextScrollTop: 10733,
             });
 
             // IME closes: 377 -> 741 after browser already clamped scrollTop back to bottom.
@@ -211,6 +212,7 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 741,
                 nextWasAtBottom: true,
                 nextWasHidden: false,
+                nextScrollTop: 10369.52,
             });
         });
 
@@ -228,6 +230,7 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 377,
                 nextWasAtBottom: false,
                 nextWasHidden: false,
+                nextScrollTop: 9500,
             });
 
             const onGrow = resolveChatResizeScroll({
@@ -243,6 +246,7 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 741,
                 nextWasAtBottom: false,
                 nextWasHidden: false,
+                nextScrollTop: 9500,
             });
         });
 
@@ -250,6 +254,7 @@ describe('chat-scroll helpers', () => {
             const onHide = resolveChatResizeScroll({
                 lastClientHeight: 741,
                 wasAtBottom: true,
+                lastScrollTop: 10369,
                 scrollHeight: 0,
                 clientHeight: 0,
                 scrollTop: 0,
@@ -260,12 +265,14 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 741,
                 nextWasAtBottom: true,
                 nextWasHidden: true,
+                nextScrollTop: 10369,
             });
 
             const onRestore = resolveChatResizeScroll({
                 lastClientHeight: onHide.nextClientHeight,
                 wasAtBottom: onHide.nextWasAtBottom,
                 wasHidden: onHide.nextWasHidden,
+                lastScrollTop: onHide.nextScrollTop,
                 scrollHeight: 11110,
                 clientHeight: 741,
                 scrollTop: 0,
@@ -276,6 +283,64 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 741,
                 nextWasAtBottom: true,
                 nextWasHidden: false,
+                nextScrollTop: 10369,
+            });
+        });
+
+        test('restores non-bottom reading position when transient 0px hide resets scrollTop to 0', () => {
+            const onHide = resolveChatResizeScroll({
+                lastClientHeight: 741,
+                wasAtBottom: false,
+                lastScrollTop: 9500,
+                scrollHeight: 0,
+                clientHeight: 0,
+                scrollTop: 0,
+            });
+            expect(onHide).toEqual({
+                shouldScroll: false,
+                targetScrollTop: 0,
+                nextClientHeight: 741,
+                nextWasAtBottom: false,
+                nextWasHidden: true,
+                nextScrollTop: 9500,
+            });
+
+            const onRestore = resolveChatResizeScroll({
+                lastClientHeight: onHide.nextClientHeight,
+                wasAtBottom: onHide.nextWasAtBottom,
+                wasHidden: onHide.nextWasHidden,
+                lastScrollTop: onHide.nextScrollTop,
+                scrollHeight: 11110,
+                clientHeight: 741,
+                scrollTop: 0,
+            });
+            expect(onRestore).toEqual({
+                shouldScroll: true,
+                targetScrollTop: 9500,
+                nextClientHeight: 741,
+                nextWasAtBottom: false,
+                nextWasHidden: false,
+                nextScrollTop: 9500,
+            });
+        });
+
+        test('keeps browser-preserved non-bottom scrollTop across transient 0px hide without overwriting it', () => {
+            const onRestore = resolveChatResizeScroll({
+                lastClientHeight: 741,
+                wasAtBottom: false,
+                wasHidden: true,
+                lastScrollTop: 9500,
+                scrollHeight: 11110,
+                clientHeight: 741,
+                scrollTop: 9500,
+            });
+            expect(onRestore).toEqual({
+                shouldScroll: false,
+                targetScrollTop: 9500,
+                nextClientHeight: 741,
+                nextWasAtBottom: false,
+                nextWasHidden: false,
+                nextScrollTop: 9500,
             });
         });
 
@@ -293,6 +358,7 @@ describe('chat-scroll helpers', () => {
                 nextClientHeight: 377,
                 nextWasAtBottom: false,
                 nextWasHidden: false,
+                nextScrollTop: 0,
             });
         });
     });
