@@ -19,7 +19,6 @@ import { mergeHeadersCaseInsensitive, shouldSuppressSavedSecretForCustomHeaders 
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters, reapplyAdditionalBodyExcludes } from './custom-params.js';
 import { resolveOpenAIEffort } from './reasoning-params.js';
-import { CHATGPT_RESPONSES_URL, requestPlanResponse, toPlanRequest } from '../../../luker-chatgpt/responses.js';
 import {
     handleProviderDispatchError,
     relayUpstreamResponse,
@@ -437,6 +436,7 @@ export async function dispatchOpenAIResponses(ctx) {
 
     try {
         if (body.responses_auth === 'chatgpt') {
+            const { CHATGPT_RESPONSES_URL, requestPlanResponse, toPlanRequest } = await import('../../../luker-chatgpt/responses.js');
             const subscriptionRequest = toPlanRequest(buildResponsesRequestBody(body));
             ctx.inspection.attach(CHATGPT_RESPONSES_URL, '', subscriptionRequest);
             const upstream = await requestPlanResponse(ctx, subscriptionRequest);

@@ -85,7 +85,6 @@ import { dispatchElectronHub } from '../../luker-dispatch/providers/chat-complet
 import { dispatchAzureOpenAI } from '../../luker-dispatch/providers/chat-completions/azure-openai.js';
 import { dispatchOpenAICompatible } from '../../luker-dispatch/providers/chat-completions/openai-compatible.js';
 import { dispatchOpenAIResponses } from '../../luker-dispatch/providers/chat-completions/openai-responses.js';
-import { isLocalPlanRequest, sendChatGPTModels } from '../../luker-chatgpt/routes.js';
 import { fetchGoogleModels, GoogleModelsHttpError } from './google-models.js';
 import { buildVertexModelsUrl, fetchVertexModels, getVertexModelsHost, VertexModelsHttpError } from './vertex-models.js';
 import { normalizeVertexRegion } from '../vertex-host.js';
@@ -445,6 +444,7 @@ function normalizeCommonModelsResponse(source, data) {
 
 router.post('/status', async function (request, statusResponse) {
     if (request.body?.chat_completion_source === CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES && request.body.responses_auth === 'chatgpt') {
+        const { sendChatGPTModels } = await import('../../luker-chatgpt/routes.js');
         return sendChatGPTModels(request, statusResponse);
     }
     const isDraftProbe = request.body?.draft_probe === true;
@@ -1460,6 +1460,7 @@ router.post('/generate', async (req, res) => {
     }
     const body = req.body || {};
     if (body.responses_auth === 'chatgpt') {
+        const { isLocalPlanRequest } = await import('../../luker-chatgpt/routes.js');
         if (body.chat_completion_source !== CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES || !isLocalPlanRequest(req)) {
             return res.status(403).json({ error: { message: 'ChatGPT plan access requires a local OpenAI Responses connection.' } });
         }
