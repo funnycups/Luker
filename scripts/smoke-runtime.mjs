@@ -1,34 +1,231 @@
 #!/usr/bin/env node
-// Black-box server startup and core HTTP smoke check for Node, Bun, and Deno.
-// Usage: node scripts/smoke-runtime.mjs <node|bun|deno>
+// Black-box server startup and core HTTP smoke check for Node, Bun, Deno,
+// and real staged mobile bundles (Android and jitless iOS/HarmonyOS).
+// Usage: node scripts/smoke-runtime.mjs <node|bun|deno|mobile-android|mobile-jitless>
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { builtinModules, createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as acorn from 'acorn';
 import WebSocket from 'ws';
+import { validateBundleOutputDir } from '../src/frontend-bundles/prebuilt.js';
+import { stageMobileRuntime } from './stage-mobile-runtime.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEED_AVATAR = path.join(REPO_ROOT, 'default', 'content', 'default_Seraphina.png');
+const EXPECTED_SERVER_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version.trim();
 // downstream-limit(hardware): guards against uncollected build/WASM memory regressions (2x headroom over ~380 MiB post-smoke baseline across Node/Bun/Deno)
 const SMOKE_RSS_LIMIT_BYTES = 768 * 1024 * 1024;
 // downstream-limit(hardware): guards against unbounded V8 startup heap retention (4x headroom over ~63 MiB post-smoke baseline)
 const SMOKE_V8_HEAP_LIMIT_BYTES = 256 * 1024 * 1024;
 // downstream-limit(hardware): guards against unbounded JavaScriptCore heap retention under Bun (2.5x headroom over ~202 MiB post-smoke baseline)
 const SMOKE_JSC_HEAP_LIMIT_BYTES = 512 * 1024 * 1024;
+const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => (m.startsWith('node:') ? [m, m.slice(5)] : [m, `node:${m}`])));
+
+const MOBILE_RUNTIME_TARGETS = Object.freeze({
+    'mobile-android': { target: 'android', jitless: false },
+    'mobile-jitless': { target: 'harmony', jitless: true },
+});
 
 const RUNTIME_LAUNCHERS = Object.freeze({
-    node: (args) => ({ command: process.execPath, args: ['server.js', ...args] }),
-    bun: (args) => ({ command: 'bun', args: ['server.js', ...args] }),
+    node: (args, serverEntry) => ({ command: process.execPath, args: [serverEntry, ...args], useAlienCwd: true }),
+    bun: (args, serverEntry) => ({ command: 'bun', args: [serverEntry, ...args], useAlienCwd: true }),
     deno: (args) => ({
         command: 'deno',
         args: ['run', '--allow-run', '--allow-net', '--allow-read', '--allow-write', '--allow-sys', '--allow-env', 'server.js', ...args],
+        useAlienCwd: false,
     }),
+    'mobile-android': (args, serverEntry) => ({ command: process.execPath, args: [serverEntry, ...args], useAlienCwd: true }),
+    'mobile-jitless': (args, serverEntry) => ({ command: process.execPath, args: ['--jitless', serverEntry, ...args], useAlienCwd: true }),
 });
+
+function isBuiltinSpecifier(spec) {
+    if (NODE_BUILTINS.has(spec)) return true;
+    const base = spec.split('/')[0];
+    return NODE_BUILTINS.has(base);
+}
+
+/**
+ * Extracts every `app.use('<prefix>', createLazyRouter(...))` mount prefix from
+ * `src/server/private-endpoints.js` via AST so newly added lazy routers enter
+ * the smoke probe automatically without duplicating a hand-maintained list.
+ * @returns {string[]}
+ */
+function discoverLazyRouterPrefixes() {
+    const filePath = path.join(REPO_ROOT, 'src', 'server', 'private-endpoints.js');
+    const source = fs.readFileSync(filePath, 'utf8');
+    const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+    const prefixes = new Set(['/api/sync/v1']);
+
+    const containsCreateLazyRouter = (node) => {
+        if (!node || typeof node !== 'object') return false;
+        if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'createLazyRouter') {
+            return true;
+        }
+        for (const [k, v] of Object.entries(node)) {
+            if (k === 'start' || k === 'end' || k === 'type') continue;
+            if (Array.isArray(v)) {
+                if (v.some((child) => containsCreateLazyRouter(child))) return true;
+            } else if (v && typeof v.type === 'string' && containsCreateLazyRouter(v)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const visit = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (
+            node.type === 'CallExpression'
+            && node.callee?.type === 'MemberExpression'
+            && !node.callee.computed
+            && node.callee.object?.type === 'Identifier'
+            && node.callee.object.name === 'app'
+            && node.callee.property?.type === 'Identifier'
+            && node.callee.property.name === 'use'
+            && node.arguments.length >= 2
+            && node.arguments[0]?.type === 'Literal'
+            && typeof node.arguments[0].value === 'string'
+            && node.arguments.slice(1).some((arg) => containsCreateLazyRouter(arg))
+        ) {
+            prefixes.add(node.arguments[0].value);
+        }
+        for (const [k, v] of Object.entries(node)) {
+            if (k === 'start' || k === 'end' || k === 'type') continue;
+            if (Array.isArray(v)) {
+                for (const child of v) {
+                    if (child && typeof child.type === 'string') visit(child);
+                }
+            } else if (v && typeof v.type === 'string') {
+                visit(v);
+            }
+        }
+    };
+
+    visit(ast);
+    assert.ok(prefixes.size >= 30, `Expected at least 30 lazy router prefixes, discovered ${prefixes.size}`);
+    return [...prefixes];
+}
+
+function ensurePrebuiltFrontendBundlesForStaging() {
+    const prebuiltDir = path.join(REPO_ROOT, 'dist', '_prebuilt-bundles');
+    if (fs.existsSync(prebuiltDir) && validateBundleOutputDir(prebuiltDir).valid) {
+        return;
+    }
+    execFileSync(process.execPath, [path.join(REPO_ROOT, 'docker', 'build-lib.js')], {
+        cwd: REPO_ROOT,
+        stdio: 'inherit',
+    });
+}
+
+function verifyStagedStaticExternalImports(stagedDir) {
+    const srcDir = path.join(stagedDir, 'src');
+    const reqFromSrc = createRequire(path.join(srcDir, 'server-main.js'));
+    const checked = new Set();
+    const missing = [];
+
+    const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walk(full);
+            } else if (entry.name.endsWith('.js')) {
+                const code = fs.readFileSync(full, 'utf8');
+                const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' });
+                for (const stmt of ast.body) {
+                    if (
+                        (stmt.type === 'ImportDeclaration'
+                            || stmt.type === 'ExportNamedDeclaration'
+                            || stmt.type === 'ExportAllDeclaration')
+                        && stmt.source?.type === 'Literal'
+                        && typeof stmt.source.value === 'string'
+                    ) {
+                        const spec = stmt.source.value;
+                        if (isBuiltinSpecifier(spec) || spec.startsWith('./') || spec.startsWith('../')) {
+                            continue;
+                        }
+                        if (checked.has(spec)) continue;
+                        checked.add(spec);
+                        try {
+                            reqFromSrc.resolve(spec);
+                        } catch (err) {
+                            if (err?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+                                const pkgName = spec.startsWith('@')
+                                    ? spec.split('/').slice(0, 2).join('/')
+                                    : spec.split('/')[0];
+                                if (fs.existsSync(path.join(stagedDir, 'node_modules', pkgName, 'package.json'))) {
+                                    continue;
+                                }
+                            }
+                            missing.push({ file: path.relative(stagedDir, full), spec, error: err?.code || err?.message });
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    walk(srcDir);
+    assert.equal(
+        missing.length,
+        0,
+        `Staged mobile bundle has unresolvable static external imports:\n${JSON.stringify(missing, null, 2)}`,
+    );
+    return checked.size;
+}
+
+function verifyStagedOutOfBandEntrypoints(stagedDir, { jitless, alienCwd }) {
+    // 1. Standalone plugins CLI entry
+    let pluginsUsageSeen = false;
+    try {
+        execFileSync(
+            process.execPath,
+            [...(jitless ? ['--jitless'] : []), path.join(stagedDir, 'plugins.js')],
+            { cwd: alienCwd, encoding: 'utf8', stdio: 'pipe' },
+        );
+    } catch (err) {
+        if (err.status === 1 && String(err.stdout || '').includes('Usage: node plugins.js')) {
+            pluginsUsageSeen = true;
+        } else {
+            throw new Error(`Staged plugins.js failed unexpectedly (status=${err.status}):\n${err.stderr || err.stdout}`);
+        }
+    }
+    assert.ok(pluginsUsageSeen, 'Staged plugins.js did not exit cleanly with usage output');
+
+    // 2. Standalone S3 pack verification Worker entry (round-trip a real op)
+    const workerUrl = pathToFileURL(path.join(stagedDir, 'src', 'sync', 'backends', 's3', 'verify-worker.js')).href;
+    execFileSync(
+        process.execPath,
+        [
+            ...(jitless ? ['--jitless'] : []),
+            '-e',
+            [
+                'const { Worker } = require("node:worker_threads");',
+                `const w = new Worker(new URL(${JSON.stringify(workerUrl)}));`,
+                'let done = false;',
+                'w.on("error", (e) => { console.error(e); process.exit(1); });',
+                'w.on("exit", (code) => { if (!done) { console.error("worker exited early:", code); process.exit(code || 1); } });',
+                'w.on("message", (msg) => {',
+                '  if (msg?.id === 1 && msg?.ok === true && msg?.result?.ok === true) {',
+                '    done = true;',
+                '    w.terminate().then(() => process.exit(0));',
+                '  } else {',
+                '    console.error("unexpected worker reply:", msg);',
+                '    process.exit(1);',
+                '  }',
+                '});',
+                'w.postMessage({ id: 1, op: "evictClosureCache", payload: { gitDir: "/tmp/luker-smoke-probe" } });',
+            ].join(' '),
+        ],
+        { cwd: alienCwd, stdio: 'pipe' },
+    );
+}
 
 function allocatePort() {
     return new Promise((resolve, reject) => {
@@ -156,22 +353,48 @@ async function main() {
 
     const port = await allocatePort();
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `luker-smoke-${runtime}-`));
-    seedWorkspace(tmpRoot);
+    const dataRoot = path.join(tmpRoot, 'data');
+    const alienCwd = path.join(tmpRoot, 'unrelated-cwd');
+    fs.mkdirSync(dataRoot, { recursive: true });
+    fs.mkdirSync(alienCwd, { recursive: true });
+    seedWorkspace(dataRoot);
     const mockLlm = await startMockOpenAiServer();
 
+    const mobileConfig = MOBILE_RUNTIME_TARGETS[runtime] ?? null;
+    let serverRoot = REPO_ROOT;
+    const extraEnv = {};
+    let verifiedStaticExternals = 0;
+
+    if (mobileConfig) {
+        ensurePrebuiltFrontendBundlesForStaging();
+        const stagedDir = path.join(tmpRoot, 'staged-runtime');
+        fs.mkdirSync(stagedDir, { recursive: true });
+        stageMobileRuntime({
+            repoRoot: REPO_ROOT,
+            outputDir: stagedDir,
+            target: mobileConfig.target,
+        });
+        verifiedStaticExternals = verifyStagedStaticExternalImports(stagedDir);
+        verifyStagedOutOfBandEntrypoints(stagedDir, { jitless: mobileConfig.jitless, alienCwd });
+        serverRoot = stagedDir;
+        extraEnv.LUKER_PREBUILT_BUNDLES_DIR = path.join(stagedDir, '_prebuilt-bundles');
+    }
+
+    const serverEntry = path.join(serverRoot, 'server.js');
     const serverArgs = [
         '--port', String(port),
-        '--dataRoot', tmpRoot,
-        '--configPath', path.join(tmpRoot, 'config.yaml'),
+        '--dataRoot', dataRoot,
+        '--configPath', path.join(dataRoot, 'config.yaml'),
         '--disableCsrf',
         '--browserLaunchEnabled=false',
     ];
-    const { command, args } = RUNTIME_LAUNCHERS[runtime](serverArgs);
+    const { command, args, useAlienCwd } = RUNTIME_LAUNCHERS[runtime](serverArgs, serverEntry);
     const child = spawn(command, args, {
-        cwd: REPO_ROOT,
+        cwd: useAlienCwd ? alienCwd : serverRoot,
         env: {
             ...process.env,
             NODE_ENV: 'production',
+            ...extraEnv,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -316,7 +539,66 @@ async function main() {
             ws.close();
         }
 
-        // 8. Verify post-boot resident memory stays well below build/WASM leak levels
+        // 8. AI endpoints, version headers, static/doc assets, and all lazy routers
+        const turnRes = await postJson(baseUrl, '/api/ai/turns/begin', { sessionId: `smoke-${runtime}` });
+        assert.equal(turnRes.status, 200, `/api/ai/turns/begin returned ${turnRes.status}:\n${await turnRes.clone().text()}`);
+        assert.equal(
+            turnRes.headers.get('x-luker-version'),
+            EXPECTED_SERVER_VERSION,
+            'expected X-Luker-Version header on /api/ai/turns/begin',
+        );
+
+        const envRes = await fetch(`${baseUrl}/api/ai/vfs/raw?path=%2Fenv.json`);
+        assert.equal(envRes.status, 200, `/api/ai/vfs/raw?path=/env.json returned ${envRes.status}`);
+        assert.equal(
+            envRes.headers.get('x-luker-version'),
+            EXPECTED_SERVER_VERSION,
+            'expected X-Luker-Version header on /api/ai/vfs/raw',
+        );
+        const envJson = await envRes.json();
+        assert.equal(envJson?.serverVersion, EXPECTED_SERVER_VERSION, 'expected serverVersion in /env.json');
+
+        for (const assetPath of [
+            '/api/docs/list',
+            '/api/docs/file?path=changelog.md',
+            '/lib/katex/katex.min.css',
+            '/lib/tokenizers/sentencepiece-js-bundle.js',
+            '/lib/tokenizers/tiktoken/encoders/cl100k_base.json',
+            '/tokenizers/command-a.json',
+        ]) {
+            const assetRes = await fetch(`${baseUrl}${assetPath}`);
+            assert.equal(assetRes.status, 200, `${assetPath} returned ${assetRes.status}`);
+        }
+
+        // Explicitly load users-admin lazy router mounted behind usersPrivateRouter on /api/users.
+        const adminOverviewRes = await postJson(baseUrl, '/api/users/overview');
+        assert.ok(
+            adminOverviewRes.status < 500,
+            `/api/users/overview returned ${adminOverviewRes.status}:\n${await adminOverviewRes.clone().text()}`,
+        );
+
+        // Probe every lazy router mounted via createLazyRouter so top-level module
+        // load/path/dependency errors cannot hide behind cold endpoints.
+        const lazyPrefixes = discoverLazyRouterPrefixes();
+        const lazyFailures = [];
+        for (const prefix of lazyPrefixes) {
+            const probePath = `${prefix.replace(/\/+$/, '')}/__smoke_probe__`;
+            const probeRes = await postJson(baseUrl, probePath, {});
+            if (probeRes.status >= 500) {
+                lazyFailures.push({
+                    route: probePath,
+                    status: probeRes.status,
+                    body: (await probeRes.text()).slice(0, 300),
+                });
+            }
+        }
+        assert.equal(
+            lazyFailures.length,
+            0,
+            `[${runtime}] Lazy router probes failed with 5xx:\n${JSON.stringify(lazyFailures, null, 2)}\n${getLogs()}`,
+        );
+
+        // 9. Verify post-boot resident memory stays well below build/WASM leak levels
         const perfRes = await fetch(`${baseUrl}/api/ai/vfs/raw?path=%2Fruntime%2Fperf%2Fserver.json`);
         assert.equal(perfRes.status, 200, `/api/ai/vfs/raw?path=/runtime/perf/server.json returned ${perfRes.status}`);
         const perfJson = await perfRes.json();
@@ -338,7 +620,7 @@ async function main() {
             );
         }
 
-        // 9. Verify stderr has no fatal runtime/module/native-binding failures
+        // 10. Verify stderr has no fatal runtime/module/native-binding failures
         const forbiddenPatterns = [
             'Failed to initialize linked native binding',
             'did not return an exports object',
@@ -349,7 +631,8 @@ async function main() {
             assert.ok(!stderr.includes(pat), `Found fatal pattern "${pat}" in stderr:\n${getLogs()}`);
         }
 
-        console.log(`[smoke-runtime] ${runtime}: PASS (health, index, settings, characters+thumbnail, chats recent/get/save, worldinfo, tokenizer, streaming generate, memory rss=${rssMiB}MiB heap=${heapMiB}MiB ext=${extMiB}MiB)`);
+        const mobileSummary = mobileConfig ? `, stagedExternals=${verifiedStaticExternals}, plugins+worker=ok` : '';
+        console.log(`[smoke-runtime] ${runtime}: PASS (health, index, settings, characters+thumbnail, chats recent/get/save, worldinfo, tokenizer, streaming generate, ai+assets, lazyRouters=${lazyPrefixes.length}${mobileSummary}, memory rss=${rssMiB}MiB heap=${heapMiB}MiB ext=${extMiB}MiB)`);
     } finally {
         child.kill('SIGTERM');
         await new Promise((r) => setTimeout(r, 300));
