@@ -13,6 +13,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Fixed PNG decoding failing when large metadata chunks appear before image data.
 - Fixed the hidden Custom Provider key selector populating all saved API keys repeatedly during startup and unrelated settings updates.
 - Fixed HTTPS requests to IP-address endpoints failing TLS certificate verification when routed through HTTP or SOCKS proxies.
 - Fixed queued chat saves, debounced writes, and saves triggered during chat transitions or temporary character switches overwriting newly loaded chats or clearing saved messages and metadata on disk.
