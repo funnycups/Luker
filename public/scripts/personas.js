@@ -3321,7 +3321,10 @@ async function syncUserNameToPersona({ start = 0, end = chat.length - 1, quiet =
         }
     }
 
-    await saveChatConditional();
+    const saved = await saveChatConditional();
+    if (saved === false) {
+        return;
+    }
     await reloadCurrentChat();
 }
 

@@ -310,9 +310,9 @@ async function executeAtomicChatBranch({
         && !isChatTransitionInProgress()
         && getChatStateTargetKey(resolveChatStateTarget()) === sourceContext.sourceTargetKey;
 
-    await saveChatConditional();
+    const saved = await saveChatConditional();
 
-    if (!isStillOnSourceChat()) {
+    if (saved === false || !isStillOnSourceChat()) {
         return null;
     }
 
@@ -577,7 +577,10 @@ export async function convertSoloToGroupChat() {
         const name = getUniqueName(`Group: ${getCharacterName(character)}`, y => groups.findIndex(x => x.name === y) !== -1);
         const members = [avatarUrl];
 
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            return;
+        }
         await flushPendingSettingsSave();
 
         const response = await fetch('/api/chats/convert-to-group', {

@@ -680,6 +680,7 @@ export function createCurrentChatToolsController(host) {
         }
 
         const message = createCurrentChatToolsInsertedMessage(role, text);
+        const wasTainted = Boolean(chat_metadata.tainted);
         chat.splice(insertAt, 0, message);
         chat_metadata.tainted = true;
 
@@ -687,7 +688,20 @@ export function createCurrentChatToolsController(host) {
         if (!patched) {
             // chat[] is already mutated; recover immediately rather than after
             // a 1s debounce, otherwise a follow-up write can race a stale BE.
-            await host.saveChatConditional();
+            const saved = await host.saveChatConditional();
+            if (saved === false) {
+                const idx = chat.indexOf(message);
+                if (idx !== -1) {
+                    chat.splice(idx, 1);
+                    if (!wasTainted) {
+                        delete chat_metadata.tainted;
+                    }
+                }
+                return;
+            }
+        }
+        if (!chat.includes(message)) {
+            return;
         }
 
         await settleMessageDeleted(insertAt);

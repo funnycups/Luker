@@ -1,7 +1,9 @@
 import { Popper } from '../lib.js';
 import { resumeCustomProviderOwner, suspendCustomProviderOwner } from './custom-providers.js';
 
-import { eventSource, event_types, saveSettings, saveSettingsDebounced, getRequestHeaders, animation_duration, EXTENSIONS_CLIENT_VERSION, buildObjectPatchOperationsAsync, buildObjectPatchOperations, cloneAsJsonWire } from '../script.js';
+import { eventSource, event_types, saveSettings, saveSettingsDebounced, getRequestHeaders, animation_duration, EXTENSIONS_CLIENT_VERSION, buildObjectPatchOperationsAsync, buildObjectPatchOperations, cloneAsJsonWire, isChatLoadFailed, isChatSavesPaused, isChatTransitionInProgress, resolveChatStateTarget, watchChatOpens } from '../script.js';
+import { createTargetBoundDebouncedSave } from './chats/persistence.js';
+import { getChatStateTargetKey } from './lib/chat-integrity-recovery.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { renderTemplate, renderTemplateAsync } from './templates.js';
 import { delay, deleteValueByPath, equalsIgnoreCaseAndAccents, escapeHtml, isSubsetOf, sanitizeSelector, setValueByPath, versionCompare } from './utils.js';
@@ -122,41 +124,36 @@ export const isOfficialExtension = (url) => {
 
 let requiresReload = false;
 let stateChanged = false;
-let saveMetadataTimeout = null;
 const extensionsPopupReloadBypassIds = new Set();
 
+const debouncedMetadataSaver = createTargetBoundDebouncedSave({
+    delayMs: debounce_timeout.relaxed,
+    getTargetKey: () => getChatStateTargetKey(resolveChatStateTarget()),
+    watchChatOpens: () => watchChatOpens(),
+    isChatTransitionInProgress: () => isChatTransitionInProgress(),
+    isWriteSuspended: () => isChatLoadFailed() || isChatSavesPaused(),
+    onAbort: (reason) => {
+        if (reason === 'no_active_target') {
+            console.debug('Metadata save debounce skipped (no active target).');
+            return;
+        }
+        console.warn(`Metadata save timeout aborted (${reason})`);
+    },
+    onFire: async () => {
+        console.debug('Saving metadata...');
+        await getContext().saveMetadata();
+        console.debug('Saved metadata...');
+    },
+});
+
 export function cancelDebouncedMetadataSave() {
-    if (saveMetadataTimeout) {
+    if (debouncedMetadataSaver.cancel()) {
         console.debug('Debounced metadata save cancelled');
-        clearTimeout(saveMetadataTimeout);
-        saveMetadataTimeout = null;
     }
 }
 
 export function saveMetadataDebounced() {
-    const context = getContext();
-    const groupId = context.groupId;
-    const characterId = context.characterId;
-
-    cancelDebouncedMetadataSave();
-
-    saveMetadataTimeout = setTimeout(async () => {
-        const newContext = getContext();
-
-        if (groupId !== newContext.groupId) {
-            console.warn('Group changed, not saving metadata');
-            return;
-        }
-
-        if (characterId !== newContext.characterId) {
-            console.warn('Character changed, not saving metadata');
-            return;
-        }
-
-        console.debug('Saving metadata...');
-        await newContext.saveMetadata();
-        console.debug('Saved metadata...');
-    }, debounce_timeout.relaxed);
+    debouncedMetadataSaver.schedule();
 }
 
 /**

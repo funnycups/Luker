@@ -33,6 +33,7 @@ import {
     getCharacterTags,
     getCharacterTalkativeness,
     getChatMessageMutationMeta,
+    getChatTransitionEpoch,
     getCharacters,
     getCurrentChatDetails,
     getCurrentChatId,
@@ -42,6 +43,7 @@ import {
     getThumbnailUrl,
     bumpThumbnailVersion,
     isCharacterFavorite,
+    isChatTransitionInProgress,
     is_send_press,
     main_api,
     name1,
@@ -54,6 +56,7 @@ import {
     removeMacros,
     renameCharacter,
     renameChat,
+    resolveChatStateTarget,
     saveChatConditional,
     setChatSavesPaused,
     saveSettings,
@@ -75,7 +78,9 @@ import {
     system_message_types,
     this_chid,
     updateSwipeCounter,
+    watchChatOpens,
 } from '../script.js';
+import { getChatStateTargetKey } from './lib/chat-integrity-recovery.js';
 import { createCharacterRequest, editCharacterAvatarRequest, mergeCharacterAttributes } from './character/api-client.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { SlashCommandParserError } from './slash-commands/SlashCommandParserError.js';
@@ -532,8 +537,8 @@ export function initDefaultSlashCommands() {
         name: 'forcesave',
         callback: async function () {
             const outcome = await saveSettings();
-            await saveChatConditional();
-            if (outcome.ok) toastr.success(t`Chat and settings saved.`);
+            const chatSaved = await saveChatConditional();
+            if (outcome.ok && chatSaved !== false) toastr.success(t`Chat and settings saved.`);
             return '';
         },
         helpString: t`Forces a save of the current chat and settings`,
@@ -5326,7 +5331,21 @@ async function sendUserMessageCallback(args, text) {
         message = await sendMessageAsUser(text, bias, insertAt, compact);
     }
 
+    if (!message) {
+        return '';
+    }
+
     return await slashCommandReturnHelper.doReturn(args.return ?? 'none', message, { objectToStringFunc: x => x.mes });
+}
+
+function createActiveChatGuard() {
+    const isOpenOutdated = watchChatOpens();
+    const expectedEpoch = getChatTransitionEpoch();
+    const expectedTargetKey = getChatStateTargetKey(resolveChatStateTarget());
+    return () => !isOpenOutdated()
+        && getChatTransitionEpoch() === expectedEpoch
+        && !isChatTransitionInProgress()
+        && getChatStateTargetKey(resolveChatStateTarget()) === expectedTargetKey;
 }
 
 async function deleteMessagesByNameCallback(_, name) {
@@ -5351,17 +5370,32 @@ async function deleteMessagesByNameCallback(_, name) {
         return;
     }
 
+    const isStillSameChat = createActiveChatGuard();
     let minDeletedIndex = Infinity;
+    const deletedEntries = [];
     for (const message of messagesToDelete) {
         const index = chat.indexOf(message);
         if (index !== -1) {
             console.debug(`/delname: Deleting message #${index}`, message);
             minDeletedIndex = Math.min(minDeletedIndex, index);
+            deletedEntries.push({ index, message });
             chat.splice(index, 1);
         }
     }
 
-    await saveChatConditional();
+    const saved = await saveChatConditional();
+    if (saved === false) {
+        if (isStillSameChat()) {
+            for (let i = deletedEntries.length - 1; i >= 0; i -= 1) {
+                const { index, message } = deletedEntries[i];
+                chat.splice(index, 0, message);
+            }
+        }
+        return '';
+    }
+    if (!isStillSameChat()) {
+        return '';
+    }
     if (Number.isInteger(minDeletedIndex)) {
         await settleMessageDeleted(minDeletedIndex);
     }
@@ -6268,11 +6302,26 @@ export async function sendMessageAs(args, text) {
         insertAt = chat.length + insertAt;
     }
 
+    const wasTainted = Boolean(chat_metadata.tainted);
     chat_metadata.tainted = true;
 
     if (!isNaN(insertAt) && insertAt >= 0 && insertAt <= chat.length) {
+        const isStillSameChat = createActiveChatGuard();
         chat.splice(insertAt, 0, message);
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            const idx = chat.indexOf(message);
+            if (idx !== -1) {
+                chat.splice(idx, 1);
+            }
+            if (isStillSameChat() && !wasTainted) {
+                delete chat_metadata.tainted;
+            }
+            return '';
+        }
+        if (!isStillSameChat()) {
+            return '';
+        }
         await settleMessageDeleted(insertAt);
         await eventSource.emit(event_types.MESSAGE_RECEIVED, insertAt, 'command');
         await reloadCurrentChat();
@@ -6321,11 +6370,26 @@ export async function sendNarratorMessage(args, text) {
         insertAt = chat.length + insertAt;
     }
 
+    const wasTainted = Boolean(chat_metadata.tainted);
     chat_metadata.tainted = true;
 
     if (!isNaN(insertAt) && insertAt >= 0 && insertAt <= chat.length) {
+        const isStillSameChat = createActiveChatGuard();
         chat.splice(insertAt, 0, message);
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            const idx = chat.indexOf(message);
+            if (idx !== -1) {
+                chat.splice(idx, 1);
+            }
+            if (isStillSameChat() && !wasTainted) {
+                delete chat_metadata.tainted;
+            }
+            return '';
+        }
+        if (!isStillSameChat()) {
+            return '';
+        }
         await settleMessageDeleted(insertAt);
         await eventSource.emit(event_types.MESSAGE_SENT, insertAt);
         await reloadCurrentChat();
@@ -6408,11 +6472,26 @@ async function sendCommentMessage(args, text) {
         insertAt = chat.length + insertAt;
     }
 
+    const wasTainted = Boolean(chat_metadata.tainted);
     chat_metadata.tainted = true;
 
     if (!isNaN(insertAt) && insertAt >= 0 && insertAt <= chat.length) {
+        const isStillSameChat = createActiveChatGuard();
         chat.splice(insertAt, 0, message);
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            const idx = chat.indexOf(message);
+            if (idx !== -1) {
+                chat.splice(idx, 1);
+            }
+            if (isStillSameChat() && !wasTainted) {
+                delete chat_metadata.tainted;
+            }
+            return '';
+        }
+        if (!isStillSameChat()) {
+            return '';
+        }
         await settleMessageDeleted(insertAt);
         await eventSource.emit(event_types.MESSAGE_SENT, insertAt);
         await reloadCurrentChat();

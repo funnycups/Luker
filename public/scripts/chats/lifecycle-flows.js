@@ -690,7 +690,10 @@ export async function executeRenameChatFlow(
     );
 
     if (isRenamingActiveChat && typeof deps.saveChatConditional === 'function') {
-        await deps.saveChatConditional();
+        const saved = await deps.saveChatConditional();
+        if (saved === false) {
+            return { ok: false, error: 'save_failed' };
+        }
     }
 
     const loaderHandle = showLoader ? deps.loader.show({

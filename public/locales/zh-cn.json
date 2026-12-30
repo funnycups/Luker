@@ -10111,5 +10111,7 @@
     "Failed to load authorization request.": "加载授权请求失败。",
     "Authorization request failed.": "处理授权请求失败。",
     "Device authorized successfully.": "客户端授权成功。",
-    "Authorization request denied.": "已拒绝该授权请求。"
+    "Authorization request denied.": "已拒绝该授权请求。",
+    "Please wait until the chat finishes loading before exporting.": "请等待聊天加载完成后再导出。",
+    "Could not save the active chat before continuing.": "继续前无法保存当前聊天。"
 }

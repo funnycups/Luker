@@ -1037,4 +1037,312 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             await mock.stop();
         }
     });
+
+    test('queued writes across chat switch transitions and pre-branch save failures preserve disk chats, metadata, variables, and edits', async ({ resources, page }) => {
+        const { server, mock } = await bootManagementScenario(resources, {
+            scenarioId: 'persistence-transition-boundaries',
+            scriptedReplies: [
+                '*Seraphina checks the logbook.* "Turn 1 recorded."',
+                '*Seraphina marks the harbor chart.* "Turn 2 recorded."',
+                '*Seraphina secures the compass.* "Turn 3 recorded."',
+            ],
+        });
+
+        let avatarFile = '';
+        const readDiskChat = (chatId) => {
+            const folder = avatarFile.replace(/\.png$/, '');
+            const filePath = resolve(server.dataRoot, 'default-user', 'chats', folder, `${chatId}.jsonl`);
+            const lines = readFileSync(filePath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+            return { header: lines[0], messages: lines.slice(1) };
+        };
+
+        try {
+            await awaitMainUI(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 });
+            avatarFile = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return ctx.characters[ctx.characterId]?.avatar || '';
+            });
+            expect(avatarFile).toBeTruthy();
+
+            await sendMessageAndAwaitReply(page, 'Log turn 1');
+            await sendMessageAndAwaitReply(page, 'Log turn 2');
+            await sendMessageAndAwaitReply(page, 'Log turn 3');
+
+            // Seed chat variables so we verify metadata + variable preservation alongside message bodies.
+            await page.evaluate(async () => {
+                const ctx = window.Luker.getContext();
+                ctx.chatMetadata.variables = {
+                    harbor: 'North Reach',
+                    tide: 'high',
+                    bearing: '045',
+                };
+                await ctx.saveMetadata();
+            });
+
+            const parentBefore = await getChatSnapshot(page);
+            const parentChatId = parentBefore.chatId;
+            const parentCount = parentBefore.messages.length;
+            expect(parentCount).toBeGreaterThanOrEqual(7);
+
+            // Create a non-empty branch at mesid 4 (keeps prefix + main_chat + variables).
+            const branchAt = 4;
+            await branchFromMessageViaUI(page, branchAt);
+            const branchChatId = await page.evaluate(() => window.Luker.getContext().getCurrentChatId());
+            expect(branchChatId).not.toBe(parentChatId);
+            const branchDiskBefore = readDiskChat(branchChatId);
+            expect(branchDiskBefore.messages).toHaveLength(branchAt + 1);
+            expect(branchDiskBefore.header.chat_metadata.main_chat).toBe(parentChatId);
+            expect(branchDiskBefore.header.chat_metadata.variables).toEqual({
+                harbor: 'North Reach',
+                tide: 'high',
+                bearing: '045',
+            });
+
+            // Switch back to parent chat so we can edit parent and switch into branch under controlled response ordering.
+            await openManageChats(page);
+            await page.locator(`.select_chat_block[file_name=${JSON.stringify(parentChatId)}]`).click();
+            await page.waitForFunction(
+                (expected) => window.Luker.getContext().getCurrentChatId() === expected && window.Luker.getContext().chat.length >= 7,
+                parentChatId,
+                { timeout: 15_000 },
+            );
+
+            // Gate 1: Hold parent's /api/chats/patch response AFTER server commits it.
+            // Gate 2: Hold branch's /api/chats/get response until transition saves have been attempted.
+            let releaseParentPatch;
+            const parentPatchGate = new Promise((res) => { releaseParentPatch = res; });
+            let markParentPatchHeld;
+            const parentPatchHeld = new Promise((res) => { markParentPatchHeld = res; });
+
+            let releaseBranchGet;
+            const branchGetGate = new Promise((res) => { releaseBranchGet = res; });
+            let markBranchGetHeld;
+            const branchGetHeld = new Promise((res) => { markBranchGetHeld = res; });
+
+            const unexpectedBranchWrites = [];
+            let interceptingTransition = true;
+
+            await page.route('**/api/chats/patch', async (route) => {
+                if (!interceptingTransition) return route.continue();
+                const post = route.request().postDataJSON();
+                if (post?.file_name === branchChatId) {
+                    unexpectedBranchWrites.push({ url: '/api/chats/patch', body: post });
+                }
+                if (post?.file_name === parentChatId) {
+                    const response = await route.fetch();
+                    const body = await response.body();
+                    markParentPatchHeld();
+                    await parentPatchGate;
+                    return route.fulfill({ response, body });
+                }
+                return route.continue();
+            });
+            await page.route('**/api/chats/meta/patch', async (route) => {
+                if (!interceptingTransition) return route.continue();
+                const post = route.request().postDataJSON();
+                if (post?.file_name === branchChatId) {
+                    unexpectedBranchWrites.push({ url: '/api/chats/meta/patch', body: post });
+                }
+                return route.continue();
+            });
+            await page.route('**/api/chats/save', async (route) => {
+                if (!interceptingTransition) return route.continue();
+                const post = route.request().postDataJSON();
+                if (post?.file_name === branchChatId) {
+                    unexpectedBranchWrites.push({ url: '/api/chats/save', body: post });
+                }
+                return route.continue();
+            });
+            await page.route('**/api/chats/get', async (route) => {
+                if (!interceptingTransition) return route.continue();
+                const post = route.request().postDataJSON();
+                if (post?.file_name === branchChatId) {
+                    markBranchGetHeld();
+                    await branchGetGate;
+                }
+                return route.continue();
+            });
+
+            // Trigger an edit + saveChat on parent chat (do not await yet; response is held).
+            await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                ctx.chat[ctx.chat.length - 1].mes = 'Turn 3 edited before switching';
+                window.__parentSavePromise = ctx.saveChat();
+            });
+            await parentPatchHeld;
+
+            // Switch to branch while parent's patch response is still pending.
+            await page.evaluate((targetBranch) => {
+                window.__openBranchPromise = window.Luker.getContext().openCharacterChat(targetBranch);
+            }, branchChatId);
+            await branchGetHeld;
+
+            // While branch is mid-transition (chat=[], metadata={}), attempt built-in export on the active loading chat
+            // as well as direct saveChat() and saveMetadata(): all must reject without queueing writes against branchChatId.
+            let exportCallsDuringTransition = 0;
+            const exportRoutePattern = /\/api\/chats\/export(?:\/|$)/;
+            await page.route(exportRoutePattern, async (route) => {
+                exportCallsDuringTransition += 1;
+                return route.continue();
+            });
+            await openManageChats(page);
+            const loadingBranchRow = page.locator('#select_chat_popup .select_chat_block_wrapper')
+                .filter({ has: page.locator(`.select_chat_block[file_name=${JSON.stringify(branchChatId)}]`) })
+                .first();
+            await loadingBranchRow.locator('.exportRawChatButton').click();
+            await page.locator('.toast-warning:has-text("Please wait until the chat finishes loading before exporting.")')
+                .waitFor({ state: 'visible', timeout: 5_000 });
+            expect(exportCallsDuringTransition).toBe(0);
+            await closeManageChats(page);
+            await page.unroute(exportRoutePattern);
+
+            const midTransitionResults = await page.evaluate(async () => {
+                const ctx = window.Luker.getContext();
+                const stateBefore = {
+                    chatLen: ctx.chat.length,
+                    hasIntegrity: Boolean(ctx.chatMetadata?.integrity),
+                };
+                const saveChatRes = await ctx.saveChat();
+                const saveMetaRes = await ctx.saveMetadata();
+                return { stateBefore, saveChatRes, saveMetaRes };
+            });
+            expect(midTransitionResults.stateBefore).toEqual({ chatLen: 0, hasIntegrity: false });
+            expect(midTransitionResults.saveChatRes).toBe(false);
+            expect(midTransitionResults.saveMetaRes).toBe(false);
+
+            // Release branch load first, wait until branch UI + integrity are fully loaded, then release parent patch.
+            releaseBranchGet();
+            await page.evaluate(() => window.__openBranchPromise);
+            await page.waitForFunction(
+                (expectedLen) => {
+                    const ctx = window.Luker.getContext();
+                    return ctx.chat.length === expectedLen && Boolean(ctx.chatMetadata?.integrity);
+                },
+                branchAt + 1,
+                { timeout: 15_000 },
+            );
+
+            releaseParentPatch();
+            const parentSaveResult = await page.evaluate(() => window.__parentSavePromise);
+            expect(parentSaveResult).toBe(true);
+
+            // Give any queued microtasks a moment to settle, then verify zero branch writes occurred.
+            await page.waitForTimeout(300);
+            interceptingTransition = false;
+            await page.unroute('**/api/chats/patch');
+            await page.unroute('**/api/chats/meta/patch');
+            await page.unroute('**/api/chats/save');
+            await page.unroute('**/api/chats/get');
+
+            expect(unexpectedBranchWrites).toEqual([]);
+            const abortToasts = await page.locator('.toast-error:has-text("Chat save aborted")').count();
+            expect(abortToasts).toBe(0);
+
+            // Verify disk files for BOTH parent and branch before reload.
+            const branchDiskAfter = readDiskChat(branchChatId);
+            expect(branchDiskAfter.messages).toHaveLength(branchAt + 1);
+            expect(branchDiskAfter.header.chat_metadata.main_chat).toBe(parentChatId);
+            expect(branchDiskAfter.header.chat_metadata.variables).toEqual({
+                harbor: 'North Reach',
+                tide: 'high',
+                bearing: '045',
+            });
+            const parentDiskAfter = readDiskChat(parentChatId);
+            expect(parentDiskAfter.messages).toHaveLength(parentCount);
+            expect(parentDiskAfter.messages.at(-1).mes).toBe('Turn 3 edited before switching');
+
+            // Reload and confirm branch still renders all messages, main_chat, and variables cleanly.
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(
+                (expectedId) => window.Luker.getContext().getCurrentChatId() === expectedId && window.Luker.getContext().chat.length > 0,
+                branchChatId,
+                { timeout: 15_000 },
+            );
+            const reloadedBranch = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return {
+                    count: ctx.chat.length,
+                    mainChat: ctx.chatMetadata?.main_chat,
+                    variables: ctx.chatMetadata?.variables,
+                };
+            });
+            expect(reloadedBranch).toEqual({
+                count: branchAt + 1,
+                mainChat: parentChatId,
+                variables: { harbor: 'North Reach', tide: 'high', bearing: '045' },
+            });
+
+            // Boundary 2: Pre-branch save returning 503 must abort branching and preserve unsaved in-memory edit.
+            const filesBefore503 = listCharChats(server.dataRoot, avatarFile);
+            let branchCallsDuring503 = 0;
+            const failWith503 = (route) => route.fulfill({
+                status: 503,
+                contentType: 'application/json',
+                body: JSON.stringify({ error: 'storage_read_only' }),
+            });
+            await page.route('**/api/chats/patch', failWith503);
+            await page.route('**/api/chats/save', failWith503);
+            await page.route('**/api/chats/branch', async (route) => {
+                branchCallsDuring503 += 1;
+                return route.continue();
+            });
+
+            await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                ctx.chat[ctx.chat.length - 1].mes = 'Unsaved edit preserved on 503';
+            });
+
+            const tailMes = page.locator(`.mes[mesid="${branchAt}"]`);
+            await tailMes.hover();
+            await tailMes.locator('.extraMesButtonsHint').first().click();
+            await tailMes.locator('.mes_create_branch').first().click();
+            await page.waitForTimeout(500);
+
+            expect(branchCallsDuring503).toBe(0);
+            expect(listCharChats(server.dataRoot, avatarFile)).toEqual(filesBefore503);
+            const after503State = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return {
+                    chatId: ctx.getCurrentChatId(),
+                    tailMes: ctx.chat[ctx.chat.length - 1]?.mes,
+                };
+            });
+            expect(after503State).toEqual({
+                chatId: branchChatId,
+                tailMes: 'Unsaved edit preserved on 503',
+            });
+
+            // Clear 503 routes and retry branching: now save + branch succeed and the new branch carries the edit.
+            await page.unroute('**/api/chats/patch');
+            await page.unroute('**/api/chats/save');
+            await page.unroute('**/api/chats/branch');
+
+            const retryChatChanged = page.evaluate(() => new Promise((resolve, reject) => {
+                const ctx = window.Luker.getContext();
+                const timer = setTimeout(() => reject(new Error('retry branch timeout')), 30_000);
+                const off = ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, (id) => {
+                    clearTimeout(timer);
+                    try { ctx.eventSource.removeListener(ctx.eventTypes.CHAT_CHANGED, off); } catch { /* ignore */ }
+                    resolve(id);
+                });
+            }));
+            const retryBranchBtn = tailMes.locator('.mes_create_branch').first();
+            if (!(await retryBranchBtn.isVisible())) {
+                await tailMes.hover();
+                await tailMes.locator('.extraMesButtonsHint').first().click();
+                await retryBranchBtn.waitFor({ state: 'visible', timeout: 5000 });
+            }
+            await retryBranchBtn.click();
+            await retryChatChanged;
+            const secondBranchId = await page.evaluate(() => window.Luker.getContext().getCurrentChatId());
+            expect(secondBranchId).not.toBe(branchChatId);
+            const secondBranchDisk = readDiskChat(secondBranchId);
+            expect(secondBranchDisk.messages.at(-1).mes).toBe('Unsaved edit preserved on 503');
+        } finally {
+            await mock.stop();
+        }
+    });
 });

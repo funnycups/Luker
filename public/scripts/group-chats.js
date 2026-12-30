@@ -66,9 +66,13 @@ import {
     event_types,
     getCurrentChatId,
     setCharacterSettingsOverrides,
+    systemUserName,
     system_avatar,
     shouldBlockChatSwitchWhileSaving,
+    trackChatSaving,
     waitForChatSwitchAvailability,
+    isChatLoadFailed,
+    isChatSavesPaused,
     setExternalAbortController,
     baseChatReplace,
     createLazyFields,
@@ -830,20 +834,64 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
 }
 
 async function saveGroupChat(groupId, shouldSaveGroup, force = false, retryAttempt = 0, context = null) {
+    if (isChatLoadFailed()) {
+        console.warn('[ChatWrite] Group save skipped: chat load failed.');
+        return false;
+    }
+
     const group = groups.find(x => String(x.id) === String(groupId));
-    const saveContext = context ?? {
-        groupId,
-        target: { is_group: true, id: group?.chat_id },
-        metadataSnapshot: cloneAsJsonWire(chat_metadata),
-        messagesSnapshot: cloneAsJsonWire(chat),
-    };
+    let saveContext = context;
+    if (!saveContext) {
+        if (isChatSavesPaused()) {
+            console.warn('[ChatWrite] Group save skipped: another character is selected for a moment.');
+            return false;
+        }
+        if (isChatTransitionInProgress()) {
+            console.debug('[ChatWrite] Group save dropped: chat transition in progress.');
+            return false;
+        }
+        if (!selected_group || String(selected_group) !== String(groupId || '')) {
+            console.warn('[ChatWrite] Group save refused: target group is not the active chat.', { groupId, selected_group });
+            return false;
+        }
+        saveContext = {
+            kind: 'group',
+            groupId,
+            target: group?.chat_id ? { is_group: true, id: group.chat_id } : null,
+            metadataSnapshot: cloneAsJsonWire(chat_metadata),
+            messagesSnapshot: cloneAsJsonWire(chat),
+        };
+    }
+
+    const hasIntegrity = typeof saveContext?.metadataSnapshot?.integrity === 'string'
+        && saveContext.metadataSnapshot.integrity.trim().length > 0;
+    if (!hasIntegrity && saveContext?.authorized !== true) {
+        if (isChatTransitionInProgress()) {
+            console.debug('[ChatWrite] Group save dropped: chat transition in progress.');
+            return false;
+        }
+        const target = saveContext?.target ?? (group?.chat_id ? { is_group: true, id: group.chat_id } : null);
+        if (!target?.id) {
+            console.debug('[ChatWrite] Group save dropped: no active group chat target.');
+            return false;
+        }
+        consumePendingForceOverwrite(target);
+        console.error('[ChatWrite] Group save refused: chat not fully loaded (integrity missing).');
+        toastr.error(
+            t`Refusing to save: chat is not fully loaded. Reload the page to prevent data loss.`,
+            t`Chat save aborted`,
+            { timeOut: 15000, preventDuplicates: true },
+        );
+        return false;
+    }
+    const authorizedContext = saveContext.authorized === true ? saveContext : { ...saveContext, authorized: true };
     const write = async () => {
         try {
-            return await saveGroupChatInternal(groupId, shouldSaveGroup, force, retryAttempt, saveContext);
+            return await saveGroupChatInternal(groupId, shouldSaveGroup, force, retryAttempt, authorizedContext);
         } catch (error) {
-            invalidateChatWriteSnapshot(saveContext.target);
-            consumePendingForceOverwrite(saveContext.target);
-            const chatId = saveContext.target.id;
+            invalidateChatWriteSnapshot(authorizedContext.target);
+            consumePendingForceOverwrite(authorizedContext.target);
+            const chatId = authorizedContext.target?.id;
             toastr.error(t`Group chat ${chatId} could not be saved. Check the server connection and retry saving.`, t`Group Chat could not be saved`, { escapeHtml: true });
             console.error(`Group chat ${chatId} could not be saved`, error);
             return false;
@@ -853,7 +901,7 @@ async function saveGroupChat(groupId, shouldSaveGroup, force = false, retryAttem
         return await write();
     }
 
-    return await runSerializedChatWrite(write);
+    return await trackChatSaving(() => runSerializedChatWrite(write), { context: authorizedContext });
 }
 
 /**
@@ -1507,6 +1555,7 @@ async function deleteGroup(id) {
                     }
                     selected_group = null;
                     resetChatState();
+                    setCharacterName(systemUserName);
                     activeTransitionEpoch = getChatTransitionEpoch();
                     if (endChatTransition(activeTransitionEpoch)) {
                         setChatLoading(false);

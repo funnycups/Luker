@@ -434,7 +434,7 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         if (metadata && typeof metadata === 'object' && metadata !== getLiveChatMetadata()) {
             metadata.integrity = nextIntegrity;
         }
-        if (target?.is_group) {
+        if (target) {
             const snapshot = getMetadataSnapshot(target);
             if (snapshot) {
                 rememberMetadataSnapshot(target, { ...snapshot, integrity: nextIntegrity });
@@ -449,12 +449,17 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         if (!isPlainObject(metadata)) {
             return;
         }
-        if (target?.is_group) {
-            const acknowledgedIntegrity = getMetadataSnapshot(target)?.integrity;
-            if (acknowledgedIntegrity) {
-                metadata.integrity = acknowledgedIntegrity;
-                return;
-            }
+        // Never mint write authority onto an unauthorized or cross-file metadata snapshot.
+        const currentIntegrity = typeof metadata.integrity === 'string'
+            ? metadata.integrity.trim()
+            : '';
+        if (!currentIntegrity) {
+            return;
+        }
+        const acknowledgedIntegrity = getMetadataSnapshot(target)?.integrity;
+        if (typeof acknowledgedIntegrity === 'string' && acknowledgedIntegrity.trim()) {
+            metadata.integrity = acknowledgedIntegrity.trim();
+            return;
         }
         if (!isActiveTarget(target)) {
             return;

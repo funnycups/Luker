@@ -336,8 +336,19 @@ export function createChatDomBindings(host) {
         $(document).on('click', '.exportChatButton, .exportRawChatButton', async function (e) {
             e.stopPropagation();
             const format = $(this).data('format') || 'txt';
-            await host.saveChatConditional();
-            const filename = $(this).closest('.select_chat_block_wrapper').find('.select_chat_block_filename').text().replace(/\.jsonl$/i, '');
+            const filename = $(this).closest('.select_chat_block_wrapper').find('.select_chat_block_filename').text().replace(/\.jsonl$/i, '').trim();
+            const activeChatId = String(host.getCurrentChatId?.() || '').replace(/\.jsonl$/i, '').trim();
+            const isExportingActiveChat = Boolean(filename) && filename === activeChatId;
+            if (isExportingActiveChat) {
+                if (host.isChatTransitionInProgress?.()) {
+                    globalThis.toastr.warning(t`Please wait until the chat finishes loading before exporting.`, t`Export`);
+                    return;
+                }
+                const saved = await host.saveChatConditional();
+                if (saved === false) {
+                    return;
+                }
+            }
             console.log(`exporting ${filename} in ${format} format`);
 
             const exportfilename = `${filename}.${format}`;

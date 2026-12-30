@@ -10111,5 +10111,7 @@
     "Failed to load authorization request.": "載入授權請求失敗。",
     "Authorization request failed.": "處理授權請求失敗。",
     "Device authorized successfully.": "用戶端授權成功。",
-    "Authorization request denied.": "已拒絕此授權請求。"
+    "Authorization request denied.": "已拒絕此授權請求。",
+    "Please wait until the chat finishes loading before exporting.": "請等待聊天載入完成後再匯出。",
+    "Could not save the active chat before continuing.": "繼續前無法儲存目前聊天。"
 }

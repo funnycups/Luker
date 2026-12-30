@@ -113,7 +113,7 @@ import {
     createChatStateClient,
     getChatMessageMutationMeta as getChatMessageMutationMetaPure,
 } from './scripts/chats/state-client.js';
-import { createChatPersistenceController } from './scripts/chats/persistence.js';
+import { createChatPersistenceController, createTargetBoundDebouncedSave } from './scripts/chats/persistence.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
 import { collectClosableOpenDrawersAndIcons } from './scripts/lib/nav-panel-layout.js';
 import {
@@ -260,7 +260,7 @@ import {
 import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-presets-dialog.js';
 import { handlePostReplaceBindings } from './scripts/character/card-binding-preservation.js';
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
-import { createChatIntegrityStore } from './scripts/lib/chat-integrity-recovery.js';
+import { createChatIntegrityStore, getChatStateTargetKey } from './scripts/lib/chat-integrity-recovery.js';
 import { compactNativePartsWithSavedImages } from './scripts/lib/native-parts-media.js';
 
 import {
@@ -1850,9 +1850,7 @@ const chatSessionController = createChatSessionController({
     deleteGroupChat,
     renameGroupChat,
     buildActiveChatSaveContext: (...args) => buildActiveChatSaveContext(...args),
-    saveGroupChat,
-    saveChatInternal: (...args) => saveChatInternal(...args),
-    finishActiveChatSaveContext: (...args) => finishActiveChatSaveContext(...args),
+    saveCapturedChatContext: (...args) => saveCapturedChatContext(...args),
     equalsIgnoreCaseAndAccents,
     reloadCurrentChat: (...args) => reloadCurrentChat(...args),
     escapeHtml,
@@ -1967,6 +1965,22 @@ export function startChatOpen() {
  */
 export function setChatSavesPaused(value) {
     areChatSavesPaused = Boolean(value);
+}
+
+/**
+ * Reports whether chat writes are temporarily paused (e.g. during `/ask`).
+ * @returns {boolean}
+ */
+export function isChatSavesPaused() {
+    return areChatSavesPaused;
+}
+
+/**
+ * Reports whether the active chat failed to load and writes must remain blocked.
+ * @returns {boolean}
+ */
+export function isChatLoadFailed() {
+    return chatLoadFailed;
 }
 
 /**
@@ -4385,13 +4399,35 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
     await populateFileAttachment(message);
     statMesProcess(message, 'user', characters, this_chid, '');
 
+    const wasTainted = Boolean(chat_metadata.tainted);
     chat_metadata.tainted = true;
 
     if (typeof insertAt === 'number' && insertAt >= 0 && insertAt <= chat.length) {
+        const isOpenOutdated = watchChatOpens();
+        const expectedEpoch = getChatTransitionEpoch();
+        const expectedTargetKey = getChatStateTargetKey(resolveChatStateTarget());
+        const isStillSameChat = () => !isOpenOutdated()
+            && getChatTransitionEpoch() === expectedEpoch
+            && !isChatTransitionInProgress()
+            && getChatStateTargetKey(resolveChatStateTarget()) === expectedTargetKey;
+
         chat.splice(insertAt, 0, message);
         const patched = await patchChatMessages([{ op: 'add', path: `/${insertAt}`, value: message }]);
         if (!patched) {
-            await saveChatConditional();
+            const saved = await saveChatConditional();
+            if (saved === false) {
+                const idx = chat.indexOf(message);
+                if (idx !== -1) {
+                    chat.splice(idx, 1);
+                }
+                if (isStillSameChat() && !wasTainted) {
+                    delete chat_metadata.tainted;
+                }
+                return;
+            }
+        }
+        if (!isStillSameChat()) {
+            return;
         }
         extractMessageById(insertAt);
         await settleMessageDeleted(insertAt);
@@ -5548,27 +5584,30 @@ async function renameReplacedCharacter(oldAvatar, newValue, previousDisplayName)
     }
 }
 
-export function saveChatDebounced() {
-    const chid = this_chid;
-    const selectedGroup = selected_group;
-
-    cancelDebouncedChatSave();
-
-    setChatSaveTimeout(setTimeout(async () => {
-        if (selectedGroup !== selected_group) {
-            console.warn('Chat save timeout triggered, but group changed. Aborting.');
+const debouncedChatSaver = createTargetBoundDebouncedSave({
+    delayMs: DEFAULT_SAVE_EDIT_TIMEOUT,
+    getTargetKey: () => getChatStateTargetKey(resolveChatStateTarget()),
+    watchChatOpens: () => watchChatOpens(),
+    isChatTransitionInProgress: () => isChatTransitionInProgress(),
+    isWriteSuspended: () => chatLoadFailed || areChatSavesPaused,
+    getTimerHandle: () => chatSaveTimeout,
+    setTimerHandle: (handle) => setChatSaveTimeout(handle),
+    onAbort: (reason) => {
+        if (reason === 'no_active_target') {
+            console.debug('Chat save debounce skipped (no active target).');
             return;
         }
-
-        if (chid !== this_chid) {
-            console.warn('Chat save timeout triggered, but chid changed. Aborting.');
-            return;
-        }
-
+        console.warn(`Chat save timeout triggered, but aborted (${reason}).`);
+    },
+    onFire: async () => {
         console.debug('Chat save timeout triggered');
         await saveChatConditional();
         console.debug('Chat saved');
-    }, DEFAULT_SAVE_EDIT_TIMEOUT));
+    },
+});
+
+export function saveChatDebounced() {
+    debouncedChatSaver.schedule();
 }
 
 const chatStateClient = createChatStateClient({
@@ -5606,6 +5645,8 @@ const chatPersistenceController = createChatPersistenceController({
     getRequestHeaders,
     cancelDebouncedChatSave,
     isChatTransitionInProgress,
+    isChatLoadFailed: () => chatLoadFailed,
+    isChatSavesPaused: () => areChatSavesPaused,
     resolveChatStateTarget,
     rememberChatMessageSnapshot,
     rememberChatMetadataSnapshot,
@@ -5631,8 +5672,7 @@ const chatPersistenceController = createChatPersistenceController({
 
 const {
     buildActiveChatSaveContext,
-    finishActiveChatSaveContext,
-    saveChatInternal,
+    saveCapturedChatContext,
 } = chatPersistenceController;
 
 export {
@@ -5797,6 +5837,10 @@ export function shouldBlockChatSwitchWhileSaving() {
     return chatPersistenceController.shouldBlockChatSwitchWhileSaving();
 }
 
+export async function trackChatSaving(task, options = {}) {
+    return await chatPersistenceController.trackChatSaving(task, options);
+}
+
 export async function waitForChatSwitchAvailability({ requireCompletedSave = false } = {}) {
     return await chatPersistenceController.waitForChatSwitchAvailability({ requireCompletedSave });
 }
@@ -5820,15 +5864,15 @@ export async function saveChatMetadata(withMetadata = undefined, retryCount = 0)
  * @param {boolean} [options.force] Force the saving despite the integrity check result
  * @param {ChatMessage[]} [options.chatData] Chat snapshot to save instead of the current in-memory chat
  *
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>}
  */
 export async function saveChat() {
     if (chatLoadFailed) {
-        return;
+        return false;
     }
     if (areChatSavesPaused) {
         console.warn('saveChat skipped: another character is selected for a moment');
-        return;
+        return false;
     }
     return await chatPersistenceController.saveChat(...arguments);
 }
@@ -6613,7 +6657,7 @@ export async function saveChatConditional(options = {}) {
     }
     if (areChatSavesPaused) {
         console.warn('saveChatConditional skipped: another character is selected for a moment');
-        return;
+        return false;
     }
     return await chatPersistenceController.saveChatConditional(options);
 }
@@ -7047,7 +7091,10 @@ function addDebugFunctions() {
             message.extra.token_count = await getTokenCountAsync(tokenCountText, 0);
         }
 
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            return;
+        }
         await reloadCurrentChat();
     };
 
@@ -7222,6 +7269,8 @@ const chatDomBindings = createChatDomBindings({
     renameChat,
     delay,
     saveChatConditional,
+    getCurrentChatId,
+    isChatTransitionInProgress,
     downloadFromServer,
     getRequestHeaders,
     showBookmarksButtons,

@@ -1237,16 +1237,10 @@ export function createChatSessionController(host) {
 
             // Make it easier to find in backups
             if (deleteCurrentChat) {
-                if (deleteSaveContext?.kind === 'group') {
-                    await host.saveGroupChat(deleteSaveContext.groupId, true, false, 0, { ...deleteSaveContext, skipSerialization: true });
-                    host.finishActiveChatSaveContext(deleteSaveContext);
-                } else if (deleteSaveContext?.kind === 'character') {
-                    await host.saveChatInternal({ _context: deleteSaveContext });
-                    host.finishActiveChatSaveContext(deleteSaveContext);
-                } else {
-                    await host.saveChatConditional();
-                }
-                if (wasSuperseded?.()) {
+                const saved = deleteSaveContext
+                    ? await host.saveCapturedChatContext(deleteSaveContext)
+                    : await host.saveChatConditional();
+                if (saved === false || wasSuperseded?.()) {
                     return false;
                 }
             }

@@ -6508,7 +6508,8 @@ jQuery(() => {
         const currentChatId = getCurrentChatId();
         if (currentChatId !== undefined && currentChatId !== null) {
             if (!(await saveSettings()).ok) return;
-            await saveChatConditional();
+            const saved = await saveChatConditional();
+            if (saved === false) return;
             await reloadCurrentChat();
         }
     });

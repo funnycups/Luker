@@ -14,6 +14,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Fixed HTTPS requests to IP-address endpoints failing TLS certificate verification when routed through HTTP or SOCKS proxies.
+- Fixed queued chat saves, debounced writes, and saves triggered during chat transitions or temporary character switches overwriting newly loaded chats or clearing saved messages and metadata on disk.
+- Fixed chat branching, export, rename, merge, split, deletion, and message reload actions continuing after a failed chat save and discarding unsaved edits.
 - Fixed rapid repeated clicks on chat branch or checkpoint actions creating duplicate branches and corrupting active chat metadata or snapshot state across chat switches.
 - Fixed chat scroll positions jumping to earlier messages or the start of the latest message when switching back to the browser, resizing the viewport, or rehydrating synced settings.
 - Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.

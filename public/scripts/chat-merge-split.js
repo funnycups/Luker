@@ -71,7 +71,12 @@ export async function postMergeChats({ isGroup, avatarUrl, groupId, segments, ta
         && segments.some(seg => stripJsonlExt(seg?.source ?? seg?.file_name) === activeChatBase)
         && typeof saveChatConditional === 'function'
     ) {
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            const err = new Error('active_chat_save_failed');
+            err.userMessage = t`Could not save the active chat before continuing.`;
+            throw err;
+        }
     }
 
     const url = isGroup ? '/api/chats/group/merge' : '/api/chats/merge';
@@ -104,7 +109,12 @@ export async function postSplitChat({ isGroup, avatarUrl, groupId, sourceFileNam
         && stripJsonlExt(sourceFileName) === activeChatBase
         && typeof saveChatConditional === 'function'
     ) {
-        await saveChatConditional();
+        const saved = await saveChatConditional();
+        if (saved === false) {
+            const err = new Error('active_chat_save_failed');
+            err.userMessage = t`Could not save the active chat before continuing.`;
+            throw err;
+        }
     }
 
     const url = isGroup ? '/api/chats/group/split' : '/api/chats/split';
