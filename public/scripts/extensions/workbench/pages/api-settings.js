@@ -26,8 +26,11 @@ const FILTER_MODES = [
 
 function profileOptionLabel(p) {
     const name = String(p?.name || '').trim() || i18n('Unnamed connection');
-    const model = String(p?.model || '').trim();
-    return model ? i18nFormat('${0} (${1})', name, model) : name;
+    const details = [
+        p?.responsesAuth === 'chatgpt' ? i18n('ChatGPT plan') : '',
+        String(p?.model || '').trim(),
+    ].filter(Boolean);
+    return details.length ? i18nFormat('${0} (${1})', name, details.join(' · ')) : name;
 }
 
 function formatHostPreview(rawUrl) {
@@ -581,13 +584,13 @@ export function createApiSettingsPage(app) {
     }
 
     function buildProfileCard(profile, mode) {
-        const hostPreview = formatHostPreview(profile.apiUrl);
+        const usesPlan = profile.responsesAuth === 'chatgpt';
         const providerStr = String(profile.api || profile.source || '').trim();
         const metaParts = [
-            providerStr,
-            hostPreview,
+            providerStr === 'openai_responses' ? 'OpenAI Responses' : providerStr,
+            usesPlan ? i18n('ChatGPT plan') : formatHostPreview(profile.apiUrl),
             String(profile.model || '').trim(),
-            profile.hasSecret ? i18n('Key saved') : '',
+            !usesPlan && profile.hasSecret ? i18n('Key saved') : '',
         ].filter(Boolean);
 
         const isEditing = editForm.getEditingId() === profile.id;

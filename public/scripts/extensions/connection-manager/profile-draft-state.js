@@ -6,6 +6,7 @@
  * unified explicit-save contract without DOM or browser boot dependencies.
  */
 
+import { normalizeResponsesAuthMode } from '../../lib/chatgpt-plan.js';
 import {
     CHAT_PROVIDER_CONNECTION_FIELDS,
     CHAT_SOURCE_API_URL_FIELDS,
@@ -600,6 +601,7 @@ export function hasUnsavedConnectionProfileChanges({
 
     const oai = isPlainObject(oaiSettings) ? oaiSettings : {};
     const liveSource = String(oai.chat_completion_source || '').trim();
+    const usesPlan = liveSource === 'openai_responses' && normalizeResponsesAuthMode(oai.responses_auth) === 'chatgpt';
     const rawCustomConn = profile['custom-connection'];
     const excludedCustom = isPlainObject(rawCustomConn)
         && rawCustomConn.version === 1
@@ -666,7 +668,7 @@ export function hasUnsavedConnectionProfileChanges({
         }
     }
 
-    if (supportsBaseUrlOverride(liveSource) || Object.hasOwn(profile, 'base-url')) {
+    if (!usesPlan && (supportsBaseUrlOverride(liveSource) || Object.hasOwn(profile, 'base-url'))) {
         const savedBaseUrl = String(profile['base-url'] ?? '').trim();
         const liveBaseUrl = String(oai.base_url ?? '').trim();
         if (savedBaseUrl !== liveBaseUrl) return true;
@@ -675,7 +677,7 @@ export function hasUnsavedConnectionProfileChanges({
     const savedLegacyProxy = resolveLegacyProxyEntry(profile, proxies);
     const liveReverseProxy = String(oai.reverse_proxy ?? '').trim();
     const liveProxyPassword = String(oai.proxy_password ?? '');
-    if (savedLegacyProxy.url !== liveReverseProxy || savedLegacyProxy.password !== liveProxyPassword) {
+    if (!usesPlan && (savedLegacyProxy.url !== liveReverseProxy || savedLegacyProxy.password !== liveProxyPassword)) {
         return true;
     }
 
@@ -693,7 +695,7 @@ export function hasUnsavedConnectionProfileChanges({
 
     const savedCustomModels = normalizeCustomModelsList(profile['custom-models']);
     const liveCustomModels = normalizeCustomModelsList(oai.chat_completion_custom_models);
-    if (!areStringArraysEqual(savedCustomModels, liveCustomModels)) {
+    if (!usesPlan && !areStringArraysEqual(savedCustomModels, liveCustomModels)) {
         return true;
     }
 
@@ -763,7 +765,7 @@ export function hasUnsavedConnectionProfileChanges({
 
     // Standard / legacy CC profile comparison
     const effectiveSource = liveSource || savedSource;
-    if (Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, effectiveSource)
+    if (!usesPlan && Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, effectiveSource)
         && (Boolean(savedSource) || Object.hasOwn(profile, 'api-url'))) {
         const spec = CHAT_SOURCE_API_URL_FIELDS[effectiveSource];
         const savedUrl = String(profile['api-url'] ?? '').trim() || spec.defaultValue;
@@ -786,6 +788,10 @@ export function hasUnsavedConnectionProfileChanges({
     const livePpp = normalizePromptPostProcessing(oai.custom_prompt_post_processing);
     if (savedPpp !== livePpp) {
         return true;
+    }
+
+    if (usesPlan) {
+        return false;
     }
 
     if (effectiveSource === 'custom') {

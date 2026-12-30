@@ -58,6 +58,7 @@ export const settingsToUpdate = {
     openai_responses_model: ['#model_responses_select', 'openai_responses_model', false, true],
     custom_url: ['#custom_api_url_text', 'custom_url', false, true],
     responses_url: ['#responses_url_text', 'responses_url', false, true],
+    responses_auth: ['#responses_auth_mode', 'responses_auth', false, true],
     custom_include_body: ['#custom_include_body', 'custom_include_body', false, true],
     custom_exclude_body: ['#custom_exclude_body', 'custom_exclude_body', false, true],
     custom_include_headers: ['#custom_include_headers', 'custom_include_headers', false, true],

@@ -162,6 +162,7 @@ function makeHarness({
                 mode: spec.mode === 'chat' ? 'cc' : spec.mode,
                 api: spec.source,
                 source: spec.source,
+                responsesAuth: spec.responsesAuth,
                 apiUrl: spec.apiUrl || '',
                 model: spec.model || '',
                 hasSecret: Boolean(spec.apiKey),
@@ -398,6 +399,208 @@ describe('workbench API settings page & quick-add', () => {
         providerSelect.value = 'perplexity';
         providerSelect.dispatchEvent(new Event('change', { bubbles: true }));
         expect(page.el.querySelector('[data-api-fetch-models="true"]')).toBeNull();
+
+        page.destroy();
+    });
+
+    test('ChatGPT plan probes and saves only the chosen model and auth method, then restores both in the editor', async () => {
+        globalThis.fetch = jest.fn(async () => ({
+            ok: true,
+            json: async () => ({ connected: true, sharing: true, pending: false, maskedEmail: 'u***@example.invalid', accounts: [{ id: 'a1', label: 'u***@example.invalid' }], selected: 'a1' }),
+        }));
+        const { app, state } = makeHarness();
+        const provider = {
+            id: 'openai_responses',
+            label: 'OpenAI Responses',
+            supportsChatGPTPlan: true,
+            supportsUrlOverride: true,
+            supportsModelList: true,
+        };
+        app.getQuickProviderCatalog('chat').push(provider);
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        const field = name => page.el.querySelector(`[data-api-field="${name}"]`);
+        const set = (name, value) => {
+            const el = field(name);
+            el.value = value;
+            el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+        };
+        const pickAuth = mode => page.el.querySelector(`[data-api-field="responsesAuth"] [data-responses-auth="${mode}"]`).click();
+        const click = selector => page.el.querySelector(selector).click();
+
+        click('[data-api-add-toggle="true"]');
+        expect(field('responsesAuth')).toBeNull();
+        set('provider', provider.id);
+        expect(field('responsesAuth').dataset.value).toBe('api_key');
+        set('name', 'Local plan');
+        set('apiUrl', 'https://relay.invalid/v1');
+        set('apiKey', 'manual-key');
+        set('networkProxy', 'http://localhost:1080');
+        set('model', 'manual');
+        pickAuth('chatgpt');
+        await flush();
+        expect(field('responsesAuth').dataset.value).toBe('chatgpt');
+        expect(page.el.querySelector('[data-api-chatgpt-panel="true"]')).not.toBeNull();
+        for (const key of ['apiUrl', 'apiKey', 'networkProxy']) {
+            expect(field(key)).toBeNull();
+        }
+        expect(field('model').value).toBe('');
+
+        click('[data-api-fetch-models="true"]');
+        await flush();
+        expect(app.listModelsForDraft.mock.calls[0][0]).toEqual({
+            mode: 'chat',
+            source: provider.id,
+            responsesAuth: 'chatgpt',
+        });
+        click('[data-model-option="gpt-4o-mini"]');
+        pickAuth('api_key');
+        expect(field('model').value).toBe('manual');
+        expect(page.el.querySelector('[data-model-picker]')).toBeNull();
+        pickAuth('chatgpt');
+        await flush();
+        expect(field('model').value).toBe('gpt-4o-mini');
+
+        click('[data-api-form-submit="true"]');
+        await flush();
+        const spec = app.createQuickApiProfile.mock.calls[0][0];
+        expect(spec).toMatchObject({
+            name: 'Local plan',
+            source: provider.id,
+            responsesAuth: 'chatgpt',
+            model: 'gpt-4o-mini',
+        });
+        expect(spec).not.toHaveProperty('apiKey');
+        expect(spec).not.toHaveProperty('apiUrl');
+        expect(spec.advanced).not.toHaveProperty('networkProxy');
+
+        const profile = state.profiles.at(-1);
+        expect(profile.responsesAuth).toBe('chatgpt');
+        click(`[data-api-edit="${profile.id}"]`);
+        await flush();
+        expect(field('responsesAuth').dataset.value).toBe('chatgpt');
+        expect(field('model').value).toBe('gpt-4o-mini');
+        expect(field('apiKey')).toBeNull();
+        set('name', 'Saved plan');
+        click('[data-api-form-submit="true"]');
+        await flush();
+        expect(app.updateQuickApiProfile.mock.calls[0][0]).toMatchObject({
+            id: profile.id,
+            responsesAuth: 'chatgpt',
+            model: profile.model,
+        });
+
+        click(`[data-api-edit="${profile.id}"]`);
+        await flush();
+        pickAuth('api_key');
+        set('model', 'manual');
+        click('[data-api-form-submit="true"]');
+        await flush();
+        expect(app.updateQuickApiProfile.mock.calls[1][0]).toMatchObject({
+            id: profile.id,
+            responsesAuth: 'api_key',
+            model: 'manual',
+        });
+        page.destroy();
+    });
+
+    test('Workbench inline ChatGPT panel supports direct sign-in, pasted redirect URL completion, account switching, and auto model fetch', async () => {
+        const authUrl = 'https://auth.openai.com/api/accounts/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Fauth%2Fcallback&state=st1';
+        const popup = { opener: 'self', location: { replace: jest.fn() }, close: jest.fn() };
+        jest.spyOn(window, 'open').mockReturnValue(popup);
+
+        const queue = [
+            { connected: false, sharing: false, pending: false, accounts: [], selected: '' },
+            { url: authUrl },
+            {
+                connected: true,
+                sharing: true,
+                pending: false,
+                maskedEmail: 'a***@example.invalid',
+                selected: 'acct-1',
+                accounts: [
+                    { id: 'acct-1', label: 'a***@example.invalid' },
+                    { id: 'acct-2', label: 'b***@example.invalid' },
+                ],
+            },
+            {
+                connected: true,
+                sharing: true,
+                pending: false,
+                maskedEmail: 'b***@example.invalid',
+                selected: 'acct-2',
+                accounts: [
+                    { id: 'acct-1', label: 'a***@example.invalid' },
+                    { id: 'acct-2', label: 'b***@example.invalid' },
+                ],
+            },
+            { connected: false, sharing: false, pending: false, accounts: [], selected: '' },
+        ];
+        globalThis.fetch = jest.fn(async () => ({
+            ok: true,
+            json: async () => queue.shift(),
+        }));
+
+        const { app } = makeHarness({
+            profiles: [{
+                id: 'plan',
+                name: 'Self-hosted plan',
+                mode: 'cc',
+                api: 'openai_responses',
+                responsesAuth: 'chatgpt',
+                model: 'plan-model',
+            }],
+        });
+        app.getQuickProviderCatalog('chat').push({
+            id: 'openai_responses',
+            label: 'OpenAI Responses',
+            supportsChatGPTPlan: true,
+            supportsUrlOverride: true,
+            supportsModelList: true,
+        });
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        page.el.querySelector('[data-api-edit="plan"]').click();
+        await flush();
+        expect(page.el.querySelector('[data-api-field="apiKey"]')).toBeNull();
+        expect(page.el.querySelector('[data-api-chatgpt-login="true"]').hidden).toBe(false);
+        expect(page.el.querySelector('[data-api-chatgpt-manual="true"]').hidden).toBe(true);
+
+        // Start inline sign-in -> opens browser and reveals redirect-URL paste bar.
+        page.el.querySelector('[data-api-chatgpt-login="true"]').click();
+        await flush();
+        expect(popup.location.replace).toHaveBeenCalledWith(authUrl);
+        expect(page.el.querySelector('[data-api-chatgpt-manual="true"]').hidden).toBe(false);
+
+        // Complete sign-in via pasted callback URL -> auto-fetches models and shows account selector.
+        const callbackInput = page.el.querySelector('[data-api-chatgpt-callback="true"]');
+        callbackInput.value = 'http://127.0.0.1:45678/auth/callback?code=c1&state=st1';
+        page.el.querySelector('[data-api-chatgpt-complete="true"]').click();
+        await flush();
+        await flush();
+        expect(page.el.querySelector('[data-api-chatgpt-manual="true"]').hidden).toBe(true);
+        expect(page.el.querySelector('[data-api-chatgpt-login="true"]').hidden).toBe(true);
+        const accountSelect = page.el.querySelector('[data-api-chatgpt-account="true"]');
+        expect(accountSelect.hidden).toBe(false);
+        expect(accountSelect.value).toBe('acct-1');
+        expect(app.listModelsForDraft).toHaveBeenCalledTimes(1);
+        expect(page.el.querySelector('[data-model-option="gpt-4o-mini"]')).not.toBeNull();
+
+        // Switch account -> auto-refreshes models.
+        accountSelect.value = 'acct-2';
+        accountSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await flush();
+        await flush();
+        expect(app.listModelsForDraft).toHaveBeenCalledTimes(2);
+
+        // Sign out -> clears fetched model picker and restores login button.
+        page.el.querySelector('[data-api-chatgpt-logout="true"]').click();
+        await flush();
+        expect(page.el.querySelector('[data-api-chatgpt-login="true"]').hidden).toBe(false);
+        expect(page.el.querySelector('[data-model-picker]')).toBeNull();
 
         page.destroy();
     });

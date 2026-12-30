@@ -89,6 +89,61 @@
     border-bottom: 1px dashed var(--wb-border);
 }
 .wbench .wb-api-mode-seg { max-width: 100%; }
+.wbench .wb-api-auth-seg { display: flex; width: 100%; }
+.wbench .wb-api-auth-seg .lw-seg-btn { flex: 1 1 0; justify-content: center; }
+
+.wbench .wb-api-chatgpt-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--wb-border-strong);
+    border-radius: var(--wb-r-sm);
+    background: var(--wb-surface);
+}
+.wbench .wb-api-chatgpt-box [hidden] { display: none !important; }
+.wbench .wb-api-chatgpt-status-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--wb-text);
+    overflow-wrap: anywhere;
+}
+.wbench .wb-api-chatgpt-status-row > .wb-dot { margin-top: 6px; }
+.wbench .wb-api-chatgpt-status-row > .wb-dot.is-ready { background: var(--wb-ok); }
+.wbench .wb-api-chatgpt-status-row > .wb-dot.is-pending { background: var(--wb-amber); }
+.wbench .wb-api-chatgpt-manual {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.wbench .wb-api-chatgpt-manual > .wb-api-input { flex: 1; min-width: 0; }
+.wbench .wb-api-chatgpt-complete { flex: none; white-space: nowrap; height: 32px; }
+.wbench .wb-api-chatgpt-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.wbench .wb-api-chatgpt-login {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 14px;
+    border: 1px solid #555;
+    border-radius: 999px;
+    background: #111;
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--wb-dur), opacity var(--wb-dur);
+}
+.wbench .wb-api-chatgpt-login:hover:not(:disabled) { background: #2b2b2b; }
+.wbench .wb-api-chatgpt-login:disabled { opacity: 0.5; cursor: not-allowed; }
+.wbench .wb-api-chatgpt-note { margin-top: 0; }
 .wbench .wb-api-form-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -434,4 +489,6 @@ dialog.wb-fp-url-dialog[data-theme="light"] .wb-fp-url-label { color: #111827; }
     .wbench .wb-api-card-acts,
     .wbench .wb-fp-row-acts { justify-content: flex-end; }
     .wbench .wb-api-form-foot { flex-wrap: wrap; }
+    .wbench .wb-api-chatgpt-manual { flex-wrap: wrap; }
+    .wbench .wb-api-chatgpt-complete { width: 100%; }
 }

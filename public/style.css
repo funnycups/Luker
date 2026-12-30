@@ -4269,6 +4269,82 @@ grammarly-extension {
     min-width: calc(1.25em + 12px);
 }
 
+#responses_form [hidden] {
+    display: none !important;
+}
+
+.responses-auth-segmented {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 0.5em;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background: var(--black30a);
+}
+
+.responses-auth-segmented .responses-auth-tab {
+    flex: 1 1 0;
+    margin: 0;
+    padding: 0.35em 0.6em;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    white-space: nowrap;
+}
+
+.responses-auth-segmented .responses-auth-tab.active {
+    background: var(--white30a);
+    border-color: var(--SmartThemeBorderColor);
+    font-weight: 600;
+}
+
+.openai-chatgpt-plan-hint {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5em;
+    margin-top: 0.75em;
+    padding-top: 0.6em;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+
+.openai-chatgpt-plan-hint .menu_button {
+    margin: 0;
+    font-size: 0.85em;
+}
+
+#responses_chatgpt {
+    margin: 0.5em 0;
+    overflow-wrap: anywhere;
+}
+
+#responses_chatgpt_status {
+    margin-bottom: 0.45em;
+}
+
+#responses_chatgpt_manual {
+    gap: 0.4em;
+    margin-bottom: 0.5em;
+}
+
+#responses_chatgpt .menu_button {
+    min-height: 2.4em;
+    font-size: inherit;
+}
+
+#responses_chatgpt_login {
+    width: 100%;
+    background: #111;
+    color: #fff;
+    border: 1px solid #777;
+    border-radius: 1.4em;
+    font-weight: 600;
+}
+
+#responses_chatgpt_login:hover {
+    background: #303030;
+}
+
 .menu_button:not(.disabled):not([disabled]):hover,
 .menu_button:not(.disabled):not([disabled]).active {
     background-color: var(--white30a);

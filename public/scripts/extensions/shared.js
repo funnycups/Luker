@@ -1,6 +1,7 @@
 import { CONNECT_API_MAP, createModelIcon, getRequestHeaders, substituteParams } from '../../script.js';
 import { extension_settings, openThirdPartyExtensionMenu } from '../extensions.js';
 import { t } from '../i18n.js';
+import { applyChatGPTPlanRequestIsolation, isChatGPTPlanProfile } from '../lib/chatgpt-plan.js';
 import { oai_settings, proxies, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT, isCustomConnectionTransition } from '../openai.js';
 import { SECRET_KEYS, secret_state } from '../secrets.js';
 import { getCustomAuth, getProfileCustomConnection, resolveLegacyCustomConnection } from '../custom-providers.js';
@@ -760,6 +761,7 @@ export class ConnectionManagerRequestService {
                         );
                     }
 
+                    const isPlanProfile = selectedApiMap.source === 'openai_responses' && isChatGPTPlanProfile(profile);
                     const strictChatSecretId = !legacyProxy.url && isKeylessCustomChatProfile(profile);
                     const requestPayload = {
                         stream,
@@ -792,16 +794,21 @@ export class ConnectionManagerRequestService {
                         custom_exclude_body: knobs.customExcludeBody,
                         custom_include_headers: knobs.customIncludeHeaders,
                         ...overridePayload,
+                        ...(isPlanProfile ? { model: profile.model, chat_completion_source: selectedApiMap.source, responses_auth: 'chatgpt' } : {}),
                         ...requestTimeoutFields,
                     };
 
-                    // Substitute macros on custom request parameters uniformly so both
-                    // profile-level and caller override templates resolve consistently.
-                    for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
-                        const rawVal = requestPayload[field];
-                        requestPayload[field] = typeof rawVal === 'string' && rawVal
-                            ? substituteParams(rawVal)
-                            : String(rawVal ?? '');
+                    if (isPlanProfile) {
+                        applyChatGPTPlanRequestIsolation(requestPayload);
+                    } else {
+                        // Substitute macros on custom request parameters uniformly so both
+                        // profile-level and caller override templates resolve consistently.
+                        for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
+                            const rawVal = requestPayload[field];
+                            requestPayload[field] = typeof rawVal === 'string' && rawVal
+                                ? substituteParams(rawVal)
+                                : String(rawVal ?? '');
+                        }
                     }
 
                     // Translate profile plain-text function-calling knobs into the

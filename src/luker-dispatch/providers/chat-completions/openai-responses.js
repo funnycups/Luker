@@ -435,6 +435,17 @@ export async function dispatchOpenAIResponses(ctx) {
     ctx.inspection.start();
 
     try {
+        if (body.responses_auth === 'chatgpt') {
+            const { CHATGPT_RESPONSES_URL, requestPlanResponse, toPlanRequest } = await import('../../../luker-chatgpt/responses.js');
+            const subscriptionRequest = toPlanRequest(buildResponsesRequestBody(body));
+            ctx.inspection.attach(CHATGPT_RESPONSES_URL, '', subscriptionRequest);
+            const upstream = await requestPlanResponse(ctx, subscriptionRequest);
+            return await relayUpstreamResponse(ctx, upstream, {
+                label: 'ChatGPT',
+                stream: Boolean(body.stream),
+                logResponse: json => console.debug('ChatGPT result:', json?.status),
+            });
+        }
         const apiUrl = normalizeProviderBaseUrl('openai_responses', body.responses_url || DEFAULT_RESPONSES_BASE_URL);
         const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
         const apiKey = hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.OPENAI_RESPONSES);

@@ -164,6 +164,48 @@ describe('hasUnsavedConnectionProfileChanges', () => {
         'stop-strings': '[]',
     };
 
+    test('OpenAI Responses ChatGPT plan compares plan auth and model without being dirtied by hidden manual fields', () => {
+        const profile = {
+            id: 'p-plan',
+            mode: 'cc',
+            api: 'openai_responses',
+            model: 'plan-a',
+            'responses-auth': 'chatgpt',
+        };
+        const state = {
+            profile,
+            mainApi: 'openai',
+            activeSecretId: 'manual-id',
+            oaiSettings: {
+                ...baseOai,
+                chat_completion_source: 'openai_responses',
+                responses_auth: 'chatgpt',
+                openai_responses_model: 'plan-a',
+                responses_url: 'https://manual.invalid/v1',
+                reverse_proxy: 'https://manual.invalid',
+                chat_completion_custom_models: ['other'],
+                additional_parameters: { openai_responses: { include_headers: 'X-Test: manual' } },
+            },
+        };
+        expect(hasUnsavedConnectionProfileChanges(state)).toBe(false);
+        expect(hasUnsavedConnectionProfileChanges({
+            ...state,
+            oaiSettings: { ...state.oaiSettings, openai_responses_model: 'plan-b' },
+        })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({
+            ...state,
+            oaiSettings: { ...state.oaiSettings, responses_auth: 'api_key' },
+        })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({
+            ...state,
+            profile: { ...profile, 'responses-auth': 'api_key' },
+        })).toBe(true);
+        expect(hasUnsavedConnectionProfileChanges({
+            ...state,
+            oaiSettings: { ...state.oaiSettings, function_calling_plain_text: true },
+        })).toBe(true);
+    });
+
     test('returns false when seeded/clean legacy CC profile matches live settings', () => {
         expect(hasUnsavedConnectionProfileChanges({
             profile: baseProfile,

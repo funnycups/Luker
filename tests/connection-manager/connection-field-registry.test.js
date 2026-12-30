@@ -23,8 +23,9 @@ const { resolveChatCompletionRequestProfile } = await import(
     '../../public/scripts/extensions/connection-manager/profile-resolver.js'
 );
 
-const ISOLATED_8_PROFILE_KEYS = [
+const ISOLATED_PROVIDER_PROFILE_KEYS = [
     'vertexai-auth-mode',
+    'responses-auth',
     'vertexai-express-project-id',
     'azure-base-url',
     'azure-deployment-name',
@@ -39,12 +40,13 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
         extensionSettings.connectionManager = { profiles: [] };
     });
 
-    test('settingsToUpdate covers openai_responses_model and all 8 provider connection fields as connection fields', () => {
+    test('settingsToUpdate covers openai_responses_model and all provider connection fields as connection fields', () => {
         expect(settingsToUpdate).toHaveProperty('openai_responses_model');
         expect(isOpenAIConnectionPresetField('openai_responses_model')).toBe(true);
 
         for (const key of [
             'vertexai_auth_mode',
+            'responses_auth',
             'vertexai_express_project_id',
             'azure_base_url',
             'azure_deployment_name',
@@ -66,11 +68,12 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
         }
     });
 
-    test('CC_COMMANDS includes all 8 provider connection fields and places vertexai-auth-mode before secret-id', () => {
-        for (const key of ISOLATED_8_PROFILE_KEYS) {
+    test('CC_COMMANDS includes all provider connection fields and places auth-mode selectors before secret-id', () => {
+        for (const key of ISOLATED_PROVIDER_PROFILE_KEYS) {
             expect(CC_COMMANDS).toContain(key);
         }
         expect(CC_COMMANDS.indexOf('vertexai-auth-mode')).toBeLessThan(CC_COMMANDS.indexOf('secret-id'));
+        expect(CC_COMMANDS.indexOf('responses-auth')).toBeLessThan(CC_COMMANDS.indexOf('secret-id'));
     });
 
     test('normalizeConnectionProfile preserves vertexai and workers-ai connection fields on cc profiles', () => {

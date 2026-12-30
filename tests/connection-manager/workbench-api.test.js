@@ -25,7 +25,7 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     proxies: [],
 }));
 
-const { createConnectionManagerWorkbenchApi } = await import(
+const { createConnectionManagerWorkbenchApi, serializePublicProfile } = await import(
     '../../public/scripts/extensions/connection-manager/workbench-api.js'
 );
 const { resolveChatCompletionRequestProfile } = await import(
@@ -1708,6 +1708,58 @@ describe('connection-manager workbench API facade', () => {
     });
 
     describe('listModelsForDraft', () => {
+        test('ChatGPT plan drafts, saved profiles, and edits isolate credentials and probe models via responses_auth', async () => {
+            const h = createHarness();
+            const spec = {
+                mode: 'chat',
+                source: 'openai_responses',
+                name: 'Plan',
+                responsesAuth: 'chatgpt',
+                model: 'gpt-plan',
+                apiKey: 'ignored-draft',
+                apiUrl: 'https://ignored.invalid',
+                advanced: { networkProxy: 'https://ignored.invalid' },
+            };
+            const created = await h.api.createQuickProfile(spec);
+            expect(created.ok).toBe(true);
+            const profile = created.profile;
+            expect(serializePublicProfile(profile)).toMatchObject({
+                responsesAuth: 'chatgpt',
+                model: 'gpt-plan',
+                hasSecret: false,
+                apiUrl: '',
+                networkProxy: '',
+            });
+            expect(JSON.stringify(profile)).not.toContain('ignored');
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({ data: [{ id: 'gpt-plan' }] }),
+            });
+            const draft = { mode: spec.mode, source: spec.source, profileId: profile.id };
+            for (const request of [spec, draft]) {
+                const catalog = await h.api.listModelsForDraft(request);
+                expect(catalog.models).toEqual([{ id: 'gpt-plan' }]);
+                expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body)).toEqual({
+                    chat_completion_source: 'openai_responses',
+                    responses_auth: 'chatgpt',
+                });
+            }
+
+            const edit = { mode: spec.mode, id: profile.id, name: 'Edited' };
+            expect((await h.api.updateQuickProfile(edit)).ok).toBe(true);
+            expect(profile['responses-auth']).toBe('chatgpt');
+            await h.api.updateQuickProfile({ ...edit, responsesAuth: 'api_key', apiKey: 'manual' });
+            expect(profile['responses-auth']).toBe('api_key');
+            expect(profile).toHaveProperty('secret-id');
+            expect((await h.api.updateQuickProfile({ ...edit, responsesAuth: 'chatgpt' })).ok).toBe(true);
+            expect(profile).not.toHaveProperty('secret-id');
+            expect((await h.api.updateQuickProfile({ ...edit, source: 'claude' })).ok).toBe(true);
+            expect(profile).not.toHaveProperty('responses-auth');
+        });
+
         test('chat posts to /api/backends/chat-completions/status with draft_probe and draft_api_key and normalizes models', async () => {
             const h = createHarness();
             h.mocks.fetchMock.mockResolvedValue({

@@ -33,6 +33,7 @@ export const MINIMAX_ENDPOINT = Object.freeze({
 export const DEFAULT_VERTEXAI_REGION = 'us-central1';
 export const DEFAULT_VERTEXAI_AUTH_MODE = 'express';
 export const DEFAULT_AZURE_API_VERSION = '2024-02-15-preview';
+export const DEFAULT_RESPONSES_AUTH_MODE = 'api_key';
 
 /**
  * Authoritative mapping from every `chat_completion_sources` value to its
@@ -294,6 +295,15 @@ export const CHAT_PROVIDER_CONNECTION_FIELDS = Object.freeze([
         type: 'string',
         defaultValue: DEFAULT_VERTEXAI_AUTH_MODE,
         source: chat_completion_sources.VERTEXAI,
+        domEvent: 'change',
+    }),
+    Object.freeze({
+        profileKey: 'responses-auth',
+        settingKey: 'responses_auth',
+        selector: '#responses_auth_mode',
+        type: 'string',
+        defaultValue: DEFAULT_RESPONSES_AUTH_MODE,
+        source: chat_completion_sources.OPENAI_RESPONSES,
         domEvent: 'change',
     }),
     Object.freeze({

@@ -25,6 +25,12 @@ import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-
 import { buildPluginGroupedPresetModel } from '../../lens-shared/preset-selectors.js';
 import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { buildBulkDeleteConfirmBody } from '../../lens-shared/select-actions.js';
+import {
+    MANUAL_RESPONSES_PROFILE_FIELDS,
+    isChatGPTPlanProfile,
+    isChatGPTPlanSettings,
+    setProfileResponsesAuth,
+} from '../../lib/chatgpt-plan.js';
 import { showUndoToast } from '../../undo-toast.js';
 import { performFuzzySearch, power_user } from '/scripts/power-user.js';
 import { StreamingDisplay } from '/scripts/streaming-display.js';
@@ -210,6 +216,7 @@ const profilesProvider = () => [
  * @property {string} mode Mode of the connection profile
  * @property {string} [name] Name of the connection profile
  * @property {string} [api] API
+ * @property {'api_key'|'chatgpt'} [responses-auth] OpenAI Responses access mode
  * @property {string} [preset] Settings Preset
  * @property {string} [model] Model
  * @property {string} [openrouter-providers] JSON array of OpenRouter providers
@@ -314,11 +321,18 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
         ? [...baseCommands, 'additional-parameters']
         : baseCommands;
     const opposingCommands = mode === 'cc' ? TC_COMMANDS : CC_COMMANDS;
+    const isResponsesSource = mode === 'cc' && oai_settings.chat_completion_source === 'openai_responses';
+    const usesPlan = isResponsesSource && isChatGPTPlanSettings(oai_settings);
     const custom = mode === 'cc' && oai_settings.chat_completion_source === 'custom';
     const atomic = Object.hasOwn(profile, 'custom-connection') || custom;
     for (const command of commands) {
         try {
             if (command === 'additional-parameters' && !SlashCommandParser.commands[command]) {
+                continue;
+            }
+
+            if (usesPlan && MANUAL_RESPONSES_PROFILE_FIELDS.has(command)) {
+                delete profile[command];
                 continue;
             }
 
@@ -402,6 +416,14 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
             console.error(`Failed to execute command: ${command}`, error);
         }
     }
+
+    if (isResponsesSource) {
+        profile.api = 'openai_responses';
+        if (usesPlan) {
+            profile.model = String(oai_settings.openai_responses_model || '').trim();
+        }
+    }
+    setProfileResponsesAuth(profile, usesPlan ? 'chatgpt' : 'api_key');
 
     if (cleanUp) {
         for (const command of commands) {
@@ -752,6 +774,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
 
         const release = transactional ? beginCustomConnectionTransition() : () => {};
 
+        const planProfile = mode === 'cc' && isChatGPTPlanProfile(profile);
         const baseCommands = getCommandsForMode(mode);
         const commands = mode === 'cc' && !baseCommands.includes('additional-parameters')
             ? [...baseCommands, 'additional-parameters']
@@ -817,6 +840,13 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                     throw new Error('Profile application aborted');
                 }
 
+                if (planProfile && MANUAL_RESPONSES_PROFILE_FIELDS.has(command)) {
+                    continue;
+                }
+                if (planProfile && command === 'model') {
+                    oai_settings.openai_responses_model = String(profile.model || '').trim();
+                    continue;
+                }
                 if ((snapshot !== undefined || resolvedCustomConnection) && CUSTOM_CONNECTION_COMMANDS.includes(command)) {
                     continue;
                 }
@@ -1067,6 +1097,9 @@ async function updateConnectionProfile(profile) {
     profile.mode = nextMode;
     await readProfileFromCommands(profile.mode, profile, true);
     applyEffectiveAdvancedToProfile(profile, effectiveAdvanced, nextMode, { clearLegacyBlacklist });
+    if (profile['responses-auth'] === 'chatgpt') {
+        delete profile['network-proxy'];
+    }
 }
 
 /**
@@ -1769,7 +1802,7 @@ export async function init() {
         }
 
         if (networkProxyInput) {
-            const supportedForNetworkProxy = !!profile && profileMode === 'cc';
+            const supportedForNetworkProxy = !!profile && profileMode === 'cc' && !isChatGPTPlanSettings(oai_settings);
             networkProxyInput.disabled = !supportedForNetworkProxy;
             if (forceSyncInputs || document.activeElement !== networkProxyInput) {
                 networkProxyInput.value = supportedForNetworkProxy ? effectiveAdvanced.networkProxy : '';
@@ -2290,7 +2323,7 @@ export async function init() {
     };
     applyCacheBlockVisibility();
     $('#chat_completion_source').on('change', () => cacheBlockRefresh.schedule());
-    $('#chat_completion_source').on('change', () => profileEditorRefresh.schedule());
+    $('#chat_completion_source, #responses_auth_mode').on('change', () => profileEditorRefresh.schedule());
     $('#custom_prompt_post_processing').on('input change', () => profileEditorRefresh.schedule());
     const scheduleUnsavedFromApiControl = (event) => {
         if (event?.target === profiles) {

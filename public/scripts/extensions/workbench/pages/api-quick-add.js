@@ -7,6 +7,8 @@ import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../../lens-shared/util.js';
 import { button, link, pillTag, segmented, select } from '../ui/components.js';
 import { icon } from '../icons.js';
+import { CHATGPT_USAGE_URL, resolveExternalAuthTransport } from '../../../lib/chatgpt-plan.js';
+import { createChatGPTPlanClient } from '../../../lib/chatgpt-plan-client.js';
 
 const MODE_OPTIONS = [
     { value: 'chat', label: () => i18n('Chat') },
@@ -182,6 +184,11 @@ function defaultApiBridge(app) {
             if (typeof app?.openConnectionManager === 'function') return app.openConnectionManager();
             return false;
         },
+        getRequestHeaders: () => {
+            const ctx = app?.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            const headers = typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {};
+            return { 'Content-Type': 'application/json', ...headers };
+        },
     };
 }
 
@@ -216,6 +223,8 @@ export function createApiQuickAddForm(app, {
     let editingIsCatalog = true;
     let editingRawSource = '';
     let editingInitialProvider = '';
+    let editingInitialAuth = 'api_key';
+    let alternateModel = '';
     let editingInitialNetworkProxy = '';
     let advancedOpen = false;
     let submitting = false;
@@ -227,10 +236,12 @@ export function createApiQuickAddForm(app, {
     let formError = '';
     let destroyed = false;
     let providerSelectControl = null;
+    let planAccountsSignature = '';
 
     const draft = {
         mode: initialMode === 'embed' || initialMode === 'rerank' ? initialMode : 'chat',
         provider: '',
+        responsesAuth: 'api_key',
         name: '',
         apiUrl: '',
         apiKey: '',
@@ -245,6 +256,194 @@ export function createApiQuickAddForm(app, {
         networkProxy: '',
     };
 
+    function createInlineChatGPTPanel() {
+        const statusDot = h('span', { class: 'wb-dot' });
+        const statusText = h('span', { class: 'wb-api-chatgpt-status', dataset: { apiChatgptStatus: 'true' } });
+        const statusRow = h('div', { class: 'wb-api-chatgpt-status-row', role: 'status', 'aria-live': 'polite' },
+            statusDot,
+            statusText);
+
+        const callbackInput = h('input', {
+            type: 'text',
+            class: 'wb-api-input',
+            autocomplete: 'off',
+            placeholder: i18n('Paste the redirected URL here'),
+            dataset: { apiChatgptCallback: 'true' },
+            onKeydown: (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    submitManualCallback();
+                }
+            },
+        });
+        const completeBtn = button(i18n('Complete sign-in'), () => {
+            submitManualCallback();
+        }, { small: true, primary: true, className: 'wb-api-chatgpt-complete' });
+        completeBtn.dataset.apiChatgptComplete = 'true';
+
+        const manualRow = h('div', { class: 'wb-api-chatgpt-manual', hidden: true, dataset: { apiChatgptManual: 'true' } },
+            callbackInput,
+            completeBtn);
+
+        const accountSelect = h('select', {
+            class: 'lw-select',
+            hidden: true,
+            'aria-label': i18n('ChatGPT account'),
+            dataset: { apiChatgptAccount: 'true' },
+            onChange: () => {
+                void planClient.switchAccount(accountSelect.value);
+            },
+        });
+
+        const loginBtn = h('button', {
+            type: 'button',
+            class: 'wb-api-chatgpt-login',
+            text: i18n('Continue with ChatGPT'),
+            dataset: { apiChatgptLogin: 'true' },
+            onClick: () => {
+                const accountId = !accountSelect.hidden ? accountSelect.value : undefined;
+                void planClient.signIn({ newAccount: false, accountId });
+            },
+        });
+
+        const otherBtn = button(i18n('Use another ChatGPT account'), () => {
+            void planClient.signIn({ newAccount: true });
+        }, { small: true, className: 'wb-api-chatgpt-other' });
+        otherBtn.hidden = true;
+        otherBtn.dataset.apiChatgptOther = 'true';
+
+        const logoutBtn = button(i18n('Sign out'), () => {
+            void planClient.signOut();
+        }, { small: true, ghost: true, className: 'wb-api-chatgpt-logout' });
+        logoutBtn.hidden = true;
+        logoutBtn.dataset.apiChatgptLogout = 'true';
+
+        const usageLink = h('a', {
+            class: 'wb-link wb-api-chatgpt-usage',
+            href: CHATGPT_USAGE_URL,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: i18n('Manage usage'),
+            dataset: { apiChatgptUsage: 'true' },
+            onClick: (e) => {
+                const transport = resolveExternalAuthTransport(globalThis.window);
+                if (transport === 'ios_bridge' || transport === 'harmony_bridge') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    planClient.openUsage();
+                }
+            },
+        });
+
+        const actionsRow = h('div', { class: 'wb-api-chatgpt-actions' },
+            loginBtn,
+            otherBtn,
+            logoutBtn,
+            usageLink);
+
+        const noteEl = h('div', {
+            class: 'wb-note wb-api-chatgpt-note',
+            text: i18n('Per OpenAI guidelines, this is for personal local or self-hosted use only. Your API keys and custom endpoints stay separate.'),
+        });
+
+        const root = h('div', {
+            class: 'wb-api-chatgpt-box wb-api-field-full',
+            dataset: { apiChatgptPanel: 'true' },
+        }, statusRow, manualRow, accountSelect, actionsRow, noteEl);
+
+        function submitManualCallback() {
+            const rawUrl = String(callbackInput.value || '').trim();
+            if (!rawUrl) {
+                planClient.setMessage(i18n('Paste the full redirected URL from your browser first.'));
+                callbackInput.focus();
+                return;
+            }
+            void planClient.completeManualSignIn(rawUrl);
+        }
+
+        function resetTransient() {
+            planAccountsSignature = '';
+            callbackInput.value = '';
+        }
+
+        function render(state) {
+            const locked = submitting || state.busy;
+            statusDot.className = `wb-dot ${state.ready ? 'is-ready' : (state.pending ? 'is-pending' : '')}`.trim();
+            statusText.textContent = state.message;
+
+            manualRow.hidden = !state.pending;
+            if (!state.pending) callbackInput.value = '';
+            callbackInput.disabled = locked;
+            completeBtn.disabled = locked;
+
+            loginBtn.hidden = state.ready || state.pending;
+            loginBtn.disabled = locked;
+
+            accountSelect.hidden = state.pending || state.accounts.length < 2;
+            accountSelect.disabled = locked || state.pending;
+            const nextSignature = accountSelect.hidden
+                ? ''
+                : `${state.selected}|${state.accounts.map(entry => `${entry.id}:${entry.label}`).join('\n')}`;
+            if (nextSignature !== planAccountsSignature) {
+                planAccountsSignature = nextSignature;
+                accountSelect.replaceChildren();
+                if (!accountSelect.hidden) {
+                    for (const entry of state.accounts) {
+                        accountSelect.add(new Option(entry.label, entry.id, false, entry.id === state.selected));
+                    }
+                }
+            }
+
+            otherBtn.hidden = state.pending || state.accounts.length === 0;
+            otherBtn.disabled = locked;
+
+            logoutBtn.hidden = !state.connected && !state.pending;
+            logoutBtn.disabled = submitting || state.signingOut;
+            logoutBtn.textContent = state.pending ? i18n('Cancel sign-in') : i18n('Sign out');
+        }
+
+        return { root, render, resetTransient };
+    }
+
+    const planClient = createChatGPTPlanClient({
+        getHeaders: () => bridge.getRequestHeaders(),
+        translate: key => i18n(key),
+        onStateChange: (state) => {
+            planPanel.render(state);
+        },
+        onConnected: () => {
+            app?.toast?.(i18n('You\'re using your ChatGPT plan'));
+            if (openState && usesChatGPTPlan() && !submitting) {
+                fetchError = '';
+                fetchedModels = null;
+                void handleFetchModels();
+            }
+        },
+        onSwitched: ({ state }) => {
+            resetModelProbeState();
+            if (state.ready && openState && usesChatGPTPlan() && !submitting) {
+                void handleFetchModels();
+            } else if (openState) {
+                paint();
+            }
+        },
+        onSignedOut: () => {
+            resetModelProbeState();
+            if (openState) paint();
+        },
+    });
+    const planPanel = createInlineChatGPTPanel();
+
+    function syncChatGPTPlanActive() {
+        const active = openState && usesChatGPTPlan();
+        const changed = planClient.setEnabled(active);
+        if (active && changed) {
+            planPanel.resetTransient();
+            void planClient.check(false);
+        }
+    }
+
     function catalogFor(mode) {
         const list = bridge.getQuickProviderCatalog(mode);
         return Array.isArray(list) ? list : [];
@@ -255,6 +454,25 @@ export function createApiQuickAddForm(app, {
             return null;
         }
         return catalog.find(p => p.id === draft.provider) || catalog[0] || null;
+    }
+
+    function isResponsesProvider() {
+        return draft.mode === 'chat' && draft.provider === 'openai_responses';
+    }
+
+    function usesChatGPTPlan() {
+        return isResponsesProvider() && draft.responsesAuth === 'chatgpt';
+    }
+
+    // Hidden manual fields must not leak into plan probes or saves, even when
+    // toggling an existing API-key connection to ChatGPT plan.
+    function buildConnectionFields({ clearUrl = false } = {}) {
+        if (usesChatGPTPlan()) return { responsesAuth: 'chatgpt' };
+        return {
+            ...(isResponsesProvider() ? { responsesAuth: 'api_key' } : {}),
+            ...(clearUrl || draft.apiUrl.trim() ? { apiUrl: draft.apiUrl.trim() } : {}),
+            ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+        };
     }
 
     function abortModelProbe() {
@@ -285,10 +503,13 @@ export function createApiQuickAddForm(app, {
         editingIsCatalog = true;
         editingRawSource = '';
         editingInitialProvider = '';
+        editingInitialAuth = 'api_key';
+        alternateModel = '';
         editingInitialNetworkProxy = '';
         advancedOpen = false;
         draft.mode = safeMode;
         draft.provider = first?.id || '';
+        draft.responsesAuth = 'api_key';
         draft.name = '';
         draft.apiUrl = '';
         draft.apiKey = '';
@@ -327,6 +548,9 @@ export function createApiQuickAddForm(app, {
 
         draft.mode = safeMode;
         draft.provider = editingIsCatalog ? rawSource : '';
+        draft.responsesAuth = isResponsesProvider() && profile?.responsesAuth === 'chatgpt' ? 'chatgpt' : 'api_key';
+        editingInitialAuth = draft.responsesAuth;
+        alternateModel = '';
         draft.name = editingOriginalName;
         draft.apiUrl = String(profile?.apiUrl || '').trim();
         const loadedProvider = currentProvider();
@@ -357,6 +581,14 @@ export function createApiQuickAddForm(app, {
         syncDetailsOpenState();
         const prevProvider = currentProvider();
         resetModelProbeState();
+        if (usesChatGPTPlan()) {
+            draft.apiUrl = '';
+            draft.apiKey = '';
+            draft.networkProxy = '';
+            draft.model = '';
+        }
+        draft.responsesAuth = 'api_key';
+        alternateModel = '';
         draft.provider = String(providerId || '');
         const nextProvider = currentProvider();
         if (!draft.model || (prevProvider && draft.model === (prevProvider.defaultModel || ''))) {
@@ -366,6 +598,18 @@ export function createApiQuickAddForm(app, {
             draft.apiUrl = '';
         }
         formError = '';
+        syncChatGPTPlanActive();
+        paint();
+    }
+
+    function selectResponsesAuth(auth) {
+        if (submitting || auth === draft.responsesAuth) return;
+        syncDetailsOpenState();
+        resetModelProbeState();
+        draft.responsesAuth = auth === 'chatgpt' ? 'chatgpt' : 'api_key';
+        [draft.model, alternateModel] = [alternateModel, draft.model];
+        formError = '';
+        syncChatGPTPlanActive();
         paint();
     }
 
@@ -373,6 +617,8 @@ export function createApiQuickAddForm(app, {
         return Boolean(
             intent === 'edit'
             && editingId
+            && !usesChatGPTPlan()
+            && draft.responsesAuth === editingInitialAuth
             && !draft.apiKey.trim()
             && draft.provider === editingInitialProvider,
         );
@@ -386,7 +632,7 @@ export function createApiQuickAddForm(app, {
         const check = validateDraftForProbe({
             mode: draft.mode,
             provider,
-            apiUrl: draft.apiUrl,
+            apiUrl: usesChatGPTPlan() ? '' : draft.apiUrl,
         });
         if (!check.ok) {
             fetchError = check.message;
@@ -406,12 +652,12 @@ export function createApiQuickAddForm(app, {
         try {
             const draftNetworkProxy = String(draft.networkProxy || '').trim();
             const includeDraftNetworkProxy = draft.mode === 'chat'
+                && !usesChatGPTPlan()
                 && (Boolean(draftNetworkProxy) || (forwardEditingProfile && Boolean(editingInitialNetworkProxy)));
             const res = await bridge.listModelsForDraft({
                 mode: draft.mode,
                 source: provider.id,
-                ...(draft.apiUrl.trim() ? { apiUrl: draft.apiUrl.trim() } : {}),
-                ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+                ...buildConnectionFields(),
                 ...(forwardEditingProfile ? { profileId: editingId } : {}),
                 ...(includeDraftNetworkProxy ? { networkProxy: draftNetworkProxy } : {}),
             }, { signal: controller.signal });
@@ -427,7 +673,9 @@ export function createApiQuickAddForm(app, {
                     .map(m => String(typeof m === 'string' ? m : (m?.id || m?.name || '')).trim())
                     .filter(Boolean);
             } else if (res?.code !== 'aborted') {
-                fetchError = translateProbeErrorCode(res?.code, { status: res?.status });
+                fetchError = usesChatGPTPlan() && res?.message
+                    ? String(res.message)
+                    : translateProbeErrorCode(res?.code, { status: res?.status });
             }
             paint();
         } catch (err) {
@@ -452,7 +700,7 @@ export function createApiQuickAddForm(app, {
             rpmLimit: parseNonNegativeInt(draft.rpmLimit),
             maxRequestRetries: parseNonNegativeInt(draft.maxRequestRetries),
             requestTimeout: parseNonNegativeFinite(draft.requestTimeout),
-            ...(isCc ? { networkProxy: String(draft.networkProxy || '').trim() } : {}),
+            ...(isCc && !usesChatGPTPlan() ? { networkProxy: String(draft.networkProxy || '').trim() } : {}),
         };
     }
 
@@ -472,6 +720,11 @@ export function createApiQuickAddForm(app, {
             paint();
             return;
         }
+        if (usesChatGPTPlan() && !draft.model.trim()) {
+            formError = i18n('Enter or pick a model ID');
+            paint();
+            return;
+        }
         const apiUrl = draft.apiUrl.trim();
         if ((!isEdit || editingIsCatalog) && provider?.requiresUrl && !apiUrl) {
             formError = translateProbeErrorCode('missing_url');
@@ -483,7 +736,6 @@ export function createApiQuickAddForm(app, {
         formError = '';
         paint();
 
-        const apiKeyTrimmed = draft.apiKey.trim();
         const modelTrimmed = draft.model.trim();
         const fallbackError = isEdit
             ? i18n('Failed to update API connection')
@@ -494,8 +746,7 @@ export function createApiQuickAddForm(app, {
                 id: editingId,
                 mode: draft.mode,
                 name,
-                ...(editingIsCatalog && provider ? { source: provider.id, apiUrl } : {}),
-                ...(editingIsCatalog && apiKeyTrimmed ? { apiKey: apiKeyTrimmed } : {}),
+                ...(editingIsCatalog && provider ? { source: provider.id, ...buildConnectionFields({ clearUrl: true }) } : {}),
                 model: modelTrimmed,
                 ...(draft.mode === 'chat' ? { advanced: buildChatAdvancedPayload() } : {}),
             }
@@ -503,8 +754,7 @@ export function createApiQuickAddForm(app, {
                 mode: draft.mode,
                 name,
                 source: provider.id,
-                ...(apiUrl ? { apiUrl } : {}),
-                ...(apiKeyTrimmed ? { apiKey: apiKeyTrimmed } : {}),
+                ...buildConnectionFields(),
                 ...(modelTrimmed ? { model: modelTrimmed } : {}),
                 assignAs: draft.mode === 'chat' ? draft.assignAs : 'none',
                 ...(draft.mode === 'chat' ? { advanced: buildChatAdvancedPayload() } : {}),
@@ -519,6 +769,7 @@ export function createApiQuickAddForm(app, {
                 openState = false;
                 const savedMode = draft.mode;
                 resetDraft(savedMode);
+                syncChatGPTPlanActive();
                 app?.toast?.(isEdit
                     ? i18nFormat('Updated connection "${0}"', name)
                     : i18nFormat('Added connection "${0}"', name));
@@ -534,6 +785,7 @@ export function createApiQuickAddForm(app, {
             if (!isEdit && res?.profile) {
                 openState = false;
                 resetDraft(draft.mode);
+                syncChatGPTPlanActive();
                 app?.toast?.(errMsg, { error: true });
                 onCreated?.(res.profile, spec);
                 paint();
@@ -560,7 +812,7 @@ export function createApiQuickAddForm(app, {
             || parseNonNegativeInt(draft.rpmLimit) > 0
             || parseNonNegativeInt(draft.maxRequestRetries) > 0
             || parseNonNegativeFinite(draft.requestTimeout) > 0
-            || (isCc && String(draft.networkProxy || '').trim()),
+            || (isCc && !usesChatGPTPlan() && String(draft.networkProxy || '').trim()),
         );
 
         const ptToggleEl = isCc
@@ -652,7 +904,7 @@ export function createApiQuickAddForm(app, {
                 onInput: (e) => { draft.maxRequestRetries = e.target.value; },
             }));
 
-        const proxyField = isCc
+        const proxyField = isCc && !usesChatGPTPlan()
             ? h('label', { class: 'wb-api-field' },
                 h('span', { class: 'wb-api-label', text: i18n('Network Proxy') }),
                 h('input', {
@@ -721,6 +973,7 @@ export function createApiQuickAddForm(app, {
                     (nextMode) => {
                         if (submitting) return;
                         resetDraft(nextMode);
+                        syncChatGPTPlanActive();
                         paint();
                     },
                     { ariaLabel: i18n('Connection type'), className: 'wb-api-mode-seg' },
@@ -761,7 +1014,34 @@ export function createApiQuickAddForm(app, {
             onInput: (e) => { draft.name = e.target.value; },
         });
 
-        const urlInput = (!isEdit || editingIsCatalog) && provider?.supportsUrlOverride
+        const plan = usesChatGPTPlan();
+        let authFieldEl = null;
+        if (isResponsesProvider() && (provider?.supportsChatGPTPlan || plan)) {
+            const authSeg = segmented(
+                [
+                    { value: 'api_key', label: i18n('API Key'), disabled: submitting },
+                    { value: 'chatgpt', label: i18n('ChatGPT plan'), disabled: submitting },
+                ],
+                draft.responsesAuth,
+                (val) => selectResponsesAuth(val),
+                { ariaLabel: i18n('Responses access'), className: 'wb-api-auth-seg' },
+            );
+            authSeg.dataset.apiField = 'responsesAuth';
+            authSeg.dataset.value = draft.responsesAuth;
+            const segButtons = authSeg.querySelectorAll('.lw-seg-btn');
+            if (segButtons[0]) segButtons[0].dataset.responsesAuth = 'api_key';
+            if (segButtons[1]) segButtons[1].dataset.responsesAuth = 'chatgpt';
+            authFieldEl = h('div', { class: 'wb-api-field wb-api-field-full' },
+                h('span', { class: 'wb-api-label', text: i18n('Responses access') }),
+                authSeg);
+        }
+        let planPanelEl = null;
+        if (plan) {
+            planPanel.render(planClient.getState());
+            planPanelEl = planPanel.root;
+        }
+
+        const urlInput = !plan && (!isEdit || editingIsCatalog) && provider?.supportsUrlOverride
             ? h('input', {
                 type: 'url',
                 class: 'wb-api-input',
@@ -796,7 +1076,7 @@ export function createApiQuickAddForm(app, {
                     : null));
         }
 
-        const showKeyField = Boolean((!isEdit || editingIsCatalog) && provider && (provider.requiresKey || provider.secretKey || provider.supportsUrlOverride));
+        const showKeyField = Boolean(!plan && (!isEdit || editingIsCatalog) && provider && (provider.requiresKey || provider.secretKey || provider.supportsUrlOverride));
         const keyPlaceholder = isEdit && editingHasSecret
             ? i18n('Saved — leave blank to keep current key')
             : (provider?.requiresKey ? i18n('Paste your API key') : i18n('Optional — leave blank if not needed'));
@@ -987,8 +1267,11 @@ export function createApiQuickAddForm(app, {
                     h('span', { text: i18n('Connection name') }),
                     h('span', { class: 'wb-api-req', text: i18n('Required') })),
                 nameInput),
-            urlFieldEl,
+            authFieldEl,
+            planPanelEl,
+            !authFieldEl ? urlFieldEl : null,
             keyFieldEl,
+            authFieldEl ? urlFieldEl : null,
             h('div', { class: 'wb-api-field wb-api-field-full' },
                 h('span', { class: 'wb-api-label', text: i18n('Model') }),
                 h('div', { class: 'wb-api-model-row' }, modelInput, fetchControlEl, cancelFetchBtn),
@@ -1005,12 +1288,14 @@ export function createApiQuickAddForm(app, {
     function open(mode = draft.mode) {
         openState = true;
         resetDraft(mode);
+        syncChatGPTPlanActive();
         paint();
     }
 
     function openEdit(profile, mode = 'chat') {
         openState = true;
         loadEditDraft(profile, mode);
+        syncChatGPTPlanActive();
         paint();
     }
 
@@ -1020,11 +1305,13 @@ export function createApiQuickAddForm(app, {
         openState = false;
         editingId = '';
         formError = '';
+        syncChatGPTPlanActive();
         paint();
     }
 
     function reset(mode = draft.mode) {
         resetDraft(mode);
+        syncChatGPTPlanActive();
         paint();
     }
 
@@ -1039,6 +1326,7 @@ export function createApiQuickAddForm(app, {
         destroy: () => {
             destroyed = true;
             abortModelProbe();
+            planClient.dispose();
             providerSelectControl?.destroy?.();
             providerSelectControl = null;
             clear(el);

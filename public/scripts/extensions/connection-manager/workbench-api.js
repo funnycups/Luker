@@ -8,6 +8,7 @@ import {
     RERANK_SOURCE_DEFS,
     normalizeEmbedRerankProfile,
 } from './embed-rerank-core.js';
+import { setProfileResponsesAuth } from '../../lib/chatgpt-plan.js';
 import {
     CC_PROFILE_DEFAULTS,
     clampMaxRetries,
@@ -370,6 +371,7 @@ function buildQuickCatalog(mode, secretKeys, getNanoGptDefaultUrl = getNanoGptDe
             .map((entry) => ({
                 id: entry.id,
                 label: entry.label,
+                ...(entry.id === 'openai_responses' ? { supportsChatGPTPlan: true } : {}),
                 secretKey: secretKeys[entry.secretKeyName] || null,
                 supportsUrlOverride: entry.supportsUrlOverride,
                 requiresUrl: entry.requiresUrl,
@@ -516,6 +518,8 @@ export function serializePublicProfile(profile, settings = null, { resolvedMode 
     const model = String(profile?.model || '').trim();
     const isChatMode = mode === 'cc' || mode === 'tc';
     const isCc = mode === 'cc';
+    const isResponses = isCc && api === 'openai_responses';
+    const usesPlan = isResponses && profile['responses-auth'] === 'chatgpt';
     const legacyProxy = isChatMode ? resolveLegacyProxyEntry(profile, proxyPresets) : { url: '', password: '' };
     const apiUrl = isChatMode
         ? resolveExistingChatHttpUrl(profile, legacyProxy.url)
@@ -537,9 +541,10 @@ export function serializePublicProfile(profile, settings = null, { resolvedMode 
         mode,
         api,
         source,
-        apiUrl,
+        ...(isResponses ? { responsesAuth: usesPlan ? 'chatgpt' : 'api_key' } : {}),
+        apiUrl: usesPlan ? '' : apiUrl,
         model,
-        hasSecret,
+        hasSecret: !usesPlan && hasSecret,
         isMain: isChatMode && Boolean(id) && id === selectedId,
         isAuxiliary: isChatMode && Boolean(name) && name === auxiliaryName,
         plainTextFunctionCalling: isCc ? (parseProfileBoolean(profile?.['function-calling-plain-text']) ?? false) : false,
@@ -548,7 +553,7 @@ export function serializePublicProfile(profile, settings = null, { resolvedMode 
         rpmLimit: isChatMode ? clampRpmLimit(profile?.['rpm-limit']) : 0,
         maxRequestRetries: isChatMode ? clampMaxRetries(profile?.['max-request-retries']) : 0,
         requestTimeout: isChatMode ? clampRequestTimeout(profile?.['request-timeout']) : 0,
-        networkProxy: isCc ? String(profile?.['network-proxy'] || '').trim() : '',
+        networkProxy: isCc && !usesPlan ? String(profile?.['network-proxy'] || '').trim() : '',
     };
 }
 
@@ -762,7 +767,8 @@ function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
         return { ok: false, error: `Unsupported provider source: ${source || '(empty)'}.` };
     }
 
-    const apiUrl = String(spec.apiUrl ?? '').trim();
+    const usesPlan = mode === 'chat' && source === 'openai_responses' && spec.responsesAuth === 'chatgpt';
+    const apiUrl = usesPlan ? '' : String(spec.apiUrl ?? '').trim();
     if (provider.requiresUrl && !apiUrl) {
         return { ok: false, error: `Server URL is required for ${provider.label}.` };
     }
@@ -776,9 +782,11 @@ function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
         }
     }
 
-    const apiKey = typeof spec.apiKey === 'string'
-        ? spec.apiKey.trim()
-        : String(spec.apiKey ?? '').trim();
+    const apiKey = usesPlan
+        ? ''
+        : (typeof spec.apiKey === 'string'
+            ? spec.apiKey.trim()
+            : String(spec.apiKey ?? '').trim());
     const model = String(spec.model ?? '').trim();
     const assignAs = String(spec.assignAs || 'none').trim() || 'none';
     if (!['none', 'main', 'auxiliary'].includes(assignAs)) {
@@ -1001,6 +1009,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 } : {}),
             };
             applyChatAdvancedOptions(profile, advanced, { isChatCompletion: true });
+            setProfileResponsesAuth(profile, spec.responsesAuth);
 
             const prevAuxiliary = cm.auxiliaryProfile;
             cm.profiles.push(profile);
@@ -1139,6 +1148,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
             if (isCatalogEditable) {
                 const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === requestedProvider.id);
+                const responsesAuth = spec.responsesAuth ?? (existingSource === requestedSource ? target['responses-auth'] : 'api_key');
+                const usesPlan = requestedSource === 'openai_responses' && responsesAuth === 'chatgpt';
                 const proxyPresets = typeof getProxyPresets === 'function' ? getProxyPresets() : null;
                 const legacyProxy = resolveLegacyProxyEntry(target, proxyPresets);
                 const legacyProxyUrl = isHttpUrl(legacyProxy.url) ? legacyProxy.url : '';
@@ -1162,7 +1173,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 const isExcludedCustomEdit = existingCustomExcluded && requestedProvider.id === 'custom';
 
                 const hasExplicitApiUrl = Object.hasOwn(spec, 'apiUrl');
-                const apiUrl = isExcludedCustomEdit
+                const apiUrl = usesPlan || isExcludedCustomEdit
                     ? ''
                     : (hasExplicitApiUrl
                         ? String(spec.apiUrl ?? '').trim()
@@ -1197,18 +1208,18 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                         || String(target['proxy-url'] || '').trim()
                         || String(target['proxy-password'] || '').trim(),
                     );
-                const apiKey = isExcludedCustomEdit
+                const apiKey = usesPlan || isExcludedCustomEdit
                     ? ''
                     : (typeof spec.apiKey === 'string'
                         ? spec.apiKey.trim()
                         : String(spec.apiKey ?? '').trim());
                 const isSameSource = existingSource === requestedProvider.id;
-                const keepLegacyProxy = isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey;
+                const keepLegacyProxy = !usesPlan && isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey;
                 const isMain = cm.selectedProfile === target.id;
-                const wroteNewSecret = Boolean(!isExcludedCustomEdit && !keepLegacyProxy && apiKey && requestedProvider.secretKey);
+                const wroteNewSecret = Boolean(!usesPlan && !isExcludedCustomEdit && !keepLegacyProxy && apiKey && requestedProvider.secretKey);
 
                 let nextSecretId = '';
-                if (!keepLegacyProxy) {
+                if (!usesPlan && !keepLegacyProxy) {
                     if (wroteNewSecret) {
                         const secretRes = await writeProfileSecret(writeSecret, requestedProvider.secretKey, apiKey, name, isMain);
                         if (!secretRes.ok) {
@@ -1356,6 +1367,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 } else {
                     delete target['custom-connection'];
                 }
+                setProfileResponsesAuth(target, responsesAuth);
             } else {
                 oldProfile = structuredClone(target);
                 prevAuxiliary = cm.auxiliaryProfile;
@@ -1578,10 +1590,18 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         if (!provider) {
             return { ok: false, code: 'unsupported_source', message: `Unsupported provider source: ${source || '(empty)'}.` };
         }
-        const apiUrl = String(spec?.apiUrl ?? '').trim();
-        const apiKey = typeof spec?.apiKey === 'string'
-            ? spec.apiKey.trim()
-            : String(spec?.apiKey ?? '').trim();
+        const profileId = String(spec?.profileId ?? '').trim();
+        const isResponses = mode === 'chat' && source === 'openai_responses';
+        const savedProfile = isResponses && profileId && !spec?.responsesAuth
+            ? getSettings?.()?.profiles?.find(p => p.id === profileId && p.api === source)
+            : null;
+        const usesPlan = isResponses && (spec?.responsesAuth ?? savedProfile?.['responses-auth']) === 'chatgpt';
+        const apiUrl = usesPlan ? '' : String(spec?.apiUrl ?? '').trim();
+        const apiKey = usesPlan
+            ? ''
+            : (typeof spec?.apiKey === 'string'
+                ? spec.apiKey.trim()
+                : String(spec?.apiKey ?? '').trim());
 
         if (!provider.supportsModelList && !apiUrl) {
             return { ok: false, code: 'unsupported_source', message: `Model listing is not supported for ${provider.label}.` };
@@ -1603,13 +1623,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         const isOfficialCloudDefault = !apiUrl && Boolean(provider.secretKey) && Boolean(provider.defaultUrl);
         const draftNoAuth = !apiKey && !isOfficialCloudDefault;
 
-        const profileId = String(spec?.profileId ?? '').trim();
         let savedSecretId = '';
         let savedProxyPassword = '';
         let matchedSavedProfile = null;
         let matchedLegacyProxy = { url: '', password: '' };
         let apiUrlChanged = false;
-        if (!apiKey && profileId) {
+        if (!usesPlan && !apiKey && profileId) {
             let cmProfiles = [];
             try {
                 cmProfiles = getSettings?.()?.profiles || [];
@@ -1651,7 +1670,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 ? String(spec.networkProxy ?? '').trim()
                 : String(matchedSavedProfile?.['network-proxy'] ?? '').trim();
             let networkProxy = '';
-            if (rawNetworkProxy) {
+            if (!usesPlan && rawNetworkProxy) {
                 try {
                     networkProxy = normalizeNetworkProxyUrl(rawNetworkProxy);
                 } catch (error) {
@@ -1684,7 +1703,10 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     if (source === 'minimax') extraChatFields.minimax_endpoint = rawToken;
                 }
             }
-            const payload = {
+            const payload = usesPlan ? {
+                chat_completion_source: source,
+                responses_auth: 'chatgpt',
+            } : {
                 chat_completion_source: source,
                 draft_probe: true,
                 ...(apiKey

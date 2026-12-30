@@ -443,6 +443,10 @@ function normalizeCommonModelsResponse(source, data) {
 }
 
 router.post('/status', async function (request, statusResponse) {
+    if (request.body?.chat_completion_source === CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES && request.body.responses_auth === 'chatgpt') {
+        const { sendChatGPTModels } = await import('../../luker-chatgpt/routes.js');
+        return sendChatGPTModels(request, statusResponse);
+    }
     const isDraftProbe = request.body?.draft_probe === true;
     const abortController = new AbortController();
     const onResponseClose = () => {
@@ -1455,6 +1459,28 @@ router.post('/generate', async (req, res) => {
         }
     }
     const body = req.body || {};
+    if (body.responses_auth === 'chatgpt') {
+        const { isAuthorizedPlanRequest } = await import('../../luker-chatgpt/routes.js');
+        if (body.chat_completion_source !== CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES || !isAuthorizedPlanRequest(req)) {
+            return res.status(403).json({ error: { message: 'ChatGPT plan access requires an authenticated OpenAI Responses connection.' } });
+        }
+        // Strip manual connection overrides so plan requests never resolve a profile proxy, secret, or custom headers.
+        for (const name of [
+            'network_proxy',
+            'proxy_password',
+            'reverse_proxy',
+            'responses_url',
+            'base_url',
+            'secret_id',
+            'strict_secret_id',
+            'additional_parameters',
+            'custom_include_headers',
+            'custom_include_body',
+            'custom_exclude_body',
+        ]) {
+            delete body[name];
+        }
+    }
     const postProcessingType = body.custom_prompt_post_processing;
     // Defer `custom_prompt_post_processing` to a runner hook so plain-text
     // function-calling expansion (history normalization + protocol injection)

@@ -193,6 +193,16 @@ export function buildConnectionProfileViewModel(profile, options = {}) {
         });
     }
 
+    if (chatSource === 'openai_responses' && Object.hasOwn(source, 'responses-auth')) {
+        const value = source['responses-auth'] === 'chatgpt' ? 'ChatGPT plan' : 'API Key';
+        summary.push({
+            key: 'responses-auth',
+            labelKey: 'Responses access',
+            value,
+            valueKey: value,
+        });
+    }
+
     const model = String(source.model ?? '').trim();
     if (model) {
         summary.push({

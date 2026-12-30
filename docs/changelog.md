@@ -28,6 +28,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Changed the default generated thumbnail format to WebP and added the WebP option to the Admin Panel.
 - Added lazy loading to group avatar templates and limited folder preview avatars in the character list to the visible row.
 - Fixed session refreshes invalidating cached thumbnails and CardApp files across page reloads.
+- Added Sign in with ChatGPT plan access for OpenAI Responses alongside API keys, supporting automatic local browser callbacks, manual redirect URL paste for personal self-hosted deployments, multi-account switching, and credential isolation across Connection Manager and Workbench.
 
 ### Workbench
 

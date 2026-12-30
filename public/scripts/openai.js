@@ -170,6 +170,14 @@ import { SlashCommandEnumValue } from './slash-commands/SlashCommandEnumValue.js
 import { commonEnumProviders } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { t, translate } from './i18n.js';
+import {
+    DEFAULT_RESPONSES_AUTH_MODE,
+    applyChatGPTPlanRequestIsolation,
+    isChatGPTPlanSettings,
+    normalizeResponsesAuthMode,
+    reconcileResponsesAuthSettings,
+} from './lib/chatgpt-plan.js';
+import { initChatGPTPlanControls } from './chatgpt-plan-ui.js';
 import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { AbortReason } from './util/AbortReason.js';
@@ -823,6 +831,18 @@ function isConnectionProfileOnlyPresetField(presetKey) {
     return connectionProfileOnlyPresetKeys.has(String(presetKey || '').trim());
 }
 
+/** @type {ReturnType<typeof initChatGPTPlanControls>} */
+let planControls = null;
+/** @type {Map<'api_key' | 'chatgpt', string>} */
+const responsesModeModels = new Map();
+
+function resetResponsesPlanModels() {
+    cancelStatusCheck('Responses connection changed');
+    model_list = [];
+    $('#model_responses_select').empty();
+    resultCheckStatus();
+}
+
 /**
  * Prepare an isolated read-only OpenAI settings snapshot for a single prompt
  * assembly / generation pass without mutating global `oai_settings`, UI state,
@@ -910,6 +930,7 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
 
     delete settings.secret_id;
 
+    let resolvedProfileAuth = null;
     if (apiPresetName) {
         const trimmedProfileName = String(apiPresetName).trim();
         const resolved = resolveChatCompletionRequestProfile({
@@ -923,9 +944,15 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
             throw new Error(`Connection profile "${trimmedProfileName}" not found.`);
         }
         applyConnectionFieldsToSettingsSnapshot(settings, resolved?.apiSettingsOverride);
+        resolvedProfileAuth = resolved?.profile?.['responses-auth'] ?? DEFAULT_RESPONSES_AUTH_MODE;
     }
 
     applyConnectionFieldsToSettingsSnapshot(settings, apiSettingsOverride);
+    reconcileResponsesAuthSettings(settings, {
+        hasApiPresetName: Boolean(String(apiPresetName || '').trim()),
+        resolvedProfileAuth,
+        apiSettingsOverride,
+    });
 
     const hasExplicitCustomConnection = Object.hasOwn(settings, 'custom_connection');
     const explicitCustomConnection = settings.custom_connection;
@@ -1061,6 +1088,7 @@ const default_settings = {
     custom_include_headers: '',
     additional_parameters: {},
     responses_url: '',
+    responses_auth: DEFAULT_RESPONSES_AUTH_MODE,
     openai_responses_model: '',
     openrouter_model: openrouter_website_model,
     openrouter_use_fallback: false,
@@ -2969,6 +2997,9 @@ function removeStaleCustomModelOptions($select, keepIds) {
 }
 
 function syncCustomModelsToModelPicker({ triggerModelChange = false } = {}) {
+    if (isChatGPTPlanSettings(oai_settings)) {
+        return;
+    }
     const source = oai_settings.chat_completion_source;
     const binding = getModelBindingForSource(source);
     if (!binding) {
@@ -3232,8 +3263,11 @@ const INPUT_BASED_MODEL_BINDINGS = [
 ];
 
 function saveModelList(data) {
-    model_list = mergeModelRecordsWithCustom(data);
-    model_list.sort((a, b) => a?.id && b?.id && a.id.localeCompare(b.id));
+    const usesPlan = isChatGPTPlanSettings(oai_settings);
+    model_list = usesPlan ? (Array.isArray(data) ? data : []) : mergeModelRecordsWithCustom(data);
+    if (!usesPlan) {
+        model_list.sort((a, b) => a?.id && b?.id && a.id.localeCompare(b.id));
+    }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.OPENROUTER) {
         model_list = sortModelsBy(model_list, oai_settings.sort_models, chat_completion_sources.OPENROUTER);
@@ -3458,12 +3492,20 @@ function saveModelList(data) {
             $('#model_responses_select').append(
                 $('<option>', {
                     value: model.id,
-                    text: model.id,
+                    text: usesPlan ? (model.name || model.id) : model.id,
                 }));
         });
 
-        oai_settings.openai_responses_model = reconcileModelSelection('#model_responses_select', model_list, oai_settings.openai_responses_model);
-        $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        if (usesPlan) {
+            const selected = model_list.find(model => model.id === oai_settings.openai_responses_model) ?? model_list[0];
+            oai_settings.openai_responses_model = selected?.id || '';
+            responsesModeModels.set('chatgpt', oai_settings.openai_responses_model);
+            $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        } else {
+            oai_settings.openai_responses_model = reconcileModelSelection('#model_responses_select', model_list, oai_settings.openai_responses_model);
+            responsesModeModels.set('api_key', oai_settings.openai_responses_model);
+            $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        }
         syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_responses_select')));
     }
 
@@ -4155,13 +4197,16 @@ export async function createGenerationParameters(settings, model, type, messages
         }
     }
 
-    if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
-        generate_data.responses_url = settings.responses_url;
+    if (isChatGPTPlanSettings(settings)) {
+        applyChatGPTPlanRequestIsolation(generate_data);
+    } else {
+        if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
+            generate_data.responses_url = settings.responses_url;
+        }
+        generate_data.custom_include_body = substituteParams(settings.custom_include_body);
+        generate_data.custom_exclude_body = substituteParams(settings.custom_exclude_body);
+        generate_data.custom_include_headers = substituteParams(settings.custom_include_headers);
     }
-
-    generate_data.custom_include_body = substituteParams(settings.custom_include_body);
-    generate_data.custom_exclude_body = substituteParams(settings.custom_exclude_body);
-    generate_data.custom_include_headers = substituteParams(settings.custom_include_headers);
 
     if (settings.chat_completion_source === chat_completion_sources.COHERE) {
         generate_data.top_k = Number(settings.top_k_openai);
@@ -4495,7 +4540,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         }
         : requestBody;
 
-    const networkProxy = getNetworkProxy(apiPresetName, profileLookupOptions);
+    const networkProxy = requestBody.responses_auth === 'chatgpt' ? null : getNetworkProxy(apiPresetName, profileLookupOptions);
     const requestBodyWithProxy = networkProxy
         ? { ...requestBodyWithTimeout, network_proxy: networkProxy }
         : requestBodyWithTimeout;
@@ -4697,6 +4742,9 @@ async function sendOpenAIRequest(type, messages, signal, {
     }
 
     const model = getChatCompletionModel(requestSettings);
+    if (isChatGPTPlanSettings(requestSettings) && !model) {
+        throw new Error(t`Sign in to ChatGPT and select an available model first.`);
+    }
     const { generate_data, stream, canMultiSwipe, customProviderId } = await createGenerationParameters(requestSettings, model, type, messages, {
         jsonSchema,
         tools,
@@ -4794,6 +4842,12 @@ async function sendOpenAIRequest(type, messages, signal, {
         }))
     )) {
         requestBody.strict_secret_id = true;
+    }
+    if (isChatGPTPlanSettings(requestSettings)) {
+        if (requestBody.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) {
+            throw new Error(t`The ChatGPT request was redirected to another provider. Sending stopped.`);
+        }
+        applyChatGPTPlanRequestIsolation(requestBody);
     }
     const shouldTrackLukerGenerationState = !transientSessionId
         && requestScope !== 'extension_internal'
@@ -7721,6 +7775,49 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
     if (customConnectionTransition) return;
     const revision = customConnectionRevision;
     const statusSignal = abortStatusCheck.signal;
+    if (isChatGPTPlanSettings(oai_settings)) {
+        // Never fall back to manual API keys when ChatGPT plan sign-in fails or expires.
+        planControls?.sync();
+        if (!planControls) {
+            setOnlineStatus('no_connection');
+            return resultCheckStatus();
+        }
+        try {
+            if (!await planControls.check()) {
+                if (!statusSignal.aborted) setOnlineStatus('no_connection');
+                return resultCheckStatus();
+            }
+            if (statusSignal.aborted || !isChatGPTPlanSettings(oai_settings)) return resultCheckStatus();
+            const response = await fetch('/api/backends/chat-completions/status', {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({
+                    chat_completion_source: chat_completion_sources.OPENAI_RESPONSES,
+                    responses_auth: 'chatgpt',
+                }),
+                signal: statusSignal,
+                mode: 'same-origin',
+                redirect: 'error',
+                cache: 'no-store',
+            });
+            const result = await response.json();
+            if (statusSignal.aborted || !isChatGPTPlanSettings(oai_settings)) return resultCheckStatus();
+            if (!response.ok || !Array.isArray(result?.data) || !result.data.length) {
+                planControls.message(result?.error?.message || result?.error || t`No models are available. Reconnect to ChatGPT.`);
+                setOnlineStatus('no_connection');
+            } else {
+                saveModelList(result.data);
+                setOnlineStatus(t`Using your ChatGPT plan`);
+            }
+        } catch {
+            if (!statusSignal.aborted && isChatGPTPlanSettings(oai_settings)) {
+                planControls.message(t`Could not connect to ChatGPT. Try again.`);
+                setOnlineStatus('no_connection');
+            }
+        }
+        updateFeatureSupportFlags();
+        return resultCheckStatus();
+    }
     let customAuth;
     if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         try { customAuth = getCustomAuth(oai_settings); } catch (error) { showCustomProviderError(error); setOnlineStatus('no_connection'); return resultCheckStatus(); }
@@ -9341,7 +9438,17 @@ async function onModelChange(_event, data) {
             return;
         }
         console.log('OpenAI Responses model changed to', value);
-        oai_settings.openai_responses_model = value;
+        if (isChatGPTPlanSettings(oai_settings)) {
+            if (!model_list.some(model => model.id === value)) {
+                $('#model_responses_select').val(oai_settings.openai_responses_model);
+                return;
+            }
+            oai_settings.openai_responses_model = value;
+            responsesModeModels.set('chatgpt', value);
+        } else {
+            oai_settings.openai_responses_model = value;
+            responsesModeModels.set('api_key', value);
+        }
     }
 
     if ($(this).is('#model_siliconflow_select')) {
@@ -9831,6 +9938,11 @@ async function onConnectButtonClick(e) {
     e.stopPropagation();
     if (customConnectionTransition) return;
 
+    if (isChatGPTPlanSettings(oai_settings)) {
+        startStatusLoading();
+        return getStatusOpen();
+    }
+
     /** @type {Object.<string, {key: string, selector: string, proxy?: boolean, keyless?: boolean}>} */
     const apiSourceConfig = {
         [chat_completion_sources.OPENROUTER]: { key: SECRET_KEYS.OPENROUTER, selector: '#api_key_openrouter', proxy: true },
@@ -9920,6 +10032,9 @@ function updateKimiPartialNameVisibility() {
 }
 
 function toggleChatCompletionForms() {
+    if (planControls?.sync()) {
+        $('#model_responses_select').empty();
+    }
     if (oai_settings.chat_completion_source == chat_completion_sources.CLAUDE) {
         // Claude model id is a free-form text input, no select to re-trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.OPENAI) {
@@ -11538,6 +11653,56 @@ export function initOpenAI() {
     initCustomProviderSetup();
     void ensureAllBuiltinPresetsLoaded().catch((err) => {
         console.warn('[openai] Built-in preset preload failed:', err);
+    });
+
+    planControls = initChatGPTPlanControls({
+        getAuthMode: () => oai_settings.responses_auth,
+        setAuthMode: (nextMode) => {
+            const prevMode = normalizeResponsesAuthMode(oai_settings.responses_auth);
+            if (prevMode !== nextMode) {
+                responsesModeModels.set(prevMode, String(oai_settings.openai_responses_model || ''));
+                oai_settings.responses_auth = nextMode;
+                oai_settings.openai_responses_model = responsesModeModels.get(nextMode) || '';
+                saveSettingsDebounced();
+            }
+        },
+        isResponsesSource: () => oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES,
+        getHeaders: getRequestHeaders,
+        translate,
+        resetModels: resetResponsesPlanModels,
+        reconnect: reconnectOpenAi,
+        showWelcome: () => Popup.show.text(
+            t`You're using your ChatGPT plan`,
+            t`Eligible requests now use your ChatGPT plan. Manage your limits in ChatGPT settings.`,
+        ),
+        switchToChatGPTPlan: () => {
+            const prevMode = normalizeResponsesAuthMode(oai_settings.responses_auth);
+            if (prevMode !== 'chatgpt') {
+                responsesModeModels.set(prevMode, String(oai_settings.openai_responses_model || ''));
+                oai_settings.responses_auth = 'chatgpt';
+                oai_settings.openai_responses_model = responsesModeModels.get('chatgpt') || '';
+                saveSettingsDebounced();
+            }
+            if (oai_settings.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES) {
+                $('#chat_completion_source').val(chat_completion_sources.OPENAI_RESPONSES).trigger('change');
+            } else {
+                planControls?.sync();
+                resetResponsesPlanModels();
+                reconnectOpenAi();
+            }
+        },
+    });
+
+    eventSource.on(event_types.SETTINGS_LOADED, () => {
+        if (planControls?.sync() && isChatGPTPlanSettings(oai_settings)) {
+            resetResponsesPlanModels();
+        }
+    });
+    eventSource.on(event_types.CONNECTION_PROFILE_LOADED, () => {
+        if (planControls?.sync() && isChatGPTPlanSettings(oai_settings)) {
+            resetResponsesPlanModels();
+            reconnectOpenAi();
+        }
     });
 
     registerConnectionProfileAdditionalParameterSlashCommands();
