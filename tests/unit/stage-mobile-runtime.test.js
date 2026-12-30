@@ -872,5 +872,37 @@ describe('stage-mobile-runtime', () => {
             outputDir: outDir,
             target: 'harmony',
         })).rejects.toThrow(/src\/endpoints\/bad\.js.*line 3/);
+
+        // Also reject `new URL('./...', import.meta.url)`
+        writeSrc('endpoints/bad.js', [
+            'export const workerUrl = new URL("./worker.js", import.meta.url);',
+        ].join('\n'));
+        await expect(bundleMobileServer({
+            repoRoot,
+            outputDir: outDir,
+            target: 'harmony',
+        })).rejects.toThrow(/src\/endpoints\/bad\.js.*line 1/);
+
+        // Also reject `createRequire(import.meta.url)` called with relative paths (bound or immediate)
+        writeSrc('endpoints/bad.js', [
+            'import { createRequire } from "node:module";',
+            'const req = createRequire(import.meta.url);',
+            'export const pkg = req("../../package.json");',
+        ].join('\n'));
+        await expect(bundleMobileServer({
+            repoRoot,
+            outputDir: outDir,
+            target: 'harmony',
+        })).rejects.toThrow(/relative createRequire\(import\.meta\.url\).*src\/endpoints\/bad\.js.*line 3/);
+
+        writeSrc('endpoints/bad.js', [
+            'import { createRequire } from "node:module";',
+            'export const pkg = createRequire(import.meta.url)("../../package.json");',
+        ].join('\n'));
+        await expect(bundleMobileServer({
+            repoRoot,
+            outputDir: outDir,
+            target: 'harmony',
+        })).rejects.toThrow(/relative createRequire\(import\.meta\.url\).*src\/endpoints\/bad\.js.*line 2/);
     });
 });

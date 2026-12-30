@@ -235,12 +235,25 @@ function isSafeCreateRequireImportMetaUrl(node, parent, grandParent, createRequi
     return false;
 }
 
+function isRelativePathLiteral(node) {
+    if (!node) return false;
+    if (node.type === 'Literal' && typeof node.value === 'string') {
+        return node.value.startsWith('./') || node.value.startsWith('../') || node.value === '.' || node.value === '..';
+    }
+    if (node.type === 'TemplateLiteral' && node.quasis.length > 0) {
+        const head = node.quasis[0]?.value?.cooked ?? '';
+        return head.startsWith('./') || head.startsWith('../');
+    }
+    return false;
+}
+
 /**
  * Rejects module-relative `import.meta` path lookups in repository source files
  * bundled flat under `<outputDir>/src/`. Only `src/server-directory.js` may
  * compute the repository root from its own module location; other modules may
  * use `createRequire(import.meta.url)` for package or absolute-path requires
- * and must anchor repository paths on `serverDirectory`.
+ * (never relative `./` or `../` specifiers) and must anchor repository paths on
+ * `serverDirectory`.
  *
  * @param {string} source
  * @param {string} relPath
@@ -272,7 +285,10 @@ export function assertNoUnsafeImportMeta(source, relPath, acorn) {
     }
 
     const unsafeLines = [];
-    const visit = (node, parent, grandParent) => {
+    const relativeRequireLines = [];
+    const boundCreateRequireFns = new Set();
+
+    const visit = (node, parent, grandParent, greatGrandParent) => {
         if (!node || typeof node !== 'object') return;
         if (
             node.type === 'MetaProperty'
@@ -281,6 +297,16 @@ export function assertNoUnsafeImportMeta(source, relPath, acorn) {
         ) {
             if (!isSafeCreateRequireImportMetaUrl(node, parent, grandParent, createRequireIds, moduleNamespaces)) {
                 unsafeLines.push(node.loc?.start?.line ?? '?');
+                return;
+            }
+            // Track `const req = createRequire(import.meta.url)` bindings and
+            // reject immediate relative calls like `createRequire(import.meta.url)('../package.json')`.
+            if (greatGrandParent?.type === 'VariableDeclarator' && greatGrandParent.id?.type === 'Identifier' && greatGrandParent.init === grandParent) {
+                boundCreateRequireFns.add(greatGrandParent.id.name);
+            } else if (greatGrandParent?.type === 'CallExpression' && greatGrandParent.callee === grandParent) {
+                if (isRelativePathLiteral(greatGrandParent.arguments[0])) {
+                    relativeRequireLines.push(greatGrandParent.loc?.start?.line ?? '?');
+                }
             }
             return;
         }
@@ -289,21 +315,64 @@ export function assertNoUnsafeImportMeta(source, relPath, acorn) {
             if (Array.isArray(value)) {
                 for (const child of value) {
                     if (child && typeof child.type === 'string') {
-                        visit(child, node, parent);
+                        visit(child, node, parent, grandParent);
                     }
                 }
             } else if (value && typeof value.type === 'string') {
-                visit(value, node, parent);
+                visit(value, node, parent, grandParent);
             }
         }
     };
-    visit(ast, null, null);
+    visit(ast, null, null, null);
+
+    if (boundCreateRequireFns.size > 0) {
+        const visitRequires = (node) => {
+            if (!node || typeof node !== 'object') return;
+            if (
+                node.type === 'CallExpression'
+                && (
+                    (node.callee?.type === 'Identifier' && boundCreateRequireFns.has(node.callee.name))
+                    || (
+                        node.callee?.type === 'MemberExpression'
+                        && !node.callee.computed
+                        && node.callee.object?.type === 'Identifier'
+                        && boundCreateRequireFns.has(node.callee.object.name)
+                        && node.callee.property?.type === 'Identifier'
+                        && node.callee.property.name === 'resolve'
+                    )
+                )
+                && isRelativePathLiteral(node.arguments[0])
+            ) {
+                relativeRequireLines.push(node.loc?.start?.line ?? '?');
+            }
+            for (const [key, value] of Object.entries(node)) {
+                if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
+                if (Array.isArray(value)) {
+                    for (const child of value) {
+                        if (child && typeof child.type === 'string') visitRequires(child);
+                    }
+                } else if (value && typeof value.type === 'string') {
+                    visitRequires(value);
+                }
+            }
+        };
+        visitRequires(ast);
+    }
 
     if (unsafeLines.length > 0) {
         const lineList = [...new Set(unsafeLines)].join(', ');
         throw new Error(
             `Mobile server bundle rejected module-relative import.meta usage in ${relPath} (line ${lineList}). `
             + 'Bundled server chunks are flattened under src/, so relative import.meta paths break at runtime. '
+            + 'Anchor paths on serverDirectory from src/server-directory.js (or reuse packageJson from src/util/version-detect.js).',
+        );
+    }
+
+    if (relativeRequireLines.length > 0) {
+        const lineList = [...new Set(relativeRequireLines)].join(', ');
+        throw new Error(
+            `Mobile server bundle rejected relative createRequire(import.meta.url) path in ${relPath} (line ${lineList}). `
+            + 'Bundled server chunks are flattened under src/, so relative require paths break at runtime. '
             + 'Anchor paths on serverDirectory from src/server-directory.js (or reuse packageJson from src/util/version-detect.js).',
         );
     }
