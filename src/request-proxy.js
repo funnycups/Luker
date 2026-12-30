@@ -1,7 +1,6 @@
 import process from 'node:process';
 import http from 'node:http';
 import https from 'node:https';
-import net from 'node:net';
 import { Agent } from 'agent-base';
 import ipaddr from 'ipaddr.js';
 import { ProxyAgent, proxies } from 'proxy-agent';
@@ -106,11 +105,11 @@ function resolveRequestTargetAuthority(req, opts) {
     return `localhost${fallbackPort}`;
 }
 
-// `http-proxy-agent` resolves `new URL(req.path, base)`, which interprets leading
-// `//host/...` paths as scheme-relative authority overrides, trusts `req.getHeader('host')`
-// over socket dial options, and skips `setRequestProps` on direct `connect()` calls when
-// `req.path` contains `://`. Wrap the lazy HTTP proxy loader so every `ProxyAgent`,
-// `PacProxyAgent`, and `GuardedHttpAgent` consumer preserves the true target authority and TLS SNI.
+// `http-proxy-agent` trusts `req.getHeader('host')` over socket dial options
+// and skips `setRequestProps` on direct `connect()` calls when `req.path`
+// contains `://` (for example in query parameters). Wrap the lazy HTTP proxy
+// loader so every `ProxyAgent` and `GuardedHttpAgent` consumer preserves the
+// true target authority.
 const rawHttpProxyAgentLoader = proxies.http[0];
 let normalizedHttpProxyAgentPromise = null;
 function loadNormalizedHttpProxyAgent() {
@@ -120,19 +119,6 @@ function loadNormalizedHttpProxyAgent() {
                 constructor(uri, opts) {
                     super(uri, opts);
                     this.preparedRequests = new WeakSet();
-                    if (
-                        this.proxy?.protocol === 'https:'
-                        && this.connectOpts
-                        && this.connectOpts.servername === undefined
-                        && typeof this.connectOpts.host === 'string'
-                        && this.connectOpts.host
-                        && !net.isIP(this.connectOpts.host)
-                    ) {
-                        this.connectOpts = {
-                            ...this.connectOpts,
-                            servername: this.connectOpts.host,
-                        };
-                    }
                 }
 
                 setRequestProps(req, opts) {
@@ -183,37 +169,11 @@ for (const proto of ['http', 'https']) {
     }
 }
 
-// `socks-proxy-agent` reads WHATWG `url.hostname` without stripping surrounding
-// `[...]` brackets on IPv6 literals, causing `SocksClient` to fail DNS lookup with
-// `ENOTFOUND [::1]`. Wrap the lazy SOCKS agent loader once so every `ProxyAgent`
-// and `GuardedHttpAgent` consumer unbrackets IPv6 SOCKS proxy hosts cleanly.
-const rawSocksAgentLoader = proxies.socks[0];
-let normalizedSocksProxyAgentPromise = null;
-function loadNormalizedSocksProxyAgent() {
-    if (!normalizedSocksProxyAgentPromise) {
-        normalizedSocksProxyAgentPromise = rawSocksAgentLoader().then((SocksProxyAgent) => (
-            class NormalizedSocksProxyAgent extends SocksProxyAgent {
-                constructor(uri, opts) {
-                    super(uri, opts);
-                    if (typeof this.proxy?.host === 'string') {
-                        this.proxy.host = this.proxy.host.replace(/^\[|\]$/g, '');
-                    }
-                }
-            }
-        ));
-    }
-    return normalizedSocksProxyAgentPromise;
-}
-for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
-    if (Object.hasOwn(proxies, proto)) {
-        proxies[proto] = [loadNormalizedSocksProxyAgent, loadNormalizedSocksProxyAgent];
-    }
-}
-
-// `ProxyAgent.prototype.connect` builds `new URL(req.path, `${protocol}//${host}`)`,
-// which throws `ERR_INVALID_URL` or smuggles a spoofed authority into `getProxyForUrl`
-// when `req.path` starts with `//` or `Host` differs from the socket dial options.
-// Construct the target URL from the actual socket dial authority and normalized origin path.
+// `ProxyAgent.prototype.connect` derives the proxy-lookup authority from
+// `req.getHeader('host')` instead of socket dial options and checks `upgrade`
+// case-sensitively. Construct the target URL from the actual socket dial
+// authority and normalized origin path so spoofed `Host` headers cannot bypass
+// loopback or routing rules.
 class NormalizedProxyAgent extends ProxyAgent {
     async connect(req, opts) {
         const { secureEndpoint } = opts;

@@ -3,7 +3,12 @@
         {
             "displayName": "unit",
             "testEnvironment": "<rootDir>/harness/jest-environment.js",
-            "transform": {},
+            "transform": {
+                "node_modules[/\\\\]pac-proxy-agent[/\\\\]dist[/\\\\]index\\.js$": "<rootDir>/util/jest-import-meta-resolve-transform.cjs"
+            },
+            "transformIgnorePatterns": [
+                "node_modules[/\\\\](?!pac-proxy-agent[/\\\\])"
+            ],
             "setupFiles": [
                 "<rootDir>/harness/jest-profile-unit.js",
                 "<rootDir>/jest.setup.js"
@@ -39,7 +44,12 @@
         {
             "displayName": "native",
             "testEnvironment": "<rootDir>/harness/jest-environment.js",
-            "transform": {},
+            "transform": {
+                "node_modules[/\\\\]pac-proxy-agent[/\\\\]dist[/\\\\]index\\.js$": "<rootDir>/util/jest-import-meta-resolve-transform.cjs"
+            },
+            "transformIgnorePatterns": [
+                "node_modules[/\\\\](?!pac-proxy-agent[/\\\\])"
+            ],
             "setupFiles": [
                 "<rootDir>/harness/jest-profile-native.js",
                 "<rootDir>/jest.setup.js"
@@ -69,7 +79,12 @@
         {
             "displayName": "storage-local",
             "testEnvironment": "<rootDir>/harness/jest-environment.js",
-            "transform": {},
+            "transform": {
+                "node_modules[/\\\\]pac-proxy-agent[/\\\\]dist[/\\\\]index\\.js$": "<rootDir>/util/jest-import-meta-resolve-transform.cjs"
+            },
+            "transformIgnorePatterns": [
+                "node_modules[/\\\\](?!pac-proxy-agent[/\\\\])"
+            ],
             "setupFiles": [
                 "<rootDir>/harness/jest-profile-storage-local.js",
                 "<rootDir>/jest.setup.js"
@@ -113,7 +128,12 @@
         {
             "displayName": "storage-sql",
             "testEnvironment": "<rootDir>/harness/jest-environment.js",
-            "transform": {},
+            "transform": {
+                "node_modules[/\\\\]pac-proxy-agent[/\\\\]dist[/\\\\]index\\.js$": "<rootDir>/util/jest-import-meta-resolve-transform.cjs"
+            },
+            "transformIgnorePatterns": [
+                "node_modules[/\\\\](?!pac-proxy-agent[/\\\\])"
+            ],
             "setupFiles": [
                 "<rootDir>/harness/jest-profile-storage-sql.js",
                 "<rootDir>/jest.setup.js"

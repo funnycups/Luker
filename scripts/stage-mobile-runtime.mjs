@@ -235,6 +235,7 @@ const MOBILE_PACKAGE_JSON_ONLY_PACKAGES = new Set([
 const JITLESS_PRUNED_PACKAGES = new Set([
     'sillytavern-transformers',
     'onnxruntime-web',
+    'quickjs-wasi',
     'onnx-proto',
     'protobufjs',
     'jimp',

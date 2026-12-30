@@ -7,6 +7,10 @@ export default class ManagedTestEnvironment extends TestEnvironment {
     constructor(config, context) {
         super(config, context);
         this.global.__lukerJestManagedEnvironment = true;
+        // Jest 29's VM module loader populates `import.meta.url` but omits
+        // `import.meta.resolve`, which ESM dependencies such as `pac-proxy-agent`
+        // call at module evaluation time. Expose Node's native resolver.
+        this.global.__lukerImportMetaResolve = (specifier, parent) => import.meta.resolve(specifier, parent);
     }
 
     async handleTestEvent(event, state) {

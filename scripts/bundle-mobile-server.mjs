@@ -45,9 +45,9 @@ export const JITLESS_MOBILE_TARGETS = new Set(['ios', 'harmony']);
  * Packages kept external on every mobile target because they either serve
  * static assets directly from `node_modules/` (`katex`, `tiktoken`,
  * `@agnai/*`), load runtime data files via `createRequire` / `__dirname`
- * (`tiktoken`, `js-tiktoken`, `gpt-3-encoder`, `yargs`, `write-file-atomic`,
- * `@tootallnate/quickjs-emscripten`), or are build/native packages never
- * executed on mobile (`better-sqlite3`, `webpack`, `terser`, etc.).
+ * (`tiktoken`, `js-tiktoken`, `gpt-3-encoder`, `yargs`, `write-file-atomic`),
+ * or are build/native packages never executed on mobile (`better-sqlite3`,
+ * `webpack`, `terser`, etc.).
  */
 export const ALWAYS_EXTERNAL_PACKAGES = Object.freeze([
     'tiktoken',
@@ -58,7 +58,6 @@ export const ALWAYS_EXTERNAL_PACKAGES = Object.freeze([
     'write-file-atomic',
     'gpt-3-encoder',
     'yargs',
-    '@tootallnate/quickjs-emscripten',
 ]);
 
 /**
@@ -92,6 +91,7 @@ export const MOBILE_EXCLUDED_EXTERNAL_PACKAGES = Object.freeze([
 export const WASM_RUNTIME_EXTERNAL_PACKAGES = Object.freeze([
     'sillytavern-transformers',
     'onnxruntime-web',
+    'quickjs-wasi',
     '@jimp/wasm-webp',
     '@jimp/wasm-png',
     '@jimp/wasm-jpeg',
