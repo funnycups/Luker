@@ -4,6 +4,11 @@ import path from 'node:path';
 import express from 'express';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
+import {
+    PRIVATE_REVALIDATE_CACHE_CONTROL,
+    buildPrivateFileEtag,
+    getRequestAccountScope,
+} from '../http-resource-cache.js';
 import { tryServeImageVariant } from '../media/image-variants.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
@@ -27,8 +32,13 @@ function createRouteHandler(directoryFn, { imageVariantScope = null } = {}) {
             if (!isPathUnderParent(directory, path.resolve(fullPath))) {
                 return res.sendStatus(403);
             }
-            const exists = fs.existsSync(fullPath);
-            if (!exists) {
+            let stat;
+            try {
+                stat = await fs.promises.stat(fullPath);
+            } catch {
+                return res.sendStatus(404);
+            }
+            if (!stat.isFile()) {
                 return res.sendStatus(404);
             }
 
@@ -44,7 +54,15 @@ function createRouteHandler(directoryFn, { imageVariantScope = null } = {}) {
             }
 
             if (!res.getHeader('Cache-Control')) {
-                res.setHeader('Cache-Control', 'private, no-cache');
+                res.setHeader('Cache-Control', PRIVATE_REVALIDATE_CACHE_CONTROL);
+            }
+            if (!res.getHeader('ETag')) {
+                res.setHeader('ETag', buildPrivateFileEtag({
+                    accountScope: getRequestAccountScope(req),
+                    mtimeMs: stat.mtimeMs,
+                    size: stat.size,
+                    discriminator: 'static',
+                }));
             }
             setUserFileHeaders(filePath, res);
             return res.sendFile(filePath, { root: directory });

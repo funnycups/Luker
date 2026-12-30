@@ -11,9 +11,15 @@ import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getThumbnailResolution, isAnimatedWebP, isAnimatedApng, thumbnailDimensions as dimensions } from './image-metadata.js';
 import {
+    PRIVATE_REVALIDATE_CACHE_CONTROL,
+    buildPrivateFileEtag,
+    getRequestAccountScope,
+} from '../http-resource-cache.js';
+import {
     acceptsWebp,
     getWebpQuality,
     isFileWebpMagic,
+    isIfNoneMatchHit,
     isImageVariantsEnabled,
     tryServeCachedThumbnailWebp,
 } from '../media/image-variants.js';
@@ -306,19 +312,42 @@ publicRouter.get('/', async function (request, response) {
             return response.sendStatus(400);
         }
 
-        response.setHeader('Cache-Control', 'private, no-cache');
-        response.setHeader('Vary', 'Cookie, Accept');
+        response.setHeader('Cache-Control', PRIVATE_REVALIDATE_CACHE_CONTROL);
+        response.setHeader('Vary', 'Accept');
+        const accountScope = getRequestAccountScope(request);
 
         const serveOriginal = () => {
             const folder = getOriginalFolder(request.user.directories, type);
             const pathToOriginalFile = resolvePathWithinParent(folder, rawFile);
             if (!pathToOriginalFile) return response.sendStatus(403);
-            if (!fs.existsSync(pathToOriginalFile)) return response.sendStatus(404);
+            let stat;
+            try {
+                stat = fs.statSync(pathToOriginalFile);
+            } catch {
+                return response.sendStatus(404);
+            }
+            if (!stat.isFile()) return response.sendStatus(404);
             if (type === 'avatar' && path.extname(pathToOriginalFile).toLowerCase() === '.png') {
+                const etag = buildPrivateFileEtag({
+                    accountScope,
+                    mtimeMs: stat.mtimeMs,
+                    size: stat.size,
+                    discriminator: 'orig-png',
+                });
+                response.setHeader('ETag', etag);
+                if (isIfNoneMatchHit(request.headers['if-none-match'], etag)) {
+                    return response.status(304).end();
+                }
                 const image = stripCharacterMetadata(fs.readFileSync(pathToOriginalFile));
                 response.setHeader('Content-Type', 'image/png');
                 return response.send(image);
             }
+            response.setHeader('ETag', buildPrivateFileEtag({
+                accountScope,
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+                discriminator: 'orig',
+            }));
             return response.sendFile(pathToOriginalFile);
         };
 
@@ -354,6 +383,13 @@ publicRouter.get('/', async function (request, response) {
 
         if (fs.existsSync(pathToCachedFile)) {
             if (await isFileWebpMagic(pathToCachedFile)) {
+                const stat = await fs.promises.stat(pathToCachedFile);
+                response.setHeader('ETag', buildPrivateFileEtag({
+                    accountScope,
+                    mtimeMs: stat.mtimeMs,
+                    size: stat.size,
+                    discriminator: 'thumb-webp',
+                }));
                 response.setHeader('Content-Type', 'image/webp');
                 return response.sendFile(pathToCachedFile, { dotfiles: 'allow' });
             }
@@ -376,6 +412,13 @@ publicRouter.get('/', async function (request, response) {
                 }
             }
 
+            const stat = await fs.promises.stat(pathToCachedFile);
+            response.setHeader('ETag', buildPrivateFileEtag({
+                accountScope,
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+                discriminator: 'thumb-raw',
+            }));
             return response.sendFile(pathToCachedFile, { dotfiles: 'allow' });
         }
 

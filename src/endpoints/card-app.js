@@ -13,6 +13,11 @@ import {
     packCardAppFiles,
     resolveSafeCardAppPath,
 } from '../characters/card-app-files.js';
+import {
+    PRIVATE_REVALIDATE_CACHE_CONTROL,
+    buildPrivateFileEtag,
+    getRequestAccountScope,
+} from '../http-resource-cache.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import {
@@ -29,8 +34,7 @@ export const router = express.Router();
 // whole origin cache. The entry module still carries its activation URL.
 router.use((request, response, next) => {
     if (request.method === 'GET') {
-        response.setHeader('Cache-Control', 'private, no-cache, max-age=1');
-        response.setHeader('Vary', 'Cookie');
+        response.setHeader('Cache-Control', PRIVATE_REVALIDATE_CACHE_CONTROL);
     }
     next();
 });
@@ -414,10 +418,22 @@ router.get('/:charId/*', (request, response) => {
             return response.status(400).json({ error: 'Invalid file path' });
         }
 
-        if (!fs.existsSync(fullPath)) {
+        let stat;
+        try {
+            stat = fs.statSync(fullPath);
+        } catch {
+            return response.sendStatus(404);
+        }
+        if (!stat.isFile()) {
             return response.sendStatus(404);
         }
 
+        response.setHeader('ETag', buildPrivateFileEtag({
+            accountScope: getRequestAccountScope(request),
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            discriminator: 'card-app',
+        }));
         const contentType = mime.lookup(fullPath) || 'application/octet-stream';
         response.setHeader('Content-Type', contentType);
         return response.sendFile(fullPath);

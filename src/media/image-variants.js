@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { imageSize as sizeOf } from 'image-size';
 
+import { getRequestAccountScope } from '../http-resource-cache.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getConfigValue } from '../util.js';
@@ -217,17 +218,22 @@ export function acceptsWebp(acceptHeader) {
  * @param {number | null} params.widthBucket Snapped target width bucket or null for original width
  * @param {'webp' | 'jpeg' | 'png'} params.format Output format
  * @param {number} params.quality Encoder quality (0 for lossless PNG)
+ * @param {string} [params.accountScope] Authenticated account scope discriminator
  * @returns {string}
  */
-export function buildVariantEtag({ mtimeMs, size, widthBucket, format, quality }) {
-    const key = [
+export function buildVariantEtag({ mtimeMs, size, widthBucket, format, quality, accountScope = '' }) {
+    const parts = [
         VARIANT_ETAG_VERSION,
         String(mtimeMs),
         String(size),
         widthBucket === null || widthBucket === undefined ? 'orig' : String(widthBucket),
         String(format),
         format === 'png' ? '0' : String(quality),
-    ].join('|');
+    ];
+    if (accountScope) {
+        parts.push(String(accountScope));
+    }
+    const key = parts.join('|');
     const digest = crypto.createHash('sha256').update(key).digest('base64url');
     return `"${VARIANT_ETAG_VERSION}-${digest}"`;
 }
@@ -514,6 +520,7 @@ export async function tryServeImageVariant(req, res, { fullPath, relPath = '', s
         widthBucket,
         format: targetFormat,
         quality,
+        accountScope: getRequestAccountScope(req),
     });
 
     if (isIfNoneMatchHit(req.headers?.['if-none-match'], etag)) {
@@ -611,6 +618,7 @@ export async function tryServeCachedThumbnailWebp(req, res, cachedThumbPath, { q
         widthBucket: null,
         format: 'webp',
         quality,
+        accountScope: getRequestAccountScope(req),
     });
 
     if (isIfNoneMatchHit(req.headers?.['if-none-match'], etag)) {

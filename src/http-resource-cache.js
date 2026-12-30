@@ -2,6 +2,51 @@ import crypto from 'node:crypto';
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
+/**
+ * `no-cache` requires validation before each reuse; `max-age=1` is the
+ * positive freshness bound Chromium needs in order to retain the entry.
+ */
+export const PRIVATE_REVALIDATE_CACHE_CONTROL = 'private, no-cache, max-age=1';
+
+/**
+ * Derives a stable account discriminator for private HTTP validators without
+ * relying on `Vary: Cookie` (which breaks on session-touch cookie refreshes).
+ * @param {import('express').Request} request
+ * @returns {string}
+ */
+export function getRequestAccountScope(request) {
+    const handle = String(request?.user?.profile?.handle || '').trim();
+    if (handle) {
+        return `handle:${handle}`;
+    }
+    const root = String(request?.user?.directories?.root || '').trim();
+    if (root) {
+        return `root:${root}`;
+    }
+    return '';
+}
+
+/**
+ * Computes a deterministic strong ETag scoped to the authenticated account and
+ * file stat so account switches never collide on identical file size/mtime.
+ * @param {object} params
+ * @param {string} params.accountScope
+ * @param {number} params.mtimeMs
+ * @param {number} params.size
+ * @param {string} [params.discriminator]
+ * @returns {string}
+ */
+export function buildPrivateFileEtag({ accountScope, mtimeMs, size, discriminator = '' }) {
+    const key = [
+        String(accountScope || ''),
+        String(mtimeMs),
+        String(size),
+        String(discriminator || ''),
+    ].join('|');
+    const digest = crypto.createHash('sha256').update(key).digest('base64url');
+    return `"pf1-${digest}"`;
+}
+
 function derivedRepresentationKey(account, resource) {
     return `repr:${account}\0${resource}`;
 }
@@ -71,9 +116,7 @@ export function sendPrivateRepresentation(request, response, representation) {
         return forbidden;
     }
 
-    // no-cache requires validation before each reuse; max-age=1 is the
-    // positive freshness bound Chromium needs in order to retain the entry.
-    response.set('Cache-Control', 'private, no-cache, max-age=1');
+    response.set('Cache-Control', PRIVATE_REVALIDATE_CACHE_CONTROL);
     response.set('Content-Type', representation.contentType);
     response.set('ETag', representation.etag);
     return response.send(representation.text);
@@ -176,9 +219,7 @@ export function sendJsonResource(request, response, { resource, value, cacheEntr
         cacheEntry,
     });
 
-    // no-cache requires validation before each reuse; max-age=1 is the
-    // positive freshness bound Chromium needs in order to retain the entry.
-    response.set('Cache-Control', 'private, no-cache, max-age=1');
+    response.set('Cache-Control', PRIVATE_REVALIDATE_CACHE_CONTROL);
     response.set('ETag', etag);
 
     if (request.fresh) {

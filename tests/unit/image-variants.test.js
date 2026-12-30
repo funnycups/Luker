@@ -175,6 +175,10 @@ describe('src/media/image-variants.js pure helpers', () => {
         expect(buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: null, format: 'webp', quality: 84 })).not.toBe(base);
         expect(buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'jpeg', quality: 84 })).not.toBe(base);
         expect(buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'webp', quality: 90 })).not.toBe(base);
+        const alice = buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'webp', quality: 84, accountScope: 'handle:alice' });
+        const bob = buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'webp', quality: 84, accountScope: 'handle:bob' });
+        expect(alice).not.toBe(base);
+        expect(alice).not.toBe(bob);
     });
 
     test('getWebpQuality reads default config and clamps out-of-range env overrides', () => {
@@ -509,7 +513,7 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         }
     });
 
-    test('defaults thumbnails to WebP with ETag 304 validation, preserves jpg negotiation, and uses negotiated caching for Firefox', async () => {
+    test('defaults thumbnails to WebP with ETag 304 validation, preserves jpg negotiation, and uses account-scoped ETags without Vary: Cookie', async () => {
         const firefoxUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0';
 
         // Default config (thumbnails.format=webp): creates and serves WebP cache directly with 304 support.
@@ -521,10 +525,9 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .parse(binaryParser)
             .expect(200);
         expect(defaultThumb.headers['content-type']).toMatch(/^image\/webp\b/);
-        expect(defaultThumb.headers['cache-control']).toBe('private, no-cache');
-        expect(defaultThumb.headers.vary).toMatch(/\bCookie\b/i);
-        expect(defaultThumb.headers.vary).toMatch(/\bAccept\b/i);
-        expect(defaultThumb.headers.etag).toBeTruthy();
+        expect(defaultThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
+        expect(defaultThumb.headers.vary).toBe('Accept');
+        expect(defaultThumb.headers.etag).toMatch(/^"pf1-/);
         const cachedDefaultBytes = fs.readFileSync(path.join(directories.thumbnailsAvatar, 'hero.png'));
         expect(isWebpBuffer(cachedDefaultBytes)).toBe(true);
         expect(defaultThumb.body.equals(cachedDefaultBytes)).toBe(true);
@@ -536,21 +539,49 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .set('If-None-Match', defaultThumb.headers.etag)
             .expect(304);
 
-        // Static user files (including non-variant /characters/*) also use private negotiated caching for Firefox.
+        // Static user files (including non-variant /characters/*) also use private negotiated caching with account-scoped ETags.
         const staticChar = await request(app)
             .get('/characters/hero.png')
             .set('User-Agent', firefoxUa)
             .buffer(true)
             .parse(binaryParser)
             .expect(200);
-        expect(staticChar.headers['cache-control']).toBe('private, no-cache');
-        expect(staticChar.headers.etag).toBeTruthy();
+        expect(staticChar.headers['cache-control']).toBe('private, no-cache, max-age=1');
+        expect(staticChar.headers.etag).toMatch(/^"pf1-/);
 
         await request(app)
             .get('/characters/hero.png')
             .set('User-Agent', firefoxUa)
             .set('If-None-Match', staticChar.headers.etag)
             .expect(304);
+
+        // Account switches produce distinct ETags even when underlying file stats match, preventing cross-account 304 reuse.
+        let activeHandle = 'alice';
+        const multiUserApp = express();
+        multiUserApp.use((req, _res, next) => {
+            req.user = { profile: { handle: activeHandle }, directories };
+            next();
+        });
+        multiUserApp.use('/', staticRouter);
+        multiUserApp.use('/thumbnail', thumbnailsRouter);
+
+        const aliceThumb = await request(multiUserApp)
+            .get('/thumbnail?type=avatar&file=hero.png')
+            .set('Accept', 'image/webp')
+            .buffer(true)
+            .parse(binaryParser)
+            .expect(200);
+        expect(aliceThumb.headers.vary).toBe('Accept');
+
+        activeHandle = 'bob';
+        const bobThumb = await request(multiUserApp)
+            .get('/thumbnail?type=avatar&file=hero.png')
+            .set('Accept', 'image/webp')
+            .set('If-None-Match', aliceThumb.headers.etag)
+            .buffer(true)
+            .parse(binaryParser)
+            .expect(200);
+        expect(bobThumb.headers.etag).not.toBe(aliceThumb.headers.etag);
 
         // Configured thumbnails.format=jpg writes JPEG cache and still negotiates WebP on Accept / ?fmt=webp with 304 support.
         const prevFmt = process.env.LUKER_THUMBNAILS_FORMAT;
@@ -568,7 +599,7 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
                 .buffer(true)
                 .parse(binaryParser)
                 .expect(200);
-            expect(jpgThumb.headers['cache-control']).toBe('private, no-cache');
+            expect(jpgThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
             expect(sniffNativeImageFormat(jpgThumb.body)).toBe('jpeg');
 
             const webpThumb = await request(app)
@@ -578,7 +609,8 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
                 .parse(binaryParser)
                 .expect(200);
             expect(webpThumb.headers['content-type']).toMatch(/^image\/webp\b/);
-            expect(webpThumb.headers['cache-control']).toBe('private, no-cache');
+            expect(webpThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
+            expect(webpThumb.headers.vary).toBe('Accept');
             expect(isWebpBuffer(webpThumb.body)).toBe(true);
             expect(webpThumb.headers.etag).toMatch(/^"iv1-/);
 
