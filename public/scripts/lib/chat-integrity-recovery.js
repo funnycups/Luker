@@ -431,7 +431,7 @@ export function createChatIntegrityStore({ getActiveTarget, getLiveChatMetadata,
         if (!nextIntegrity) {
             return;
         }
-        if (metadata && typeof metadata === 'object') {
+        if (metadata && typeof metadata === 'object' && metadata !== getLiveChatMetadata()) {
             metadata.integrity = nextIntegrity;
         }
         if (target?.is_group) {

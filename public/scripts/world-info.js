@@ -1,6 +1,7 @@
 import { Fuse } from '../lib.js';
 
-import { animation_duration, saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot } from '../script.js';
+import { animation_duration, saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot, isChatTransitionInProgress } from '../script.js';
+import { getChatStateTargetKey } from './lib/chat-integrity-recovery.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
@@ -8712,6 +8713,14 @@ export async function renameWorldInfo(name, data) {
             activeChat = { isGroup: false, avatarUrl: characters[this_chid].avatar, chatFile };
         }
     }
+    const expectedActiveChatTarget = activeChat
+        ? resolveChatStateTarget(
+            activeChat.isGroup
+                ? { is_group: true, id: activeChat.chatFile }
+                : { is_group: false, avatar_url: activeChat.avatarUrl, file_name: activeChat.chatFile },
+        )
+        : null;
+    const expectedActiveChatTargetKey = getChatStateTargetKey(expectedActiveChatTarget);
 
     const headers = createIdempotencyHeaders(getRequestHeaders());
     await flushPendingSettingsSave();
@@ -8785,10 +8794,17 @@ export async function renameWorldInfo(name, data) {
         await saveMetadata();
     }
 
-    if (typeof result.activeChatIntegrity === 'string' && result.activeChatIntegrity.trim()) {
-        const activeChatTarget = resolveChatStateTarget();
-        applyIntegrityFromWritePayloadToTarget({ integrity: result.activeChatIntegrity }, activeChatTarget, chat_metadata);
-        seedChatMetadataSnapshot(activeChatTarget, chat_metadata);
+    if (
+        typeof result.activeChatIntegrity === 'string'
+        && result.activeChatIntegrity.trim()
+        && expectedActiveChatTarget
+        && !isChatTransitionInProgress()
+        && getChatStateTargetKey(resolveChatStateTarget()) === expectedActiveChatTargetKey
+    ) {
+        applyIntegrityFromWritePayloadToTarget({ integrity: result.activeChatIntegrity }, expectedActiveChatTarget, null);
+        if (typeof chat_metadata?.integrity === 'string' && chat_metadata.integrity.trim()) {
+            seedChatMetadataSnapshot(expectedActiveChatTarget, chat_metadata);
+        }
     }
 
     retargetDedicatedPersonaLorebooks(canonicalOldName, canonicalNewName);

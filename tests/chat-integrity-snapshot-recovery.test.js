@@ -84,17 +84,28 @@ describe('chat integrity snapshot & conflict recovery primitives', () => {
     });
 
     test('half-open integrity protection: late writes cannot re-authorize empty live integrity and empty live integrity never strips queued token', () => {
-        const liveMetadata = {};
+        let activeTarget = soloTarget;
+        let liveMetadata = {};
         const store = createChatIntegrityStore({
-            getActiveTarget: () => soloTarget,
+            getActiveTarget: () => activeTarget,
             getLiveChatMetadata: () => liveMetadata,
         });
 
-        // Late write acknowledgement must NOT re-authorize half-open chat
+        // Late write acknowledgement must NOT re-authorize half-open chat, even when callers pass live chat_metadata directly
         store.applyIntegrityFromWritePayloadToTarget({ integrity: 'tok-late' }, soloTarget, null);
         expect(liveMetadata.integrity).toBeUndefined();
+        store.applyIntegrityFromWritePayloadToTarget({ integrity: 'tok-late' }, soloTarget, liveMetadata);
+        expect(liveMetadata.integrity).toBeUndefined();
+
+        // Stale target write must NOT clobber the active chat's live integrity even when passed live chat_metadata
+        activeTarget = branchTarget;
+        liveMetadata = { integrity: 'tok-branch' };
+        store.applyIntegrityFromWritePayloadToTarget({ integrity: 'tok-solo-stale' }, soloTarget, liveMetadata);
+        expect(liveMetadata.integrity).toBe('tok-branch');
 
         // Queued write's captured token must NOT be stripped when live integrity is empty
+        activeTarget = soloTarget;
+        liveMetadata = {};
         const queuedMeta = { integrity: 'tok-captured', note: 'queued' };
         store.refreshSnapshotIntegrityFromActiveLive(soloTarget, queuedMeta);
         expect(queuedMeta.integrity).toBe('tok-captured');
