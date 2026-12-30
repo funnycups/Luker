@@ -1,24 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Minimal inline stylesheet for Workbench's host-page entry points (topbar
-// drawer icon and native character/world/preset toolbar AI buttons). Keeps
-// the full workbench/style.css stylesheet unloaded until the Workbench app
-// itself is mounted.
+// Minimal inline stylesheet for Workbench's host-page entry buttons (native
+// character/world/preset toolbar AI buttons). Keeps the full workbench/style.css
+// stylesheet unloaded until the Workbench app itself is mounted. The topbar
+// drawer entry inherits the host `.drawer` / `.drawer-toggle` rules directly so
+// custom themes control topbar flex distribution and stacking uniformly.
 
 const WORKBENCH_ENTRY_CSS_ID = 'luker-workbench-entry-css';
 
 const WORKBENCH_ENTRY_CSS = `
-#top-settings-holder .wb-topbar-drawer {
-    flex: 0 1 auto;
-    width: 100%;
-    min-width: 0;
-}
-#top-settings-holder .wb-topbar-drawer > .drawer-header {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-}
 .wb-native-ai-btn {
     display: inline-flex;
     align-items: center;

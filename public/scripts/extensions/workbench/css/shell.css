@@ -361,18 +361,7 @@
 /* Host toastr notifications must stay visible above the Workbench window. */
 body.wb-win-open #toast-container { z-index: 2147483000; }
 
-/* 原生顶栏图标与角色卡/世界书「AI 帮改」直达按钮样式（与原生 .drawer 保持同权等分，兼容 390px 窄屏） */
-#top-settings-holder .wb-topbar-drawer {
-    flex: 0 1 auto;
-    width: 100%;
-    min-width: 0;
-}
-#top-settings-holder .wb-topbar-drawer > .drawer-header {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-}
+/* Native character/world/preset toolbar AI buttons (topbar entry inherits host .drawer/.drawer-toggle rules). */
 .wb-native-ai-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
     padding: 0 7px; font-size: 12px; font-weight: 600; white-space: nowrap;

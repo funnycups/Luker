@@ -30,6 +30,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed virtual filesystem undo coverage for newly created chats, character and chat renames, mixed text and binary CardApp files, and empty Memory Graph edge logs, alongside live browser cache rehydration for Moving UI, character sprites, persona avatars, extension skills, and chat settings deltas.
 - Added automatic `stderr` update notices and `env` version diagnostics in `luker-cli` and MCP when the local CLI is older than the connected server or installed harness skills lag behind the CLI package.
 - Fixed saved PAT origin isolation, loopback multi-user and BasicAuth login fallback, header clearing without re-login, and strict subcommand validation in `luker-cli`.
+- Fixed the Workbench top bar entry hiding top bar icons under custom themes with evenly distributed or layered top bar layouts.
 
 </details>
 

@@ -145,7 +145,7 @@ function addTopbarButton() {
     drawer.id = TOPBAR_HOLDER_ID;
     drawer.className = 'drawer wb-topbar-drawer';
     const header = document.createElement('div');
-    header.className = 'drawer-header';
+    header.className = 'drawer-toggle drawer-header';
     const btn = document.createElement('div');
     btn.id = TOPBAR_DRAWER_ID;
     btn.className = 'drawer-icon fa-solid fa-table-columns fa-fw closedIcon';
@@ -154,7 +154,7 @@ function addTopbarButton() {
     const tip = entryI18n('Workbench');
     btn.title = tip;
     btn.setAttribute('aria-label', tip);
-    bindActivate(btn, () => toggle());
+    bindActivate(header, () => toggle());
     header.appendChild(btn);
     drawer.appendChild(header);
     holder.appendChild(drawer);
