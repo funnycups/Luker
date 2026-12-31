@@ -8751,7 +8751,21 @@ function normalizePromptsForUnsavedCheck(prompts) {
         return [];
     }
 
-    return prompts
+    const defaultPrompts = Array.isArray(chatCompletionDefaultPrompts?.prompts)
+        ? chatCompletionDefaultPrompts.prompts
+        : [];
+    const effectivePrompts = prompts.length === 0
+        ? defaultPrompts
+        : [
+            ...prompts,
+            ...defaultPrompts.filter(defaultPrompt =>
+                typeof defaultPrompt?.identifier === 'string'
+                && defaultPrompt.identifier.length > 0
+                && !prompts.some(prompt => prompt?.identifier === defaultPrompt.identifier),
+            ),
+        ];
+
+    return effectivePrompts
         .map((prompt, index) => normalizePromptEntryForUnsavedCheck(prompt, index))
         .filter(prompt => prompt.identifier.length > 0)
         .sort((a, b) => {
