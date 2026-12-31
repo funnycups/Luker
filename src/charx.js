@@ -1,10 +1,130 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import _ from 'lodash';
 import sanitize from 'sanitize-filename';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
-import { extractFileFromZipBuffer, extractFilesFromZipBuffer, normalizeZipEntryPath, ensureDirectory } from './util.js';
+import { normalizeZipEntryPath, ensureDirectory } from './util.js';
+import {
+    DEFAULT_MAX_ZIP_ENTRY_BYTES,
+    ZIP_METADATA_MAX_BYTES,
+    extractFileFromZipBuffer,
+    readZipStreamToBuffer,
+    streamZipEntries,
+    streamZipEntryToFile,
+} from './util/zip.js';
 import { DEFAULT_AVATAR_PATH, IMPORT_IMAGE_EXTENSIONS } from './constants.js';
+
+const CHARX_STAGED_STORE = Symbol('charxStagedStore');
+
+/**
+ * Disk-backed asset map returned by `CharXParser.parse()` so large CharX image
+ * archives stream directly to temporary files one entry at a time instead of
+ * holding every extracted asset in process RAM simultaneously.
+ *
+ * Implements `Map`'s read interface on demand for callers that inspect entries,
+ * while `persistCharXAssets` copies staged files directly into place and deletes
+ * the staging directory in a `finally` block.
+ */
+class StagedCharXAssetsMap extends Map {
+    /** @type {string} */
+    #stagingDir;
+    /** @type {Map<string, string>} */
+    #stagedPaths;
+    #cleanedUp = false;
+
+    /**
+     * @param {string} stagingDir
+     * @param {Map<string, string>} stagedPaths
+     */
+    constructor(stagingDir, stagedPaths) {
+        super();
+        this.#stagingDir = stagingDir;
+        this.#stagedPaths = stagedPaths;
+        this[CHARX_STAGED_STORE] = {
+            getFilePath: (zipPath) => this.#stagedPaths.get(zipPath),
+            cleanup: () => this.cleanup(),
+        };
+    }
+
+    get size() {
+        return this.#stagedPaths.size;
+    }
+
+    has(key) {
+        return this.#stagedPaths.has(key);
+    }
+
+    get(key) {
+        const filePath = this.#stagedPaths.get(key);
+        if (!filePath || this.#cleanedUp) {
+            return undefined;
+        }
+        return fs.readFileSync(filePath);
+    }
+
+    keys() {
+        return this.#stagedPaths.keys();
+    }
+
+    * entries() {
+        if (this.#cleanedUp) {
+            return;
+        }
+        for (const key of this.#stagedPaths.keys()) {
+            const buf = this.get(key);
+            if (buf !== undefined) {
+                yield /** @type {[string, Buffer]} */ ([key, buf]);
+            }
+        }
+    }
+
+    * values() {
+        for (const [, buf] of this.entries()) {
+            yield buf;
+        }
+    }
+
+    [Symbol.iterator]() {
+        return this.entries();
+    }
+
+    forEach(callbackfn, thisArg) {
+        for (const [key, buf] of this.entries()) {
+            callbackfn.call(thisArg, buf, key, this);
+        }
+    }
+
+    cleanup() {
+        if (this.#cleanedUp) {
+            return;
+        }
+        this.#cleanedUp = true;
+        this.#stagedPaths.clear();
+        fs.rmSync(this.#stagingDir, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Atomically copies a staged file into `destPath` without loading its contents
+ * into the Node.js heap.
+ * @param {string} stagedPath
+ * @param {string} destPath
+ */
+function copyStagedFileAtomicSync(stagedPath, destPath) {
+    const tmpPath = path.join(
+        path.dirname(destPath),
+        `.charx-tmp-${process.pid}-${crypto.randomBytes(8).toString('hex')}`,
+    );
+    try {
+        fs.copyFileSync(stagedPath, tmpPath);
+        fs.renameSync(tmpPath, destPath);
+    } catch (err) {
+        fs.rmSync(tmpPath, { force: true });
+        throw err;
+    }
+}
 
 // 'embeded://' is intentional - RisuAI exports use this misspelling
 const CHARX_EMBEDDED_URI_PREFIXES = ['embeded://', 'embedded://', '__asset:'];
@@ -65,7 +185,9 @@ export class CharXParser {
      */
     async parse() {
         console.info('Importing from CharX');
-        const cardBuffer = await extractFileFromZipBuffer(this.#data, 'card.json');
+        const cardBuffer = await extractFileFromZipBuffer(this.#data, 'card.json', {
+            maxEntryBytes: ZIP_METADATA_MAX_BYTES,
+        });
 
         if (!cardBuffer) {
             throw new Error('Failed to extract card.json from CharX file');
@@ -81,30 +203,104 @@ export class CharXParser {
         const iconAsset = this.pickCharXIconAsset(embeddedAssets);
         const auxiliaryAssets = this.mapCharXAssetsForStorage(embeddedAssets);
 
-        const archivePaths = new Set();
-
-        if (iconAsset?.zipPath) {
-            archivePaths.add(iconAsset.zipPath);
-        }
+        const iconZipPath = iconAsset?.zipPath || null;
+        /** @type {Set<string>} */
+        const auxZipPaths = new Set();
         for (const asset of auxiliaryAssets) {
             if (asset?.zipPath) {
-                archivePaths.add(asset.zipPath);
+                auxZipPaths.add(asset.zipPath);
             }
         }
 
-        let extractedBuffers = new Map();
-        if (archivePaths.size > 0) {
-            extractedBuffers = await extractFilesFromZipBuffer(this.#data, [...archivePaths]);
+        if (!iconZipPath && auxZipPaths.size === 0) {
+            return { card, avatar: DEFAULT_AVATAR_PATH, auxiliaryAssets, extractedBuffers: new Map() };
         }
 
+        const remainingTargets = new Set(auxZipPaths);
+        if (iconZipPath) {
+            remainingTargets.add(iconZipPath);
+        }
+
+        /** @type {string | null} */
+        let stagingDir = null;
+        /** @type {Map<string, string>} */
+        const stagedPaths = new Map();
         /** @type {string|Buffer} */
         let avatar = DEFAULT_AVATAR_PATH;
-        if (iconAsset?.zipPath) {
-            const iconBuffer = extractedBuffers.get(iconAsset.zipPath);
-            if (iconBuffer) {
-                avatar = iconBuffer;
+        let stagedIndex = 0;
+
+        try {
+            if (auxZipPaths.size > 0) {
+                stagingDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'luker-charx-'));
             }
+
+            await streamZipEntries(this.#data, async (entry, openReadStream) => {
+                if (entry.fileName.endsWith('/')) {
+                    return;
+                }
+                const normalizedEntry = normalizeZipEntryPath(entry.fileName);
+                if (!normalizedEntry || !remainingTargets.has(normalizedEntry)) {
+                    return;
+                }
+
+                const needIcon = iconZipPath === normalizedEntry;
+                const needAux = auxZipPaths.has(normalizedEntry);
+
+                if (needIcon) {
+                    const readStream = await openReadStream();
+                    try {
+                        const iconBuffer = await readZipStreamToBuffer(readStream, {
+                            maxBytes: DEFAULT_MAX_ZIP_ENTRY_BYTES,
+                            label: normalizedEntry,
+                            requireImageMagic: true,
+                        });
+                        avatar = iconBuffer;
+                        if (needAux && stagingDir) {
+                            const stagedPath = path.join(stagingDir, `asset-${stagedIndex++}`);
+                            await fs.promises.writeFile(stagedPath, iconBuffer);
+                            stagedPaths.set(normalizedEntry, stagedPath);
+                        }
+                    } catch (err) {
+                        if (err?.code === 'ZIP_INVALID_IMAGE') {
+                            console.warn(`CharX: Icon asset "${normalizedEntry}" is not a valid image, using default avatar.`);
+                        } else {
+                            throw err;
+                        }
+                    }
+                } else if (needAux && stagingDir) {
+                    const stagedPath = path.join(stagingDir, `asset-${stagedIndex++}`);
+                    const readStream = await openReadStream();
+                    try {
+                        await streamZipEntryToFile(readStream, stagedPath, {
+                            requireImageMagic: true,
+                            tempDir: stagingDir,
+                            label: normalizedEntry,
+                        });
+                        stagedPaths.set(normalizedEntry, stagedPath);
+                    } catch (err) {
+                        if (err?.code === 'ZIP_INVALID_IMAGE') {
+                            console.warn(`CharX: Asset "${normalizedEntry}" is not a valid image, skipping.`);
+                        } else {
+                            throw err;
+                        }
+                    }
+                }
+
+                remainingTargets.delete(normalizedEntry);
+                if (remainingTargets.size === 0) {
+                    return false;
+                }
+            });
+        } catch (err) {
+            if (stagingDir) {
+                await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+            }
+            throw err;
         }
+
+        const extractedBuffers = stagingDir
+            ? new StagedCharXAssetsMap(stagingDir, stagedPaths)
+            : new Map();
 
         return { card, avatar, auxiliaryAssets, extractedBuffers };
     }
@@ -309,97 +505,125 @@ function deleteExistingByBaseName(dirPath, baseName) {
 export function persistCharXAssets(assets, bufferMap, directories, characterFolder) {
     /** @type {{sprites: number, backgrounds: number, misc: number}} */
     const summary = { sprites: 0, backgrounds: 0, misc: 0 };
-    if (!Array.isArray(assets) || assets.length === 0) {
-        return summary;
-    }
+    const stagedStore = bufferMap?.[CHARX_STAGED_STORE] || null;
 
-    // Assets live in a folder named after the character, so the name must be usable as a folder name
-    if (typeof characterFolder !== 'string' || !characterFolder || sanitize(characterFolder) !== characterFolder) {
-        console.warn('CharX: Character name cannot be used as a folder name, skipping auxiliary assets.');
-        return summary;
-    }
+    try {
+        if (!Array.isArray(assets) || assets.length === 0) {
+            return summary;
+        }
 
-    let spritesPath = null;
-    let miscPath = null;
+        // Assets live in a folder named after the character, so the name must be usable as a folder name
+        if (typeof characterFolder !== 'string' || !characterFolder || sanitize(characterFolder) !== characterFolder) {
+            console.warn('CharX: Character name cannot be used as a folder name, skipping auxiliary assets.');
+            return summary;
+        }
 
-    const ensureSpritesPath = () => {
-        if (spritesPath) {
+        let spritesPath = null;
+        let miscPath = null;
+
+        const ensureSpritesPath = () => {
+            if (spritesPath) {
+                return spritesPath;
+            }
+            const candidate = path.join(directories.characters, characterFolder);
+            if (!ensureDirectory(candidate)) {
+                return null;
+            }
+            spritesPath = candidate;
             return spritesPath;
-        }
-        const candidate = path.join(directories.characters, characterFolder);
-        if (!ensureDirectory(candidate)) {
-            return null;
-        }
-        spritesPath = candidate;
-        return spritesPath;
-    };
+        };
 
-    const ensureMiscPath = () => {
-        if (miscPath) {
+        const ensureMiscPath = () => {
+            if (miscPath) {
+                return miscPath;
+            }
+            // Use the image gallery path: user/images/{characterName}/
+            const candidate = path.join(directories.userImages, characterFolder);
+            if (!ensureDirectory(candidate)) {
+                return null;
+            }
+            miscPath = candidate;
             return miscPath;
-        }
-        // Use the image gallery path: user/images/{characterName}/
-        const candidate = path.join(directories.userImages, characterFolder);
-        if (!ensureDirectory(candidate)) {
-            return null;
-        }
-        miscPath = candidate;
-        return miscPath;
-    };
+        };
 
-    for (const asset of assets) {
-        if (!asset?.zipPath) {
-            continue;
-        }
-        const buffer = bufferMap.get(asset.zipPath);
-        if (!buffer) {
-            console.warn(`CharX: Asset ${asset.zipPath} missing or unsupported, skipping.`);
-            continue;
-        }
-
-        try {
-            if (asset.storageCategory === 'sprite') {
-                const targetDir = ensureSpritesPath();
-                if (!targetDir) {
-                    continue;
+        const writeAssetFile = (filePath, zipPath) => {
+            if (stagedStore) {
+                const stagedPath = stagedStore.getFilePath(zipPath);
+                if (!stagedPath) {
+                    return false;
                 }
-                // Delete existing sprite with same base name (any extension) - matches sprites.js behavior
-                deleteExistingByBaseName(targetDir, asset.baseName);
-                const filePath = path.join(targetDir, `${asset.baseName}.${asset.ext || 'png'}`);
-                writeFileAtomicSync(filePath, buffer);
-                summary.sprites += 1;
+                copyStagedFileAtomicSync(stagedPath, filePath);
+                return true;
+            }
+            const buffer = bufferMap?.get(zipPath);
+            if (!buffer) {
+                return false;
+            }
+            writeFileAtomicSync(filePath, buffer);
+            return true;
+        };
+
+        for (const asset of assets) {
+            if (!asset?.zipPath) {
+                continue;
+            }
+            const hasAsset = stagedStore
+                ? Boolean(stagedStore.getFilePath(asset.zipPath))
+                : Boolean(bufferMap?.get(asset.zipPath));
+            if (!hasAsset) {
+                console.warn(`CharX: Asset ${asset.zipPath} missing or unsupported, skipping.`);
                 continue;
             }
 
-            if (asset.storageCategory === 'background') {
-                // Store in character-specific backgrounds folder: characters/{charName}/backgrounds/
-                const backgroundDir = path.join(directories.characters, characterFolder, 'backgrounds');
-                if (!ensureDirectory(backgroundDir)) {
+            try {
+                if (asset.storageCategory === 'sprite') {
+                    const targetDir = ensureSpritesPath();
+                    if (!targetDir) {
+                        continue;
+                    }
+                    // Delete existing sprite with same base name (any extension) - matches sprites.js behavior
+                    deleteExistingByBaseName(targetDir, asset.baseName);
+                    const filePath = path.join(targetDir, `${asset.baseName}.${asset.ext || 'png'}`);
+                    if (writeAssetFile(filePath, asset.zipPath)) {
+                        summary.sprites += 1;
+                    }
                     continue;
                 }
-                // Delete existing background with same base name
-                deleteExistingByBaseName(backgroundDir, asset.baseName);
-                const fileName = `${asset.baseName}.${asset.ext || 'png'}`;
-                const filePath = path.join(backgroundDir, fileName);
-                writeFileAtomicSync(filePath, buffer);
-                summary.backgrounds += 1;
-                continue;
-            }
 
-            if (asset.storageCategory === 'misc') {
-                const miscDir = ensureMiscPath();
-                if (!miscDir) {
+                if (asset.storageCategory === 'background') {
+                    // Store in character-specific backgrounds folder: characters/{charName}/backgrounds/
+                    const backgroundDir = path.join(directories.characters, characterFolder, 'backgrounds');
+                    if (!ensureDirectory(backgroundDir)) {
+                        continue;
+                    }
+                    // Delete existing background with same base name
+                    deleteExistingByBaseName(backgroundDir, asset.baseName);
+                    const fileName = `${asset.baseName}.${asset.ext || 'png'}`;
+                    const filePath = path.join(backgroundDir, fileName);
+                    if (writeAssetFile(filePath, asset.zipPath)) {
+                        summary.backgrounds += 1;
+                    }
                     continue;
                 }
-                // Overwrite existing misc asset with same name
-                const filePath = path.join(miscDir, `${asset.baseName}.${asset.ext || 'png'}`);
-                writeFileAtomicSync(filePath, buffer);
-                summary.misc += 1;
+
+                if (asset.storageCategory === 'misc') {
+                    const miscDir = ensureMiscPath();
+                    if (!miscDir) {
+                        continue;
+                    }
+                    // Overwrite existing misc asset with same name
+                    const filePath = path.join(miscDir, `${asset.baseName}.${asset.ext || 'png'}`);
+                    if (writeAssetFile(filePath, asset.zipPath)) {
+                        summary.misc += 1;
+                    }
+                }
+            } catch (error) {
+                console.warn(`CharX: Failed to save asset "${asset.name}": ${error.message}`);
             }
-        } catch (error) {
-            console.warn(`CharX: Failed to save asset "${asset.name}": ${error.message}`);
         }
+
+        return summary;
+    } finally {
+        stagedStore?.cleanup();
     }
-
-    return summary;
 }

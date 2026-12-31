@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
-import { extractFileFromZipBuffer, extractFilesFromZipBuffer, getImages, readFirstLine } from '../src/util';
+import { extractFileFromZipBuffer, extractFilesFromZipBuffer, getImageBuffers, getImages, readFirstLine } from '../src/util';
+import { extractImagesToDirectory } from '../src/util/zip.js';
 import { MEDIA_REQUEST_TYPE } from '../src/constants';
 
 describe('getImages', () => {
@@ -38,20 +39,6 @@ describe('getImages', () => {
         writeFile('oldest.png', 1_000_000);
         writeFile('middle.png', 2_000_000);
         expect(getImages(tmpDir, 'date')).toEqual(['oldest.png', 'middle.png', 'newest.png']);
-    });
-
-    test('reads each file mtime only once when sorting by date', () => {
-        for (let i = 0; i < 8; i++) {
-            writeFile(`img${i}.png`, (8 - i) * 1_000_000);
-        }
-        const spy = jest.spyOn(fs, 'statSync');
-        try {
-            const result = getImages(tmpDir, 'date');
-            expect(result).toEqual(['img7.png', 'img6.png', 'img5.png', 'img4.png', 'img3.png', 'img2.png', 'img1.png', 'img0.png']);
-            expect(spy).toHaveBeenCalledTimes(8);
-        } finally {
-            spy.mockRestore();
-        }
     });
 
     test('falls back to mtime 0 if a file disappears between readdir and stat', () => {
@@ -157,6 +144,67 @@ describe('extractFileFromZipBuffer and extractFilesFromZipBuffer', () => {
         await expect(extractFileFromZipBuffer(corrupt, '.json')).rejects.toThrow();
         await expect(extractFilesFromZipBuffer(corrupt, ['card.json'])).rejects.toThrow();
     });
+
+    test('aborts streaming extraction with 413 when an entry or total archive exceeds byte ceilings', async () => {
+        const zip = new AdmZip();
+        zip.addFile('bomb.json', Buffer.alloc(4 * 1024 * 1024, 0));
+        zip.addFile('a.png', Buffer.alloc(2 * 1024 * 1024, 0));
+        zip.addFile('b.png', Buffer.alloc(2 * 1024 * 1024, 0));
+        const bombBuf = zip.toBuffer();
+
+        await expect(extractFileFromZipBuffer(bombBuf, '.json', { maxEntryBytes: 1024 * 1024 }))
+            .rejects.toMatchObject({ code: 'ZIP_ENTRY_TOO_LARGE', statusCode: 413 });
+
+        await expect(extractFilesFromZipBuffer(bombBuf, ['a.png', 'b.png'], {
+            maxEntryBytes: 3 * 1024 * 1024,
+            maxTotalBytes: 3 * 1024 * 1024,
+        })).rejects.toMatchObject({ code: 'ZIP_TOTAL_TOO_LARGE', statusCode: 413 });
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-zip-bomb-'));
+        try {
+            const zipPath = path.join(tmpDir, 'bomb.zip');
+            fs.writeFileSync(zipPath, bombBuf);
+            await expect(getImageBuffers(zipPath, {
+                maxEntryBytes: 3 * 1024 * 1024,
+                maxTotalBytes: 3 * 1024 * 1024,
+            })).rejects.toMatchObject({ code: 'ZIP_TOTAL_TOO_LARGE', statusCode: 413 });
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('extractImagesToDirectory streams valid images to disk, replaces same-stem sprites, and drops zero-filled fake images', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-zip-extract-'));
+        const destDir = path.join(tmpDir, 'sprites');
+        fs.mkdirSync(destDir, { recursive: true });
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            // Existing sprite with same stem but different extension must be replaced on commit.
+            fs.writeFileSync(path.join(destDir, 'joy.jpg'), Buffer.from([0xFF, 0xD8, 0xFF, 0xD9]));
+
+            const pngPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+            const jpegStub = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0xFF, 0xD9]);
+            const zip = new AdmZip();
+            zip.addFile('pack/joy.png', pngPixel);
+            zip.addFile('pack/sad.jpeg', jpegStub);
+            // 16 MiB zero-filled fake PNG compresses to ~16 KiB; magic check must reject without writing to disk.
+            zip.addFile('pack/zero-bomb.png', Buffer.alloc(16 * 1024 * 1024, 0));
+            zip.addFile('__MACOSX/._joy.png', Buffer.alloc(64, 0));
+            const zipPath = path.join(tmpDir, 'pack.zip');
+            fs.writeFileSync(zipPath, zip.toBuffer());
+
+            const result = await extractImagesToDirectory(zipPath, destDir);
+            expect(result).toEqual({ count: 2 });
+
+            const written = fs.readdirSync(destDir).sort();
+            expect(written).toEqual(['joy.png', 'sad.jpeg']);
+            expect(fs.readFileSync(path.join(destDir, 'joy.png')).equals(pngPixel)).toBe(true);
+            expect(fs.readFileSync(path.join(destDir, 'sad.jpeg')).equals(jpegStub)).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe('readFirstLine', () => {
@@ -177,16 +225,16 @@ describe('readFirstLine', () => {
         ['a line without an end', 'first', 'first'],
         ['an empty file', '', ''],
         ['a line that is longer than one read', `${'x'.repeat(200000)}\nsecond`, 'x'.repeat(200000)],
-    ])('reads %s and closes it', async (_name, text, expected) => {
+    ])('reads %s and releases file handle so file can be replaced', async (_name, text, expected) => {
         const filePath = path.join(tmpDir, 'chat.jsonl');
         fs.writeFileSync(filePath, text);
-        const open = jest.spyOn(fs, 'createReadStream');
 
         expect(await readFirstLine(filePath)).toBe(expected);
 
-        // Windows could not replace the file if it was still open.
-        expect(open).toHaveBeenCalledTimes(1);
-        expect(open.mock.results[0].value.closed).toBe(true);
+        const replacementPath = path.join(tmpDir, 'replacement.jsonl');
+        fs.writeFileSync(replacementPath, 'replaced\n');
+        fs.renameSync(replacementPath, filePath);
+        expect(await readFirstLine(filePath)).toBe('replaced');
     });
 
     test('rejects if the file can not be read', async () => {

@@ -145,32 +145,36 @@ export async function importFromCharX(owner, inputPath, { preservedFileName, wri
     const parser = new CharXParser(data);
     const { card, avatar, auxiliaryAssets, extractedBuffers } = await parser.parse();
 
-    const processedCard = getStoredCharaCardV2(card);
-    unsetPrivateFields(processedCard);
-    processedCard.create_date = new Date().toISOString();
-    _.set(processedCard, 'data.name', sanitize(String(_.get(processedCard, 'data.name', processedCard.name) ?? '')));
+    try {
+        const processedCard = getStoredCharaCardV2(card);
+        unsetPrivateFields(processedCard);
+        processedCard.create_date = new Date().toISOString();
+        _.set(processedCard, 'data.name', sanitize(String(_.get(processedCard, 'data.name', processedCard.name) ?? '')));
 
-    const processedCardName = sanitizeFileName(String(_.get(processedCard, 'data.name', 'Unnamed') ?? ''));
-    const fileName = preservedFileName || (processedCardName ? await resolveUniqueName(processedCardName) : '');
-    if (!isValidCharacterStem(fileName)) {
-        return '';
-    }
-    // Sprite directories are keyed by sanitized display name rather than unique PNG stem.
-    const characterFolder = processedCardName;
-
-    if (auxiliaryAssets.length > 0) {
-        const summary = persistCharXAssets(auxiliaryAssets, extractedBuffers, owner.directories, characterFolder);
-        if (summary.sprites || summary.backgrounds || summary.misc) {
-            console.log(`CharX: Imported ${summary.sprites} sprite(s), ${summary.backgrounds} background(s), ${summary.misc} misc asset(s) for ${characterFolder}`);
+        const processedCardName = sanitizeFileName(String(_.get(processedCard, 'data.name', 'Unnamed') ?? ''));
+        const fileName = preservedFileName || (processedCardName ? await resolveUniqueName(processedCardName) : '');
+        if (!isValidCharacterStem(fileName)) {
+            return '';
         }
-    }
+        // Sprite directories are keyed by sanitized display name rather than unique PNG stem.
+        const characterFolder = processedCardName;
 
-    const result = await writeCard({
-        inputFile: avatar,
-        data: JSON.stringify(processedCard),
-        outputFile: fileName,
-    });
-    return result ? fileName : '';
+        if (auxiliaryAssets.length > 0) {
+            const summary = persistCharXAssets(auxiliaryAssets, extractedBuffers, owner.directories, characterFolder);
+            if (summary.sprites || summary.backgrounds || summary.misc) {
+                console.log(`CharX: Imported ${summary.sprites} sprite(s), ${summary.backgrounds} background(s), ${summary.misc} misc asset(s) for ${characterFolder}`);
+            }
+        }
+
+        const result = await writeCard({
+            inputFile: avatar,
+            data: JSON.stringify(processedCard),
+            outputFile: fileName,
+        });
+        return result ? fileName : '';
+    } finally {
+        extractedBuffers?.cleanup?.();
+    }
 }
 
 /**

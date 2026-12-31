@@ -1,7 +1,8 @@
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import AdmZip from 'adm-zip';
 import archiver from 'archiver';
 
 import { ByafParser } from '../src/byaf.js';
@@ -71,5 +72,38 @@ describe('BYAF import buffer handling', () => {
     test('the raw oversized backing buffer is not parseable, which is why callers must slice', async () => {
         const parser = new ByafParser(pooledView.buffer);
         await expect(parser.parse()).rejects.toThrow();
+    });
+
+    test('rejects oversized manifest.json bombs and skips zero-filled fake images', async () => {
+        const bombZip = new AdmZip();
+        bombZip.addFile('manifest.json', Buffer.alloc(65 * 1024 * 1024, 0));
+        await expect(new ByafParser(bombZip.toBuffer()).parse())
+            .rejects.toMatchObject({ code: 'ZIP_ENTRY_TOO_LARGE', statusCode: 413 });
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const fakeImgZip = new AdmZip();
+            fakeImgZip.addFile('manifest.json', Buffer.from(JSON.stringify({
+                characters: ['characters/character.json'],
+                scenarios: ['scenarios/scenario.json'],
+            }), 'utf8'));
+            fakeImgZip.addFile('characters/character.json', Buffer.from(JSON.stringify({
+                name: 'Safe Fallback',
+                persona: 'Persona',
+                images: [{ path: 'images/bomb.png', label: '' }],
+            }), 'utf8'));
+            fakeImgZip.addFile('characters/images/bomb.png', Buffer.alloc(8 * 1024 * 1024, 0));
+            fakeImgZip.addFile('scenarios/scenario.json', Buffer.from(JSON.stringify({
+                name: 'S1',
+                messages: [],
+            }), 'utf8'));
+
+            const parsed = await new ByafParser(fakeImgZip.toBuffer()).parse();
+            expect(parsed.card?.data?.name).toBe('Safe Fallback');
+            expect(parsed.images).toHaveLength(1);
+            expect(parsed.images[0].filename).toBe('');
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

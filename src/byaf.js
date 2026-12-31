@@ -1,8 +1,9 @@
+import crypto from 'node:crypto';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import urlJoin from 'url-join';
 import { DEFAULT_AVATAR_PATH } from './constants.js';
-import { extractFileFromZipBuffer } from './util.js';
+import { ZIP_METADATA_MAX_BYTES, extractFileFromZipBuffer } from './util/zip.js';
 
 /**
  * A parser for BYAF (Backyard Archive Format) files.
@@ -145,7 +146,9 @@ export class ByafParser {
             throw new Error('Invalid BYAF file: missing character path');
         }
 
-        const characterBuffer = await extractFileFromZipBuffer(this.#data, characterPath);
+        const characterBuffer = await extractFileFromZipBuffer(this.#data, characterPath, {
+            maxEntryBytes: ZIP_METADATA_MAX_BYTES,
+        });
         if (!characterBuffer) {
             throw new Error('Invalid BYAF file: failed to extract character JSON');
         }
@@ -176,7 +179,9 @@ export class ByafParser {
         const scenarios = [];
 
         for (const scenarioPath of scenariosArray) {
-            const scenarioBuffer = await extractFileFromZipBuffer(this.#data, scenarioPath);
+            const scenarioBuffer = await extractFileFromZipBuffer(this.#data, scenarioPath, {
+                maxEntryBytes: ZIP_METADATA_MAX_BYTES,
+            });
             if (!scenarioBuffer) {
                 console.warn('Warning: failed to extract BYAF scenario JSON');
             }
@@ -222,7 +227,18 @@ export class ByafParser {
             }
 
             const fullImagePath = urlJoin(path.dirname(characterPath), imagePath);
-            const imageBuffer = await extractFileFromZipBuffer(this.#data, fullImagePath);
+            let imageBuffer = null;
+            try {
+                imageBuffer = await extractFileFromZipBuffer(this.#data, fullImagePath, {
+                    requireImageMagic: true,
+                });
+            } catch (error) {
+                if (error?.code === 'ZIP_INVALID_IMAGE') {
+                    console.warn(`Warning: BYAF character image "${fullImagePath}" is not a valid image, skipping`);
+                    continue;
+                }
+                throw error;
+            }
             if (!imageBuffer) {
                 console.warn('Warning: failed to extract BYAF character image');
                 continue;
@@ -280,17 +296,32 @@ export class ByafParser {
     async getChatBackgrounds(character, scenarios) {
         // Implementation for extracting chat backgrounds from BYAF data
         const backgrounds = [];
+        /** @type {Map<string, number>} */
+        const indexBySha256 = new Map();
         let i = 1;
         for (const scenario of scenarios) {
             const bgImagePath = scenario?.backgroundImage;
             if (bgImagePath) {
-                const data = await extractFileFromZipBuffer(this.#data, bgImagePath);
+                let data = null;
+                try {
+                    data = await extractFileFromZipBuffer(this.#data, bgImagePath, {
+                        requireImageMagic: true,
+                    });
+                } catch (error) {
+                    if (error?.code === 'ZIP_INVALID_IMAGE') {
+                        console.warn(`Warning: BYAF background image "${bgImagePath}" is not a valid image, skipping`);
+                        continue;
+                    }
+                    throw error;
+                }
                 if (data) {
-                    const existingIndex = backgrounds.findIndex(bg => bg.data.compare(data) === 0);
-                    if (existingIndex !== -1) {
+                    const digest = crypto.createHash('sha256').update(data).digest('hex');
+                    const existingIndex = indexBySha256.get(digest);
+                    if (existingIndex !== undefined && backgrounds[existingIndex].data.equals(data)) {
                         backgrounds[existingIndex].paths.push(bgImagePath);
                         continue; // Skip adding a new background since it already exists
                     }
+                    indexBySha256.set(digest, backgrounds.length);
                     backgrounds.push({
                         name: `${character?.name} bg ${i++}` || '',
                         data: data,
@@ -308,7 +339,9 @@ export class ByafParser {
      * @private
      */
     async getManifest() {
-        const manifestBuffer = await extractFileFromZipBuffer(this.#data, 'manifest.json');
+        const manifestBuffer = await extractFileFromZipBuffer(this.#data, 'manifest.json', {
+            maxEntryBytes: ZIP_METADATA_MAX_BYTES,
+        });
         if (!manifestBuffer) {
             throw new Error('Failed to extract manifest.json from BYAF file');
         }
