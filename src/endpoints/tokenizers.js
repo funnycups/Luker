@@ -205,6 +205,11 @@ class SentencePieceTokenizer {
     }
 
     /**
+     * @type {Promise<import('@agnai/sentencepiece-js').SentencePieceProcessor|null>|null}
+     */
+    #loadingPromise = null;
+
+    /**
      * Gets the Sentencepiece tokenizer instance.
      * @returns {Promise<import('@agnai/sentencepiece-js').SentencePieceProcessor|null>} Sentencepiece tokenizer instance
      */
@@ -212,27 +217,45 @@ class SentencePieceTokenizer {
         if (this.#instance) {
             return this.#instance;
         }
-
-        try {
-            const rawModelPath = await getPathToTokenizer(this.#model, this.#fallbackModel);
-            const pathToModel = path.isAbsolute(rawModelPath) || fs.existsSync(rawModelPath)
-                ? rawModelPath
-                : path.resolve(serverDirectory, rawModelPath);
-            const nativeTokenizer = getNativeBinding()?.tokenizer;
-            if (nativeTokenizer && typeof nativeTokenizer.createSentencePieceTokenizer === 'function') {
-                this.#instance = nativeTokenizer.createSentencePieceTokenizer(pathToModel);
-                console.info('Instantiated the native tokenizer for', path.parse(pathToModel).name);
-                return this.#instance;
-            }
-            const { SentencePieceProcessor } = await loadSentencePieceModule();
-            this.#instance = new SentencePieceProcessor();
-            await this.#instance.load(pathToModel);
-            console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
-            return this.#instance;
-        } catch (error) {
-            console.error('Sentencepiece tokenizer failed to load: ' + this.#model, error);
-            return null;
+        if (this.#loadingPromise) {
+            return this.#loadingPromise;
         }
+
+        const loadPromise = (async () => {
+            try {
+                const rawModelPath = await getPathToTokenizer(this.#model, this.#fallbackModel);
+                const pathToModel = path.isAbsolute(rawModelPath) || fs.existsSync(rawModelPath)
+                    ? rawModelPath
+                    : path.resolve(serverDirectory, rawModelPath);
+                const nativeTokenizer = getNativeBinding()?.tokenizer;
+                if (nativeTokenizer && typeof nativeTokenizer.createSentencePieceTokenizer === 'function') {
+                    try {
+                        this.#instance = nativeTokenizer.createSentencePieceTokenizer(pathToModel);
+                        console.info('Instantiated the native tokenizer for', path.parse(pathToModel).name);
+                        return this.#instance;
+                    } catch (nativeErr) {
+                        if (nativeErr?.code !== 'LUKER_TOKENIZER_UNSUPPORTED') {
+                            throw nativeErr;
+                        }
+                        console.warn('Native SentencePiece tokenizer unsupported for', path.parse(pathToModel).name, nativeErr.message);
+                    }
+                }
+                const { SentencePieceProcessor } = await loadSentencePieceModule();
+                const instance = new SentencePieceProcessor();
+                await instance.load(pathToModel);
+                this.#instance = instance;
+                console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
+                return this.#instance;
+            } catch (error) {
+                console.error('Sentencepiece tokenizer failed to load: ' + this.#model, error);
+                return null;
+            } finally {
+                this.#loadingPromise = null;
+            }
+        })();
+
+        this.#loadingPromise = loadPromise;
+        return loadPromise;
     }
 }
 
@@ -264,6 +287,11 @@ class WebTokenizer {
     }
 
     /**
+     * @type {Promise<import('@agnai/web-tokenizers').Tokenizer|null>|null}
+     */
+    #loadingPromise = null;
+
+    /**
      * Gets the Web tokenizer instance.
      * @returns {Promise<import('@agnai/web-tokenizers').Tokenizer|null>} Web tokenizer instance
      */
@@ -271,20 +299,46 @@ class WebTokenizer {
         if (this.#instance) {
             return this.#instance;
         }
-
-        try {
-            const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
-            const [fileBuffer, { Tokenizer }] = await Promise.all([
-                fs.promises.readFile(pathToModel),
-                loadWebTokenizersModule(),
-            ]);
-            this.#instance = await Tokenizer.fromJSON(fileBuffer);
-            console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
-            return this.#instance;
-        } catch (error) {
-            console.error('Web tokenizer failed to load: ' + this.#model, error);
-            return null;
+        if (this.#loadingPromise) {
+            return this.#loadingPromise;
         }
+
+        const loadPromise = (async () => {
+            try {
+                const rawModelPath = await getPathToTokenizer(this.#model, this.#fallbackModel);
+                const pathToModel = path.isAbsolute(rawModelPath) || fs.existsSync(rawModelPath)
+                    ? rawModelPath
+                    : path.resolve(serverDirectory, rawModelPath);
+                const nativeTokenizer = getNativeBinding()?.tokenizer;
+                if (nativeTokenizer && typeof nativeTokenizer.createHfBpeTokenizer === 'function') {
+                    try {
+                        this.#instance = nativeTokenizer.createHfBpeTokenizer(pathToModel);
+                        console.info('Instantiated the native tokenizer for', path.parse(pathToModel).name);
+                        return this.#instance;
+                    } catch (nativeErr) {
+                        if (nativeErr?.code !== 'LUKER_TOKENIZER_UNSUPPORTED') {
+                            throw nativeErr;
+                        }
+                        console.warn('Native HF tokenizer unsupported for', path.parse(pathToModel).name, nativeErr.message);
+                    }
+                }
+                const [fileBuffer, { Tokenizer }] = await Promise.all([
+                    fs.promises.readFile(pathToModel),
+                    loadWebTokenizersModule(),
+                ]);
+                this.#instance = await Tokenizer.fromJSON(fileBuffer);
+                console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
+                return this.#instance;
+            } catch (error) {
+                console.error('Web tokenizer failed to load: ' + this.#model, error);
+                return null;
+            } finally {
+                this.#loadingPromise = null;
+            }
+        })();
+
+        this.#loadingPromise = loadPromise;
+        return loadPromise;
     }
 }
 
@@ -605,7 +659,9 @@ export function countWebTokenizerTokens(tokenizer, messages) {
         return guesstimate(jsonBody);
     }
 
-    const count = tokenizer.encode(jsonBody).length;
+    const count = typeof tokenizer.count === 'function'
+        ? tokenizer.count(jsonBody)
+        : tokenizer.encode(jsonBody).length;
     return count;
 }
 

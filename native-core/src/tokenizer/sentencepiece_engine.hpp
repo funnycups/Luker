@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tokenizer_errors.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -46,8 +48,10 @@ public:
     size_t vocab_size() const noexcept { return pieces_.size(); }
     SpModelType model_type() const noexcept { return model_type_; }
     bool byte_fallback() const noexcept { return byte_fallback_; }
+    size_t estimated_memory_bytes() const noexcept;
 
 private:
+    struct TokenSink;
     struct Piece {
         std::string text;
         float score = 0.0f;
@@ -89,9 +93,11 @@ private:
     };
 
     std::vector<Segment> normalize(std::string_view input) const;
-    void encode_segment_bpe(std::string_view normalized, std::vector<int32_t>& out) const;
-    void encode_segment_unigram(std::string_view normalized, std::vector<int32_t>& out) const;
-    void emit_unknown_or_bytes(std::string_view chunk, std::vector<int32_t>& out) const;
+    void encode_with_sink(std::string_view text, TokenSink& sink) const;
+    void encode_segment_bpe(std::string_view normalized, TokenSink& sink) const;
+    void encode_segment_unigram(std::string_view normalized, TokenSink& sink) const;
+    void emit_known_token(int32_t id, TokenSink& sink) const;
+    void emit_unknown_or_bytes(std::string_view chunk, TokenSink& sink) const;
 
     std::vector<Piece> pieces_;
     std::unordered_map<std::string, int32_t, StringHash, StringEq> normal_piece_to_id_;

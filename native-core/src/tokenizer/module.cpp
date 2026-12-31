@@ -1,6 +1,7 @@
 #include "luker_native/modules.hpp"
 #include "luker_native/napi_helpers.hpp"
 #include "bpe_engine.hpp"
+#include "hf_bpe_engine.hpp"
 #include "sentencepiece_engine.hpp"
 
 #include <cstdint>
@@ -17,23 +18,55 @@ namespace luker::native {
 namespace {
 
 using tokenizer::BpeEngine;
+using tokenizer::HfBpeEngine;
 using tokenizer::SentencePieceEngine;
 using tokenizer::SpecialTokenPolicy;
 
+constexpr napi_type_tag kBpeTokenizerTypeTag = {0x4c554b4552544f4bull, 0x4250455f454e4731ull};
+constexpr napi_type_tag kSpTokenizerTypeTag = {0x4c554b4552544f4bull, 0x53504d5f454e4731ull};
+constexpr napi_type_tag kHfBpeTokenizerTypeTag = {0x4c554b4552544f4bull, 0x4846425045454e47ull};
+
 struct BpeHandle {
     std::shared_ptr<const BpeEngine> engine;
+    int64_t accounted_bytes = 0;
+};
+
+struct HfBpeHandle {
+    std::shared_ptr<const HfBpeEngine> engine;
+    int64_t accounted_bytes = 0;
 };
 
 struct SpHandle {
     std::shared_ptr<const SentencePieceEngine> engine;
+    int64_t accounted_bytes = 0;
 };
 
-void finalize_bpe_handle(napi_env /* env */, void* data, void* /* hint */) {
-    delete static_cast<BpeHandle*>(data);
+template <typename HandleT>
+void release_handle_engine(napi_env env, HandleT* handle) noexcept {
+    if (handle == nullptr) return;
+    handle->engine.reset();
+    if (handle->accounted_bytes > 0) {
+        napi::adjust_external_memory(env, -handle->accounted_bytes);
+        handle->accounted_bytes = 0;
+    }
 }
 
-void finalize_sp_handle(napi_env /* env */, void* data, void* /* hint */) {
-    delete static_cast<SpHandle*>(data);
+void finalize_bpe_handle(napi_env env, void* data, void* /* hint */) {
+    auto* handle = static_cast<BpeHandle*>(data);
+    release_handle_engine(env, handle);
+    delete handle;
+}
+
+void finalize_hf_bpe_handle(napi_env env, void* data, void* /* hint */) {
+    auto* handle = static_cast<HfBpeHandle*>(data);
+    release_handle_engine(env, handle);
+    delete handle;
+}
+
+void finalize_sp_handle(napi_env env, void* data, void* /* hint */) {
+    auto* handle = static_cast<SpHandle*>(data);
+    release_handle_engine(env, handle);
+    delete handle;
 }
 
 bool read_uint32_sequence(napi_env env, napi_value val, std::vector<uint32_t>* out) {
@@ -54,12 +87,13 @@ bool read_uint32_sequence(napi_env env, napi_value val, std::vector<uint32_t>* o
                 "napi_get_typedarray_info")) {
             return false;
         }
-        out->resize(length);
         if (type == napi_uint32_array) {
+            out->resize(length);
             if (length > 0) std::memcpy(out->data(), data, length * sizeof(uint32_t));
             return true;
         }
         if (type == napi_int32_array) {
+            out->resize(length);
             const auto* src = static_cast<const int32_t*>(data);
             for (size_t i = 0; i < length; ++i) {
                 if (src[i] < 0) {
@@ -121,14 +155,19 @@ bool read_int32_sequence(napi_env env, napi_value val, std::vector<int32_t>* out
                 "napi_get_typedarray_info")) {
             return false;
         }
-        out->resize(length);
         if (type == napi_int32_array) {
+            out->resize(length);
             if (length > 0) std::memcpy(out->data(), data, length * sizeof(int32_t));
             return true;
         }
         if (type == napi_uint32_array) {
+            out->resize(length);
             const auto* src = static_cast<const uint32_t*>(data);
             for (size_t i = 0; i < length; ++i) {
+                if (src[i] > 0x7FFFFFFFu) {
+                    napi::throw_type_error(env, "LUKER_TOKENIZER_INVALID_ARG", "Token ID out of int32 range");
+                    return false;
+                }
                 (*out)[i] = static_cast<int32_t>(src[i]);
             }
             return true;
@@ -271,12 +310,11 @@ bool parse_special_arg(
 }
 
 BpeHandle* unwrap_bpe(napi_env env, napi_value this_arg) {
-    void* raw = nullptr;
-    if (!napi::check_status(env, napi_unwrap(env, this_arg, &raw), "napi_unwrap(BpeHandle)")) {
+    auto* handle = napi::unwrap_typed<BpeHandle>(env, this_arg, kBpeTokenizerTypeTag, "BpeTokenizer");
+    if (handle == nullptr) {
         return nullptr;
     }
-    auto* handle = static_cast<BpeHandle*>(raw);
-    if (handle == nullptr || !handle->engine) {
+    if (!handle->engine) {
         napi::throw_error(env, "LUKER_TOKENIZER_FREED", "BPE tokenizer instance has been freed");
         return nullptr;
     }
@@ -284,12 +322,11 @@ BpeHandle* unwrap_bpe(napi_env env, napi_value this_arg) {
 }
 
 SpHandle* unwrap_sp(napi_env env, napi_value this_arg) {
-    void* raw = nullptr;
-    if (!napi::check_status(env, napi_unwrap(env, this_arg, &raw), "napi_unwrap(SpHandle)")) {
+    auto* handle = napi::unwrap_typed<SpHandle>(env, this_arg, kSpTokenizerTypeTag, "SentencePieceTokenizer");
+    if (handle == nullptr) {
         return nullptr;
     }
-    auto* handle = static_cast<SpHandle*>(raw);
-    if (handle == nullptr || !handle->engine) {
+    if (!handle->engine) {
         napi::throw_error(env, "LUKER_TOKENIZER_FREED", "SentencePiece tokenizer instance has been freed");
         return nullptr;
     }
@@ -388,8 +425,10 @@ napi_value bpe_encode(napi_env env, napi_callback_info info) {
     try {
         const auto ids = handle->engine->encode(text, policy);
         return make_uint32_typedarray(env, ids);
-    } catch (const std::exception& ex) {
+    } catch (const tokenizer::DisallowedSpecialTokenError& ex) {
         return napi::throw_error(env, "LUKER_TOKENIZER_DISALLOWED_SPECIAL", ex.what());
+    } catch (const std::exception& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_ERROR", ex.what());
     }
 }
 
@@ -421,10 +460,11 @@ napi_value bpe_free(napi_env env, napi_callback_info info) {
     if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, nullptr, &this_arg, nullptr), "napi_get_cb_info")) {
         return nullptr;
     }
-    void* raw = nullptr;
-    if (napi_unwrap(env, this_arg, &raw) == napi_ok && raw != nullptr) {
-        static_cast<BpeHandle*>(raw)->engine.reset();
+    auto* handle = napi::unwrap_typed<BpeHandle>(env, this_arg, kBpeTokenizerTypeTag, "BpeTokenizer");
+    if (handle == nullptr) {
+        return nullptr;
     }
+    release_handle_engine(env, handle);
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
     return undef;
@@ -484,22 +524,24 @@ napi_value create_bpe_tokenizer(napi_env env, napi_callback_info info) {
         } else {
             engine = BpeEngine::create(encoding_name, bpe_ranks, special_tokens, pat_str);
         }
+    } catch (const tokenizer::UnsupportedTokenizerError& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_UNSUPPORTED", ex.what());
     } catch (const std::exception& ex) {
         return napi::throw_error(env, "LUKER_TOKENIZER_INIT_ERROR", ex.what());
     }
 
     napi_value obj = napi::make_object(env);
     if (!obj) return nullptr;
-    auto* handle = new BpeHandle{std::move(engine)};
-    if (!napi::check_status(env, napi_wrap(env, obj, handle, finalize_bpe_handle, nullptr, nullptr), "napi_wrap")) {
+    const int64_t ext_bytes = static_cast<int64_t>(sizeof(BpeHandle))
+        + (engine.use_count() == 1 ? static_cast<int64_t>(engine->estimated_memory_bytes()) : 0);
+    auto* handle = new BpeHandle{std::move(engine), ext_bytes};
+    if (!napi::wrap_typed(env, obj, handle, finalize_bpe_handle, kBpeTokenizerTypeTag, ext_bytes)) {
         delete handle;
         return nullptr;
     }
     if (!napi::set_named_function(env, obj, "encode", bpe_encode)) return nullptr;
     if (!napi::set_named_function(env, obj, "encode_ordinary", bpe_encode_ordinary)) return nullptr;
-    if (!napi::set_named_function(env, obj, "encodeOrdinary", bpe_encode_ordinary)) return nullptr;
     if (!napi::set_named_function(env, obj, "count_ordinary", bpe_count_ordinary)) return nullptr;
-    if (!napi::set_named_function(env, obj, "countOrdinary", bpe_count_ordinary)) return nullptr;
     if (!napi::set_named_function(env, obj, "decode", bpe_decode)) return nullptr;
     if (!napi::set_named_function(env, obj, "free", bpe_free)) return nullptr;
     return obj;
@@ -626,10 +668,11 @@ napi_value sp_free(napi_env env, napi_callback_info info) {
     if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, nullptr, &this_arg, nullptr), "napi_get_cb_info")) {
         return nullptr;
     }
-    void* raw = nullptr;
-    if (napi_unwrap(env, this_arg, &raw) == napi_ok && raw != nullptr) {
-        static_cast<SpHandle*>(raw)->engine.reset();
+    auto* handle = napi::unwrap_typed<SpHandle>(env, this_arg, kSpTokenizerTypeTag, "SentencePieceTokenizer");
+    if (handle == nullptr) {
+        return nullptr;
     }
+    release_handle_engine(env, handle);
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
     return undef;
@@ -700,14 +743,18 @@ napi_value create_sentencepiece_tokenizer(napi_env env, napi_callback_info info)
                 engine = SentencePieceEngine::load_from_bytes(static_cast<const uint8_t*>(data), length);
             }
         }
+    } catch (const tokenizer::UnsupportedTokenizerError& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_UNSUPPORTED", ex.what());
     } catch (const std::exception& ex) {
         return napi::throw_error(env, "LUKER_TOKENIZER_INIT_ERROR", ex.what());
     }
 
     napi_value obj = napi::make_object(env);
     if (!obj) return nullptr;
-    auto* handle = new SpHandle{std::move(engine)};
-    if (!napi::check_status(env, napi_wrap(env, obj, handle, finalize_sp_handle, nullptr, nullptr), "napi_wrap")) {
+    const int64_t ext_bytes = static_cast<int64_t>(sizeof(SpHandle))
+        + (engine.use_count() == 1 ? static_cast<int64_t>(engine->estimated_memory_bytes()) : 0);
+    auto* handle = new SpHandle{std::move(engine), ext_bytes};
+    if (!napi::wrap_typed(env, obj, handle, finalize_sp_handle, kSpTokenizerTypeTag, ext_bytes)) {
         delete handle;
         return nullptr;
     }
@@ -719,12 +766,220 @@ napi_value create_sentencepiece_tokenizer(napi_env env, napi_callback_info info)
     return obj;
 }
 
+// ---------------------------------------------------------------------------
+// HuggingFace tokenizer.json BPE N-API bindings
+// ---------------------------------------------------------------------------
+HfBpeHandle* unwrap_hf_bpe_handle(napi_env env, napi_value this_arg) {
+    auto* handle = napi::unwrap_typed<HfBpeHandle>(env, this_arg, kHfBpeTokenizerTypeTag, "HfBpeTokenizer");
+    if (handle == nullptr) {
+        return nullptr;
+    }
+    if (!handle->engine) {
+        napi::throw_error(env, "LUKER_TOKENIZER_FREED", "HF BPE tokenizer instance has been freed");
+        return nullptr;
+    }
+    return handle;
+}
+
+napi_value hf_encode(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_value this_arg = nullptr;
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, &this_arg, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    auto* handle = unwrap_hf_bpe_handle(env, this_arg);
+    if (!handle) return nullptr;
+    if (argc < 1) {
+        return napi::throw_type_error(env, "LUKER_TOKENIZER_INVALID_ARG", "encode expects a string");
+    }
+    std::string text;
+    if (!napi::read_utf8(env, args[0], &text)) return nullptr;
+
+    std::vector<int32_t> ids;
+    try {
+        ids = handle->engine->encode(text);
+    } catch (const std::exception& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_ERROR", ex.what());
+    }
+
+    void* ab_data = nullptr;
+    napi_value ab = nullptr;
+    const size_t byte_len = ids.size() * sizeof(int32_t);
+    if (!napi::check_status(env, napi_create_arraybuffer(env, byte_len, &ab_data, &ab), "napi_create_arraybuffer")) {
+        return nullptr;
+    }
+    if (byte_len > 0) {
+        std::memcpy(ab_data, ids.data(), byte_len);
+    }
+    napi_value ta = nullptr;
+    if (!napi::check_status(
+            env,
+            napi_create_typedarray(env, napi_int32_array, ids.size(), ab, 0, &ta),
+            "napi_create_typedarray")) {
+        return nullptr;
+    }
+    return ta;
+}
+
+napi_value hf_count(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_value this_arg = nullptr;
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, &this_arg, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    auto* handle = unwrap_hf_bpe_handle(env, this_arg);
+    if (!handle) return nullptr;
+    if (argc < 1) {
+        return napi::throw_type_error(env, "LUKER_TOKENIZER_INVALID_ARG", "count expects a string");
+    }
+    std::string text;
+    if (!napi::read_utf8(env, args[0], &text)) return nullptr;
+    try {
+        const size_t total = handle->engine->count(text);
+        napi_value out = nullptr;
+        if (!napi::check_status(env, napi_create_int64(env, static_cast<int64_t>(total), &out), "napi_create_int64")) {
+            return nullptr;
+        }
+        return out;
+    } catch (const std::exception& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_ERROR", ex.what());
+    }
+}
+
+napi_value hf_decode(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_value this_arg = nullptr;
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, &this_arg, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    auto* handle = unwrap_hf_bpe_handle(env, this_arg);
+    if (!handle) return nullptr;
+    if (argc < 1) {
+        return napi::throw_type_error(env, "LUKER_TOKENIZER_INVALID_ARG", "decode expects token IDs");
+    }
+    std::vector<int32_t> ids;
+    if (!read_int32_sequence(env, args[0], &ids)) return nullptr;
+    try {
+        const std::string decoded = handle->engine->decode(ids.data(), ids.size());
+        return napi::make_string(env, decoded);
+    } catch (const std::exception& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_ERROR", ex.what());
+    }
+}
+
+napi_value hf_free(napi_env env, napi_callback_info info) {
+    napi_value this_arg = nullptr;
+    size_t argc = 0;
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, nullptr, &this_arg, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    auto* handle = napi::unwrap_typed<HfBpeHandle>(env, this_arg, kHfBpeTokenizerTypeTag, "HfBpeTokenizer");
+    if (handle == nullptr) {
+        return nullptr;
+    }
+    release_handle_engine(env, handle);
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value create_hf_bpe_tokenizer(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, nullptr, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    if (argc < 1) {
+        return napi::throw_type_error(
+            env,
+            "LUKER_TOKENIZER_INVALID_ARG",
+            "createHfBpeTokenizer expects a file path string, Buffer, or Uint8Array");
+    }
+
+    napi_valuetype vt = napi_undefined;
+    if (!napi::check_status(env, napi_typeof(env, args[0], &vt), "napi_typeof")) {
+        return nullptr;
+    }
+
+    std::shared_ptr<const HfBpeEngine> engine;
+    try {
+        if (vt == napi_string) {
+            std::string json_path;
+            if (!napi::read_utf8(env, args[0], &json_path)) return nullptr;
+            engine = HfBpeEngine::get_or_load_cached(json_path);
+        } else {
+            bool is_buf = false;
+            if (!napi::check_status(env, napi_is_buffer(env, args[0], &is_buf), "napi_is_buffer")) return nullptr;
+            if (is_buf) {
+                void* data = nullptr;
+                size_t len = 0;
+                if (!napi::check_status(env, napi_get_buffer_info(env, args[0], &data, &len), "napi_get_buffer_info")) {
+                    return nullptr;
+                }
+                engine = HfBpeEngine::load_from_bytes(static_cast<const uint8_t*>(data), len);
+            } else {
+                bool is_ta = false;
+                if (!napi::check_status(env, napi_is_typedarray(env, args[0], &is_ta), "napi_is_typedarray")) {
+                    return nullptr;
+                }
+                if (!is_ta) {
+                    return napi::throw_type_error(
+                        env,
+                        "LUKER_TOKENIZER_INVALID_ARG",
+                        "createHfBpeTokenizer expects a file path string, Buffer, or Uint8Array");
+                }
+                napi_typedarray_type ta_type;
+                size_t length = 0;
+                void* data = nullptr;
+                napi_value ab = nullptr;
+                size_t byte_offset = 0;
+                if (!napi::check_status(
+                        env,
+                        napi_get_typedarray_info(env, args[0], &ta_type, &length, &data, &ab, &byte_offset),
+                        "napi_get_typedarray_info")) {
+                    return nullptr;
+                }
+                if (ta_type != napi_uint8_array) {
+                    return napi::throw_type_error(
+                        env,
+                        "LUKER_TOKENIZER_INVALID_ARG",
+                        "createHfBpeTokenizer typed array must be Uint8Array");
+                }
+                engine = HfBpeEngine::load_from_bytes(static_cast<const uint8_t*>(data), length);
+            }
+        }
+    } catch (const tokenizer::UnsupportedTokenizerError& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_UNSUPPORTED", ex.what());
+    } catch (const std::exception& ex) {
+        return napi::throw_error(env, "LUKER_TOKENIZER_INIT_ERROR", ex.what());
+    }
+
+    napi_value obj = napi::make_object(env);
+    if (!obj) return nullptr;
+    const int64_t ext_bytes = static_cast<int64_t>(sizeof(HfBpeHandle))
+        + (engine.use_count() == 1 ? static_cast<int64_t>(engine->estimated_memory_bytes()) : 0);
+    auto* handle = new HfBpeHandle{std::move(engine), ext_bytes};
+    if (!napi::wrap_typed(env, obj, handle, finalize_hf_bpe_handle, kHfBpeTokenizerTypeTag, ext_bytes)) {
+        delete handle;
+        return nullptr;
+    }
+    if (!napi::set_named_function(env, obj, "encode", hf_encode)) return nullptr;
+    if (!napi::set_named_function(env, obj, "count", hf_count)) return nullptr;
+    if (!napi::set_named_function(env, obj, "decode", hf_decode)) return nullptr;
+    if (!napi::set_named_function(env, obj, "free", hf_free)) return nullptr;
+    return obj;
+}
+
 }  // namespace
 
 bool register_tokenizer_module(napi_env env, napi_value root_exports) {
     napi_value ns = napi::make_object(env);
     if (ns == nullptr) return false;
     if (!napi::set_named_function(env, ns, "createBpeTokenizer", create_bpe_tokenizer)) return false;
+    if (!napi::set_named_function(env, ns, "createHfBpeTokenizer", create_hf_bpe_tokenizer)) return false;
     if (!napi::set_named_function(env, ns, "createSentencePieceTokenizer", create_sentencepiece_tokenizer)) return false;
     if (!napi::set_named(env, root_exports, "tokenizer", ns)) return false;
     return true;

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <queue>
@@ -538,13 +539,36 @@ inline size_t next_piece(BpePatternKind kind, const uint8_t* s, size_t len, size
     return pos + 1;
 }
 
+constexpr size_t kMaxCachedBpeEngines = 16;
+
+struct BpeCacheEntry {
+    std::string encoding_name;
+    std::string pat_str;
+    size_t ranks_len = 0;
+    uint64_t ranks_hash = 0;
+    size_t specials_count = 0;
+    uint64_t specials_hash = 0;
+    std::shared_ptr<const BpeEngine> engine;
+};
+
+uint64_t hash_special_tokens(const std::unordered_map<std::string, uint32_t>& special_tokens) noexcept {
+    uint64_t acc = 0;
+    for (const auto& [tok, id] : special_tokens) {
+        uint64_t h = hash_bytes(reinterpret_cast<const uint8_t*>(tok.data()), tok.size());
+        uint64_t mixed_id = (static_cast<uint64_t>(id) + 0x9e3779b97f4a7c15ull) * 0xbf58476d1ce4e5b9ull;
+        mixed_id ^= mixed_id >> 29;
+        acc ^= (h + mixed_id);
+    }
+    return acc;
+}
+
 std::mutex& engine_cache_mutex() {
     static std::mutex m;
     return m;
 }
 
-std::unordered_map<std::string, std::shared_ptr<const BpeEngine>>& engine_cache() {
-    static std::unordered_map<std::string, std::shared_ptr<const BpeEngine>> cache;
+std::deque<BpeCacheEntry>& engine_cache() {
+    static std::deque<BpeCacheEntry> cache;
     return cache;
 }
 
@@ -618,14 +642,18 @@ std::shared_ptr<const BpeEngine> BpeEngine::create(
             if (off_end == std::string_view::npos) {
                 continue;
             }
-            uint32_t rank = 0;
-            if (!parse_uint32(line.substr(cursor, off_end - cursor), &rank)) {
+            uint32_t base_rank = 0;
+            if (!parse_uint32(line.substr(cursor, off_end - cursor), &base_rank)) {
                 throw std::invalid_argument("Invalid rank offset in compressed BPE ranks table");
             }
+            uint64_t rank64 = base_rank;
             cursor = off_end + 1;
             while (cursor < line.size()) {
                 while (cursor < line.size() && line[cursor] == ' ') ++cursor;
                 if (cursor >= line.size()) break;
+                if (rank64 >= kEmptyRank) {
+                    throw std::invalid_argument("Rank overflow in compressed BPE ranks table");
+                }
                 size_t tok_end = line.find(' ', cursor);
                 if (tok_end == std::string_view::npos) tok_end = line.size();
                 const std::string_view b64 = line.substr(cursor, tok_end - cursor);
@@ -633,11 +661,15 @@ std::shared_ptr<const BpeEngine> BpeEngine::create(
                 if (!decode_base64_into(b64, decoded)) {
                     throw std::invalid_argument("Invalid base64 token in compressed BPE ranks table");
                 }
+                if (engine->token_arena_.size() + decoded.size() > std::numeric_limits<uint32_t>::max()) {
+                    throw std::invalid_argument("BPE token arena exceeds uint32 capacity");
+                }
+                const uint32_t rank = static_cast<uint32_t>(rank64);
                 const uint32_t arena_offset = static_cast<uint32_t>(engine->token_arena_.size());
                 engine->token_arena_.insert(engine->token_arena_.end(), decoded.begin(), decoded.end());
                 entries.push_back(ParsedEntry{arena_offset, static_cast<uint32_t>(decoded.size()), rank});
                 if (rank > max_rank) max_rank = rank;
-                ++rank;
+                ++rank64;
             }
         } else {
             // Standard tiktoken format: "<b64> <rank>"
@@ -652,6 +684,9 @@ std::shared_ptr<const BpeEngine> BpeEngine::create(
             if (!parse_uint32(line.substr(rstart), &rank) || !decode_base64_into(b64, decoded)) {
                 throw std::invalid_argument("Invalid base64 or rank in BPE ranks table");
             }
+            if (engine->token_arena_.size() + decoded.size() > std::numeric_limits<uint32_t>::max()) {
+                throw std::invalid_argument("BPE token arena exceeds uint32 capacity");
+            }
             const uint32_t arena_offset = static_cast<uint32_t>(engine->token_arena_.size());
             engine->token_arena_.insert(engine->token_arena_.end(), decoded.begin(), decoded.end());
             entries.push_back(ParsedEntry{arena_offset, static_cast<uint32_t>(decoded.size()), rank});
@@ -661,6 +696,11 @@ std::shared_ptr<const BpeEngine> BpeEngine::create(
 
     if (entries.empty()) {
         throw std::invalid_argument("BPE ranks table is empty");
+    }
+
+    const size_t max_dense_rank = entries.size() * 2 + 65536;
+    if (static_cast<size_t>(max_rank) > max_dense_rank) {
+        throw std::invalid_argument("BPE ranks table IDs are excessively sparse");
     }
 
     engine->vocab_count_ = entries.size();
@@ -709,19 +749,67 @@ std::shared_ptr<const BpeEngine> BpeEngine::get_or_create_cached(
     std::string_view bpe_ranks,
     const std::unordered_map<std::string, uint32_t>& special_tokens,
     std::string_view pat_str) {
+    const uint64_t ranks_hash = hash_bytes(
+        reinterpret_cast<const uint8_t*>(bpe_ranks.data()),
+        bpe_ranks.size());
+    const uint64_t specials_hash = hash_special_tokens(special_tokens);
+
+    auto matches_key = [&](const BpeCacheEntry& e) noexcept {
+        return e.encoding_name == encoding_name
+            && e.pat_str == pat_str
+            && e.ranks_len == bpe_ranks.size()
+            && e.ranks_hash == ranks_hash
+            && e.specials_count == special_tokens.size()
+            && e.specials_hash == specials_hash;
+    };
+
     {
         std::lock_guard<std::mutex> lock(engine_cache_mutex());
-        auto it = engine_cache().find(encoding_name);
-        if (it != engine_cache().end()) {
-            return it->second;
+        auto& cache = engine_cache();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            if (matches_key(*it)) {
+                auto found = it->engine;
+                BpeCacheEntry moved = std::move(*it);
+                cache.erase(it);
+                cache.push_back(std::move(moved));
+                return found;
+            }
         }
     }
     auto created = create(encoding_name, bpe_ranks, special_tokens, pat_str);
     {
         std::lock_guard<std::mutex> lock(engine_cache_mutex());
-        auto [it, inserted] = engine_cache().emplace(encoding_name, created);
-        return it->second;
+        auto& cache = engine_cache();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            if (matches_key(*it)) {
+                return it->engine;
+            }
+        }
+        if (cache.size() >= kMaxCachedBpeEngines) {
+            cache.pop_front();
+        }
+        cache.push_back(BpeCacheEntry{
+            encoding_name,
+            std::string(pat_str),
+            bpe_ranks.size(),
+            ranks_hash,
+            special_tokens.size(),
+            specials_hash,
+            created,
+        });
+        return created;
     }
+}
+
+size_t BpeEngine::estimated_memory_bytes() const noexcept {
+    size_t total = sizeof(BpeEngine);
+    total += token_arena_.capacity() * sizeof(uint8_t);
+    total += id_to_slice_.capacity() * sizeof(Slice);
+    total += rank_table_.capacity() * sizeof(HashSlot);
+    for (const auto& [tok, _] : special_tokens_) {
+        total += sizeof(std::string) + tok.capacity() + 32;
+    }
+    return total;
 }
 
 uint32_t BpeEngine::lookup_rank(const uint8_t* data, size_t len) const noexcept {
@@ -935,50 +1023,50 @@ size_t BpeEngine::count_ordinary(std::string_view text) const {
 std::vector<uint32_t> BpeEngine::encode(
     std::string_view text,
     const SpecialTokenPolicy& policy) const {
-    // Build effective allowed / disallowed token sets.
-    std::vector<std::string_view> allowed_list;
-    std::vector<std::string_view> disallowed_list;
+    struct Candidate {
+        std::string_view tok;
+        uint32_t id = 0;
+        bool is_allowed = false;
+        bool is_disallowed = false;
+        size_t next_pos = 0;
+    };
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(sorted_special_tokens_.size() + policy.disallowed.size());
 
     for (const auto& tok : sorted_special_tokens_) {
         const bool is_allowed = policy.allow_all || (policy.allowed.find(tok) != policy.allowed.end());
-        if (is_allowed) {
-            allowed_list.push_back(tok);
-        }
         const bool is_disallowed = policy.disallow_all
             ? !is_allowed
             : (policy.disallowed.find(tok) != policy.disallowed.end());
-        if (is_disallowed) {
-            disallowed_list.push_back(tok);
+        if (!is_allowed && !is_disallowed) {
+            continue;
         }
+        const size_t first_pos = text.find(tok);
+        if (first_pos == std::string_view::npos) {
+            continue;
+        }
+        candidates.push_back(Candidate{
+            tok,
+            special_tokens_.at(tok),
+            is_allowed,
+            is_disallowed,
+            first_pos,
+        });
     }
-    // Also honor explicitly disallowed tokens not in the default special map.
+
     if (!policy.disallow_all) {
         for (const auto& tok : policy.disallowed) {
             if (!tok.empty() && special_tokens_.find(tok) == special_tokens_.end()) {
-                disallowed_list.push_back(tok);
+                const size_t first_pos = text.find(tok);
+                if (first_pos != std::string_view::npos) {
+                    candidates.push_back(Candidate{tok, 0, false, true, first_pos});
+                }
             }
         }
     }
 
-    if (!disallowed_list.empty()) {
-        size_t earliest_pos = std::string_view::npos;
-        std::string_view earliest_tok;
-        for (const auto tok : disallowed_list) {
-            const size_t found = text.find(tok);
-            if (found != std::string_view::npos &&
-                (found < earliest_pos || (found == earliest_pos && tok.size() > earliest_tok.size()))) {
-                earliest_pos = found;
-                earliest_tok = tok;
-            }
-        }
-        if (earliest_pos != std::string_view::npos) {
-            throw std::runtime_error(
-                "Encountered text corresponding to disallowed special token '" +
-                std::string(earliest_tok) + "'.");
-        }
-    }
-
-    if (allowed_list.empty()) {
+    if (candidates.empty()) {
         return encode_ordinary(text);
     }
 
@@ -986,25 +1074,39 @@ std::vector<uint32_t> BpeEngine::encode(
     out.reserve(text.size() / 3 + 8);
     size_t start = 0;
     while (start < text.size()) {
-        size_t next_pos = std::string_view::npos;
-        std::string_view matched_tok;
-        for (const auto tok : allowed_list) {
-            const size_t found = text.find(tok, start);
-            if (found != std::string_view::npos &&
-                (found < next_pos || (found == next_pos && tok.size() > matched_tok.size()))) {
-                next_pos = found;
-                matched_tok = tok;
+        size_t best_pos = std::string_view::npos;
+        const Candidate* best = nullptr;
+        for (auto& cand : candidates) {
+            if (cand.next_pos == std::string_view::npos) {
+                continue;
+            }
+            if (cand.next_pos < start) {
+                cand.next_pos = text.find(cand.tok, start);
+                if (cand.next_pos == std::string_view::npos) {
+                    continue;
+                }
+            }
+            if (cand.next_pos < best_pos
+                || (cand.next_pos == best_pos && best != nullptr && cand.tok.size() > best->tok.size())) {
+                best_pos = cand.next_pos;
+                best = &cand;
             }
         }
-        if (next_pos == std::string_view::npos) {
+
+        if (best == nullptr) {
             encode_ordinary_range(text.substr(start), out);
             break;
         }
-        if (next_pos > start) {
-            encode_ordinary_range(text.substr(start, next_pos - start), out);
+        if (best->is_disallowed) {
+            throw DisallowedSpecialTokenError(
+                "Encountered text corresponding to disallowed special token '" +
+                std::string(best->tok) + "'.");
         }
-        out.push_back(special_tokens_.at(std::string(matched_tok)));
-        start = next_pos + matched_tok.size();
+        if (best_pos > start) {
+            encode_ordinary_range(text.substr(start, best_pos - start), out);
+        }
+        out.push_back(best->id);
+        start = best_pos + best->tok.size();
     }
     return out;
 }

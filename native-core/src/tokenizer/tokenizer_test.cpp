@@ -1,4 +1,5 @@
 #include "bpe_engine.hpp"
+#include "hf_bpe_engine.hpp"
 #include "luker_native/core_metadata.hpp"
 #include "sentencepiece_engine.hpp"
 #include "test_harness.hpp"
@@ -180,6 +181,7 @@ LUKER_TEST(bpe_synthetic_merge_and_special_tokens) {
     const std::string ranks = build_synthetic_bpe_ranks();
     const std::unordered_map<std::string, uint32_t> specials = {
         {"<|endoftext|>", 500},
+        {"<|end", 501},
     };
     auto eng = BpeEngine::create("cl100k_base", ranks, specials, "");
     LUKER_EXPECT_EQ(eng->vocab_size(), static_cast<size_t>(261));
@@ -195,10 +197,11 @@ LUKER_TEST(bpe_synthetic_merge_and_special_tokens) {
     const auto bytes = eng->decode(ids.data(), ids.size());
     LUKER_EXPECT_EQ(std::string(bytes.begin(), bytes.end()), std::string("hello world"));
 
-    // Special token policy: allowed vs disallowed
-    SpecialTokenPolicy allow_all;
-    allow_all.allow_all = true;
-    const auto with_special = eng->encode("hello<|endoftext|> world", allow_all);
+    // Special token policy: allowed longer token wins over disallowed shorter prefix
+    SpecialTokenPolicy allow_long_only;
+    allow_long_only.allowed.insert("<|endoftext|>");
+    allow_long_only.disallow_all = true;
+    const auto with_special = eng->encode("hello<|endoftext|> world", allow_long_only);
     LUKER_EXPECT_EQ(with_special.size(), static_cast<size_t>(3));
     LUKER_EXPECT_EQ(with_special[0], 259u);
     LUKER_EXPECT_EQ(with_special[1], 500u);
@@ -209,10 +212,38 @@ LUKER_TEST(bpe_synthetic_merge_and_special_tokens) {
     bool threw = false;
     try {
         (void)eng->encode("hello<|endoftext|>", disallow_all);
-    } catch (const std::runtime_error&) {
+    } catch (const DisallowedSpecialTokenError&) {
         threw = true;
     }
     LUKER_EXPECT_TRUE(threw);
+
+    // Distinct custom rank tables under the same encoding name must not collide in cache.
+    const std::unordered_map<std::string, uint32_t> alt_specials = {{"<|endoftext|>", 777}};
+    auto cached_a = BpeEngine::get_or_create_cached("custom_enc", ranks, specials, "cl100k (?i:'s");
+    auto cached_b = BpeEngine::get_or_create_cached("custom_enc", ranks, alt_specials, "cl100k (?i:'s");
+    const auto cached_a_ids = cached_a->encode("<|endoftext|>", allow_long_only);
+    const auto cached_b_ids = cached_b->encode("<|endoftext|>", allow_long_only);
+    LUKER_EXPECT_EQ(cached_a_ids.size(), static_cast<size_t>(1));
+    LUKER_EXPECT_EQ(cached_b_ids.size(), static_cast<size_t>(1));
+    LUKER_EXPECT_EQ(cached_a_ids[0], 500u);
+    LUKER_EXPECT_EQ(cached_b_ids[0], 777u);
+
+    // Overflow and sparse rank tables must reject without huge allocations.
+    bool threw_overflow = false;
+    try {
+        (void)BpeEngine::create("cl100k_base", "! 4294967294 YQ== Yg==", {}, "");
+    } catch (const std::invalid_argument&) {
+        threw_overflow = true;
+    }
+    LUKER_EXPECT_TRUE(threw_overflow);
+
+    bool threw_sparse_bpe = false;
+    try {
+        (void)BpeEngine::create("cl100k_base", "YQ== 5000000", {}, "");
+    } catch (const std::invalid_argument&) {
+        threw_sparse_bpe = true;
+    }
+    LUKER_EXPECT_TRUE(threw_sparse_bpe);
 }
 
 LUKER_TEST(bpe_large_piece_heap_path_matches_linear_merge) {
@@ -250,6 +281,160 @@ LUKER_TEST(sentencepiece_unigram_and_bpe_synthetic_roundtrip) {
     const auto bpe_ids = bpe->encode_ids("hello<|tag|>🚀");
     LUKER_EXPECT_EQ(bpe->decode_ids(bpe_ids.data(), bpe_ids.size()), std::string("hello<|tag|>🚀"));
     LUKER_EXPECT_EQ(bpe->encode_ids("").size(), static_cast<size_t>(0));
+
+    // Unsupported WORD (3) and CHAR (4) SentencePiece model_types must throw UnsupportedTokenizerError.
+    for (int32_t unsupported_mt : {3, 4}) {
+        const auto bad_proto = build_synthetic_sp_model(unsupported_mt, true);
+        bool threw_sp_unsupported = false;
+        try {
+            (void)SentencePieceEngine::load_from_bytes(bad_proto.data(), bad_proto.size());
+        } catch (const UnsupportedTokenizerError&) {
+            threw_sp_unsupported = true;
+        }
+        LUKER_EXPECT_TRUE(threw_sp_unsupported);
+    }
+}
+
+LUKER_TEST(hf_bpe_synthetic_normalization_added_tokens_and_merges) {
+    // Minimal synthetic ByteLevel HF tokenizer.json with NFKC normalizer,
+    // added tokens (special + lstrip/rstrip + normalized + single_word), decoder, and merges.
+    const std::string json = R"({
+        "normalizer": { "type": "NFKC" },
+        "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": true },
+        "decoder": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": true },
+        "added_tokens": [
+            { "id": 300, "content": "<|bos|>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
+            { "id": 301, "content": "<|strip|>", "single_word": false, "lstrip": true, "rstrip": true, "normalized": false, "special": true },
+            { "id": 302, "content": "\ufb01", "single_word": false, "lstrip": false, "rstrip": false, "normalized": true, "special": false },
+            { "id": 303, "content": "TOK", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": false }
+        ],
+        "model": {
+            "type": "BPE",
+            "ignore_merges": false,
+            "vocab": {
+                "a": 0, "b": 1, "c": 2, "e": 3, "f": 4, "h": 5, "i": 6, "l": 7, "o": 8,
+                "2": 9, "\u0120": 10, "\u00c3": 11, "\u00a9": 12, "T": 13, "O": 14, "K": 15,
+                "\u00cc": 16, "\u0081": 17,
+                "he": 20, "ll": 21, "hell": 22, "hello": 23, "fi": 24, "\u01202": 25, "\u00c3\u00a9": 26
+            },
+            "merges": [
+                "h e",
+                "l l",
+                "he ll",
+                "hell o",
+                "f i",
+                "\u0120 2",
+                "\u00c3 \u00a9"
+            ]
+        }
+    })";
+
+    auto eng = HfBpeEngine::load_from_bytes(
+        reinterpret_cast<const uint8_t*>(json.data()),
+        json.size());
+    LUKER_EXPECT_EQ(static_cast<int>(eng->normalizer_kind()), static_cast<int>(HfNormalizerKind::kNfkc));
+    LUKER_EXPECT_EQ(static_cast<int>(eng->pre_tokenizer_kind()), static_cast<int>(HfPreTokenizerKind::kByteLevelRegex));
+
+    // "<|bos|>hello  <|strip|>  \ufb01" -> [300, 23, 301, 302] (normalized added_token matches NFKC "fi")
+    const auto ids = eng->encode("<|bos|>hello  <|strip|>  \xEF\xAC\x81");
+    LUKER_EXPECT_EQ(ids.size(), static_cast<size_t>(4));
+    LUKER_EXPECT_EQ(ids[0], 300);
+    LUKER_EXPECT_EQ(ids[1], 23);
+    LUKER_EXPECT_EQ(ids[2], 301);
+    LUKER_EXPECT_EQ(ids[3], 302);
+    LUKER_EXPECT_EQ(eng->count("<|bos|>hello  <|strip|>  \xEF\xAC\x81"), static_cast<size_t>(4));
+    LUKER_EXPECT_EQ(eng->decode(ids.data(), ids.size()), std::string("<|bos|>hello<|strip|>\xEF\xAC\x81"));
+
+    // single_word=true rejects combining mark (\p{M}) adjacent to token, allows non-word superscript
+    const auto blocked_by_mark = eng->encode("TOK\xCC\x81");
+    LUKER_EXPECT_TRUE(blocked_by_mark.empty() || blocked_by_mark[0] != 303);
+    const auto allowed_standalone = eng->encode("TOK");
+    LUKER_EXPECT_EQ(allowed_standalone.size(), static_cast<size_t>(1));
+    LUKER_EXPECT_EQ(allowed_standalone[0], 303);
+
+    // NFC/NFKC combining acute accent + superscript 2: "e\u0301 \u00b2" -> "é 2" -> [26, 25]
+    const auto norm_ids = eng->encode("e\xCC\x81 \xC2\xB2");
+    LUKER_EXPECT_EQ(norm_ids.size(), static_cast<size_t>(2));
+    LUKER_EXPECT_EQ(norm_ids[0], 26);
+    LUKER_EXPECT_EQ(norm_ids[1], 25);
+    LUKER_EXPECT_EQ(eng->decode(norm_ids.data(), norm_ids.size()), std::string("\xC3\xA9 2"));
+
+    // Unsupported configurations must throw UnsupportedTokenizerError.
+    const std::vector<std::string> unsupported_specs = {
+        R"({"normalizer":null,"pre_tokenizer":{"type":"Whitespace"},"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","vocab":{"a":0},"merges":[]}})",
+        R"({"normalizer":null,"pre_tokenizer":null,"decoder":{"type":"Metaspace"},"model":{"type":"Unigram","vocab":[["a",0.0]]}})",
+        R"({"normalizer":null,"pre_tokenizer":{"type":"ByteLevel","use_regex":true},"decoder":{"type":"Metaspace"},"model":{"type":"BPE","vocab":{"a":0},"merges":[]}})",
+        R"({"normalizer":null,"pre_tokenizer":{"type":"ByteLevel","use_regex":true},"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","continuing_subword_prefix":"##","vocab":{"a":0},"merges":[]}})",
+        R"({"normalizer":null,"pre_tokenizer":{"type":"ByteLevel","use_regex":true},"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","byte_fallback":true,"vocab":{"a":0},"merges":[]}})",
+        R"({"normalizer":null,"pre_tokenizer":{"type":"Sequence","pretokenizers":[{"type":"ByteLevel","use_regex":true},{"type":"Digits","individual_digits":true}]},"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","vocab":{"a":0},"merges":[]}})",
+    };
+    for (const auto& spec : unsupported_specs) {
+        bool threw_unsupported = false;
+        try {
+            (void)HfBpeEngine::load_from_bytes(
+                reinterpret_cast<const uint8_t*>(spec.data()),
+                spec.size());
+        } catch (const UnsupportedTokenizerError&) {
+            threw_unsupported = true;
+        }
+        LUKER_EXPECT_TRUE(threw_unsupported);
+    }
+
+    // Excessively sparse token IDs must throw UnsupportedTokenizerError without huge allocations.
+    const std::string sparse_spec = R"({
+        "normalizer": null,
+        "pre_tokenizer": { "type": "ByteLevel", "use_regex": true },
+        "decoder": { "type": "ByteLevel" },
+        "model": { "type": "BPE", "vocab": { "a": 2147483647 }, "merges": [] }
+    })";
+    bool threw_sparse = false;
+    try {
+        (void)HfBpeEngine::load_from_bytes(
+            reinterpret_cast<const uint8_t*>(sparse_spec.data()),
+            sparse_spec.size());
+    } catch (const UnsupportedTokenizerError&) {
+        threw_sparse = true;
+    }
+    LUKER_EXPECT_TRUE(threw_sparse);
+
+    // fuse_unk=true fuses consecutive unknown single-byte fallback tokens before merging.
+    const std::string fuse_unk_spec = R"({
+        "normalizer": null,
+        "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": true },
+        "decoder": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": true },
+        "model": {
+            "type": "BPE",
+            "unk_token": "<unk>",
+            "fuse_unk": true,
+            "vocab": { "<unk>": 0, "a": 1 },
+            "merges": []
+        }
+    })";
+    auto fuse_eng = HfBpeEngine::load_from_bytes(
+        reinterpret_cast<const uint8_t*>(fuse_unk_spec.data()),
+        fuse_unk_spec.size());
+    const auto fused_ids = fuse_eng->encode("axyza");
+    LUKER_EXPECT_EQ(fused_ids.size(), static_cast<size_t>(3));
+    LUKER_EXPECT_EQ(fused_ids[0], 1);
+    LUKER_EXPECT_EQ(fused_ids[1], 0);
+    LUKER_EXPECT_EQ(fused_ids[2], 1);
+
+    // Malformed merges must throw std::invalid_argument rather than silently skipping.
+    const std::string bad_merge_spec = R"({
+        "normalizer": null,
+        "pre_tokenizer": { "type": "ByteLevel", "use_regex": true },
+        "decoder": { "type": "ByteLevel" },
+        "model": { "type": "BPE", "vocab": { "a": 0, "b": 1 }, "merges": ["a missing_tok"] }
+    })";
+    bool threw_bad_merge = false;
+    try {
+        (void)HfBpeEngine::load_from_bytes(
+            reinterpret_cast<const uint8_t*>(bad_merge_spec.data()),
+            bad_merge_spec.size());
+    } catch (const std::invalid_argument&) {
+        threw_bad_merge = true;
+    }
+    LUKER_EXPECT_TRUE(threw_bad_merge);
 }
 
 int main() {

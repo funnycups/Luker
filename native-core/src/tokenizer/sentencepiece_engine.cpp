@@ -4,8 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
-#include <fstream>
+#include <filesystem>
 #include <limits>
 #include <queue>
 #include <stdexcept>
@@ -280,22 +281,36 @@ bool SentencePieceEngine::PrecompiledCharsMap::lookup_prefix(
     return true;
 }
 
+struct SentencePieceEngine::TokenSink {
+    std::vector<int32_t>* ids = nullptr;
+    std::vector<std::string>* pieces = nullptr;
+    size_t count = 0;
+    bool prev_collapsed_unk = false;
+};
+
 // ---------------------------------------------------------------------------
 // Model loading
 // ---------------------------------------------------------------------------
 std::shared_ptr<const SentencePieceEngine> SentencePieceEngine::load_from_file(
     const std::string& file_path) {
-    std::ifstream ifs(platform::utf8_to_fs_path(file_path), std::ios::binary | std::ios::ate);
-    if (!ifs) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(platform::utf8_to_fs_path(file_path), ec)) {
+        throw std::runtime_error("SentencePiece model path is a directory: " + file_path);
+    }
+    std::FILE* fp = platform::fopen_utf8(file_path, "rb");
+    if (fp == nullptr) {
         throw std::runtime_error("Failed to open SentencePiece model file: " + file_path);
     }
-    const std::streamsize size = ifs.tellg();
+    const int64_t size = platform::file_size_of_fp(fp);
     if (size <= 0) {
+        std::fclose(fp);
         throw std::runtime_error("SentencePiece model file is empty: " + file_path);
     }
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    ifs.seekg(0, std::ios::beg);
-    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), size)) {
+    const size_t got = std::fread(bytes.data(), 1, bytes.size(), fp);
+    const bool had_err = std::ferror(fp) != 0;
+    std::fclose(fp);
+    if (had_err || got != bytes.size()) {
         throw std::runtime_error("Failed to read SentencePiece model file: " + file_path);
     }
     return load_from_bytes(bytes.data(), bytes.size());
@@ -443,6 +458,14 @@ std::shared_ptr<const SentencePieceEngine> SentencePieceEngine::load_from_bytes(
     if (engine->pieces_.empty()) {
         throw std::invalid_argument("SentencePiece ModelProto contains no pieces");
     }
+    if (engine->model_type_ != SpModelType::kUnigram && engine->model_type_ != SpModelType::kBpe) {
+        throw UnsupportedTokenizerError(
+            "Unsupported SentencePiece model_type: " +
+            std::to_string(static_cast<int32_t>(engine->model_type_)));
+    }
+    if (engine->unk_id_ < 0 || static_cast<size_t>(engine->unk_id_) >= engine->pieces_.size()) {
+        throw std::invalid_argument("SentencePiece unk_id out of vocabulary range");
+    }
 
     engine->normal_piece_to_id_.reserve(engine->pieces_.size() * 2);
     size_t byte_piece_count = 0;
@@ -452,6 +475,9 @@ std::shared_ptr<const SentencePieceEngine> SentencePieceEngine::load_from_bytes(
         const auto& p = engine->pieces_[i];
         const int32_t id = static_cast<int32_t>(i);
         if (p.type == SpPieceType::kNormal) {
+            if (!std::isfinite(p.score)) {
+                throw std::invalid_argument("Invalid non-finite piece score in SentencePiece model");
+            }
             engine->normal_piece_to_id_.emplace(p.text, id);
             if (p.text.size() > engine->max_piece_bytes_) {
                 engine->max_piece_bytes_ = p.text.size();
@@ -657,18 +683,50 @@ std::vector<SentencePieceEngine::Segment> SentencePieceEngine::normalize(
     return segments;
 }
 
+size_t SentencePieceEngine::estimated_memory_bytes() const noexcept {
+    size_t total = sizeof(SentencePieceEngine);
+    total += pieces_.capacity() * sizeof(Piece);
+    for (const auto& p : pieces_) {
+        total += p.text.capacity();
+    }
+    total += normal_piece_to_id_.bucket_count() * 24;
+    total += charsmap_.trie_array.capacity() * sizeof(uint32_t);
+    total += charsmap_.normalized_pool.capacity();
+    return total;
+}
+
+void SentencePieceEngine::emit_known_token(int32_t id, TokenSink& sink) const {
+    if (sink.ids != nullptr) {
+        sink.ids->push_back(id);
+    }
+    if (sink.pieces != nullptr) {
+        sink.pieces->push_back(pieces_[static_cast<size_t>(id)].text);
+    }
+    sink.count += 1;
+    sink.prev_collapsed_unk = false;
+}
+
 void SentencePieceEngine::emit_unknown_or_bytes(
     std::string_view chunk,
-    std::vector<int32_t>& out) const {
+    TokenSink& sink) const {
     if (byte_fallback_ && has_all_byte_pieces_) {
         for (unsigned char b : chunk) {
-            out.push_back(byte_piece_ids_[b]);
+            emit_known_token(byte_piece_ids_[b], sink);
         }
-    } else {
-        // SentencePiece collapses consecutive unknown tokens when byte_fallback is off.
-        if (out.empty() || out.back() != unk_id_) {
-            out.push_back(unk_id_);
+        return;
+    }
+    // SentencePiece collapses consecutive unknown spans into one unk_id and one raw surface piece.
+    if (!sink.prev_collapsed_unk) {
+        if (sink.ids != nullptr) {
+            sink.ids->push_back(unk_id_);
         }
+        if (sink.pieces != nullptr) {
+            sink.pieces->emplace_back(chunk);
+        }
+        sink.count += 1;
+        sink.prev_collapsed_unk = true;
+    } else if (sink.pieces != nullptr && !sink.pieces->empty()) {
+        sink.pieces->back().append(chunk);
     }
 }
 
@@ -677,7 +735,7 @@ void SentencePieceEngine::emit_unknown_or_bytes(
 // ---------------------------------------------------------------------------
 void SentencePieceEngine::encode_segment_bpe(
     std::string_view normalized,
-    std::vector<int32_t>& out) const {
+    TokenSink& sink) const {
     if (normalized.empty()) return;
 
     struct Symbol {
@@ -759,9 +817,9 @@ void SentencePieceEngine::encode_segment_bpe(
         const std::string_view piece = normalized.substr(symbols[cur].start, symbols[cur].len);
         auto it = normal_piece_to_id_.find(piece);
         if (it != normal_piece_to_id_.end()) {
-            out.push_back(it->second);
+            emit_known_token(it->second, sink);
         } else {
-            emit_unknown_or_bytes(piece, out);
+            emit_unknown_or_bytes(piece, sink);
         }
     }
 }
@@ -771,18 +829,18 @@ void SentencePieceEngine::encode_segment_bpe(
 // ---------------------------------------------------------------------------
 void SentencePieceEngine::encode_segment_unigram(
     std::string_view normalized,
-    std::vector<int32_t>& out) const {
+    TokenSink& sink) const {
     if (normalized.empty()) return;
 
     const auto* bytes = reinterpret_cast<const uint8_t*>(normalized.data());
     const size_t n = normalized.size();
-    const float neg_inf = -std::numeric_limits<float>::infinity();
-    const float unk_penalty = min_normal_score_ - 10.0f;
+    const double neg_inf = -std::numeric_limits<double>::infinity();
+    const double unk_penalty = static_cast<double>(min_normal_score_) - 10.0;
 
-    std::vector<float> best_score(n + 1, neg_inf);
+    std::vector<double> best_score(n + 1, neg_inf);
     std::vector<size_t> best_prev(n + 1, 0);
     std::vector<int32_t> best_id(n + 1, -1);
-    best_score[0] = 0.0f;
+    best_score[0] = 0.0;
 
     size_t pos = 0;
     while (pos < n) {
@@ -798,7 +856,7 @@ void SentencePieceEngine::encode_segment_unigram(
                 auto it = normal_piece_to_id_.find(sub);
                 if (it != normal_piece_to_id_.end()) {
                     if (end == pos + first_clen) matched_single_char = true;
-                    const float cand = best_score[pos] + pieces_[static_cast<size_t>(it->second)].score;
+                    const double cand = best_score[pos] + static_cast<double>(pieces_[static_cast<size_t>(it->second)].score);
                     if (cand > best_score[end]) {
                         best_score[end] = cand;
                         best_prev[end] = pos;
@@ -808,7 +866,7 @@ void SentencePieceEngine::encode_segment_unigram(
             }
             if (!matched_single_char) {
                 const size_t end1 = pos + first_clen;
-                const float cand = best_score[pos] + unk_penalty;
+                const double cand = best_score[pos] + unk_penalty;
                 if (cand > best_score[end1]) {
                     best_score[end1] = cand;
                     best_prev[end1] = pos;
@@ -833,9 +891,9 @@ void SentencePieceEngine::encode_segment_unigram(
 
     for (const auto& step : steps) {
         if (step.id >= 0) {
-            out.push_back(step.id);
+            emit_known_token(step.id, sink);
         } else {
-            emit_unknown_or_bytes(normalized.substr(step.start, step.len), out);
+            emit_unknown_or_bytes(normalized.substr(step.start, step.len), sink);
         }
     }
 }
@@ -843,40 +901,44 @@ void SentencePieceEngine::encode_segment_unigram(
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+void SentencePieceEngine::encode_with_sink(std::string_view text, TokenSink& sink) const {
+    if (text.empty()) return;
+    const auto segments = normalize(text);
+    for (const auto& seg : segments) {
+        if (seg.user_defined_id >= 0) {
+            emit_known_token(seg.user_defined_id, sink);
+        } else if (model_type_ == SpModelType::kBpe) {
+            encode_segment_bpe(seg.text, sink);
+        } else {
+            encode_segment_unigram(seg.text, sink);
+        }
+    }
+}
+
 std::vector<int32_t> SentencePieceEngine::encode_ids(std::string_view text) const {
     std::vector<int32_t> out;
     if (text.empty()) return out;
-
-    const auto segments = normalize(text);
     out.reserve(text.size() / 3 + 8);
-    for (const auto& seg : segments) {
-        if (seg.user_defined_id >= 0) {
-            out.push_back(seg.user_defined_id);
-        } else if (model_type_ == SpModelType::kBpe) {
-            encode_segment_bpe(seg.text, out);
-        } else {
-            encode_segment_unigram(seg.text, out);
-        }
-    }
+    TokenSink sink;
+    sink.ids = &out;
+    encode_with_sink(text, sink);
     return out;
 }
 
 std::vector<std::string> SentencePieceEngine::encode_pieces(std::string_view text) const {
-    const auto ids = encode_ids(text);
     std::vector<std::string> out;
-    out.reserve(ids.size());
-    for (int32_t id : ids) {
-        if (id >= 0 && static_cast<size_t>(id) < pieces_.size()) {
-            out.push_back(pieces_[static_cast<size_t>(id)].text);
-        } else {
-            out.push_back(unk_surface_);
-        }
-    }
+    if (text.empty()) return out;
+    out.reserve(text.size() / 3 + 8);
+    TokenSink sink;
+    sink.pieces = &out;
+    encode_with_sink(text, sink);
     return out;
 }
 
 size_t SentencePieceEngine::count_ids(std::string_view text) const {
-    return encode_ids(text).size();
+    TokenSink sink;
+    encode_with_sink(text, sink);
+    return sink.count;
 }
 
 std::string SentencePieceEngine::decode_ids(const int32_t* ids, size_t count) const {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tokenizer_errors.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +79,7 @@ public:
 
     size_t vocab_size() const noexcept { return vocab_count_; }
     BpePatternKind pattern_kind() const noexcept { return pattern_kind_; }
+    size_t estimated_memory_bytes() const noexcept;
 
 private:
     static constexpr uint32_t kEmptyRank = 0xFFFFFFFFu;
