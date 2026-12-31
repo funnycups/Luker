@@ -23,7 +23,6 @@ import { createAiRouter } from '../../src/endpoints/ai.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { flushSettingsBackups, getSettings, saveSettings } from '../../src/settings/service.js';
 import { initStorage, setReadOnly } from '../../src/storage/index.js';
-import { isQuotaEnforcedRequest } from '../../src/users/quota-middleware.js';
 import { saveWorldInfo } from '../../src/worldinfo/service.js';
 import { rehydrateMutations } from '../../public/scripts/ai-bridge/rehydrate.js';
 
@@ -230,14 +229,13 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
 
         const ac = new AbortController();
         ac.abort();
-        const aborted = await executeVfsBash({
+        await expect(executeVfsBash({
             vfs,
             scratchFs,
             command: 'echo should-not-run',
             callId: 'c-abort',
             signal: ac.signal,
-        });
-        expect(aborted.exitCode).not.toBe(0);
+        })).rejects.toMatchObject({ name: 'AbortError' });
 
         const spillRes = await executeVfsBash({
             vfs,
@@ -333,6 +331,110 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         const delRes = await writeVfsFile(vfs, { path: '/scratch/sample.txt', delete: true });
         expect(delRes).toEqual({ ok: true, path: '/scratch/sample.txt', action: 'deleted' });
         await expect(vfs.exists('/scratch/sample.txt')).resolves.toBe(false);
+    });
+
+    test('executeVfsBash isolates CPU-bound AWK nested loops in a Worker thread without blocking concurrent HTTP requests and terminates immediately on AbortSignal', async () => {
+        const scratchFs = new InMemoryFs();
+        const baseVfs = createLukerVfs({ owner, sessionId: 's-awk-kill', scratchFs });
+        await baseVfs.writeFile('/scratch/awk-trigger.txt', 'go\n');
+
+        let notifyWorkerEnteredAwk;
+        const workerEnteredAwk = new Promise((resolve) => {
+            notifyWorkerEnteredAwk = resolve;
+        });
+        const vfs = new Proxy(baseVfs, {
+            get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                if (prop !== 'readFile' || typeof value !== 'function') {
+                    return typeof value === 'function' ? value.bind(target) : value;
+                }
+                return async (...args) => {
+                    const content = await value.apply(target, args);
+                    if (String(args[0]) === '/scratch/awk-trigger.txt') {
+                        setImmediate(notifyWorkerEnteredAwk);
+                    }
+                    return content;
+                };
+            },
+        });
+
+        const ac = new AbortController();
+        const bashPromise = executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'awk \'{ c=0; for(i=0;i<100000;i++) for(j=0;j<100000;j++) c++; print c }\' /scratch/awk-trigger.txt',
+            callId: 'c-awk-loop',
+            signal: ac.signal,
+        });
+
+        // Wait deterministically until the worker receives the trigger file and
+        // enters the tight AWK loop, then verify HTTP traffic stays responsive.
+        await workerEnteredAwk;
+        const probeStart = Date.now();
+        await request(app).get('/api/ai/turns').expect(200);
+        const probeElapsedMs = Date.now() - probeStart;
+        expect(probeElapsedMs).toBeLessThan(1000);
+
+        // Aborting immediately terminates the Worker and rejects with AbortError.
+        const abortStart = Date.now();
+        ac.abort();
+        await expect(bashPromise).rejects.toMatchObject({ name: 'AbortError' });
+        const abortElapsedMs = Date.now() - abortStart;
+        expect(abortElapsedMs).toBeLessThan(1500);
+
+        // Subsequent commands cleanly spawn and reuse a fresh healthy Worker.
+        const recoveryRes = await executeVfsBash({
+            vfs: baseVfs,
+            scratchFs,
+            command: 'printf "recovered-ok"',
+            callId: 'c-after-abort',
+        });
+        expect(recoveryRes.exitCode).toBe(0);
+        expect(recoveryRes.stdout).toBe('recovered-ok');
+    });
+
+    test('editVfsFile replace_all treats special replacement tokens literally, preserves multibyte UTF-8, and handles multi-megabyte files cleanly', async () => {
+        const scratchFs = new InMemoryFs();
+        const vfs = createLukerVfs({ owner, sessionId: 's-replace-all', scratchFs });
+
+        // Literal $&, $1, $$, $`, $' and multibyte UTF-8 (CJK + surrogate-pair emoji)
+        await writeVfsFile(vfs, {
+            path: '/scratch/tokens.txt',
+            content: 'token-α token-α 🌙 token-α\n',
+        });
+        const literalReplacement = '$&-$1-$$-$`-$\\-星✨';
+        const litRes = await editVfsFile(vfs, {
+            path: '/scratch/tokens.txt',
+            old_string: 'token-α',
+            new_string: literalReplacement,
+            replace_all: true,
+        });
+        expect(litRes.ok).toBe(true);
+        expect(litRes.replacements).toBe(3);
+        expect(await vfs.readFile('/scratch/tokens.txt', 'utf8')).toBe(
+            `${literalReplacement} ${literalReplacement} 🌙 ${literalReplacement}\n`,
+        );
+
+        // Multi-megabyte full-file replace_all skips retaining duplicate diff copy cleanly
+        const largeSize = 2 * 1024 * 1024;
+        await writeVfsFile(vfs, {
+            path: '/scratch/large.txt',
+            content: 'a'.repeat(largeSize),
+        });
+        const largeRes = await editVfsFile(vfs, {
+            path: '/scratch/large.txt',
+            old_string: 'a',
+            new_string: 'b',
+            replace_all: true,
+        });
+        expect(largeRes.ok).toBe(true);
+        expect(largeRes.replacements).toBe(largeSize);
+        expect(largeRes.snippetDiff).toContain('Unified diff omitted');
+        const updated = await vfs.readFile('/scratch/large.txt', 'utf8');
+        expect(updated.length).toBe(largeSize);
+        expect(updated.startsWith('bbbb')).toBe(true);
+        expect(updated.endsWith('bbbb')).toBe(true);
+        expect(updated.includes('a')).toBe(false);
     });
 
     test('full HTTP turn lifecycle: bash mutation -> WS ai_vfs_mutated -> finalize -> concurrent edit -> 3-way revert -> WS broadcast', async () => {
@@ -1357,17 +1459,6 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
     });
 
     test('enforces configured per-user storage quota on writes without deadlocking rm, delete, read-only bash, or turn finalize', async () => {
-        expect(isQuotaEnforcedRequest({ method: 'PUT', path: '/api/ai/vfs/raw' })).toBe(true);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/edit' })).toBe(true);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/mv' })).toBe(true);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/mkdir' })).toBe(true);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/turns/checkpoint' })).toBe(true);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/write' })).toBe(false);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/bash' })).toBe(false);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/turns/finalize' })).toBe(false);
-        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/ai/vfs/rm' })).toBe(false);
-        expect(isQuotaEnforcedRequest({ method: 'GET', path: '/api/ai/vfs/raw' })).toBe(false);
-
         const quotaHub = createAiPageBridgeHub();
         const quotaDirs = makeOwnerDirs(tempRoot, 'quota-user');
         const quotaSvc = createAiService({

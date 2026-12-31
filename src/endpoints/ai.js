@@ -64,8 +64,15 @@ function hasPosixCode(err, code) {
     return msg.startsWith(`${code}:`) || msg.startsWith(`${code} `);
 }
 
+function isAbortError(err) {
+    return err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
+}
+
 function sendAiError(err, res) {
     if (res.headersSent) return;
+    if (isAbortError(err) && (res.destroyed || res.closed || res.writableEnded)) {
+        return;
+    }
     if (isStorageReadOnlyError(err)) {
         res.status(503).json({ error: 'storage_read_only', message: err.message });
         return;
@@ -453,7 +460,23 @@ export function createAiRouter(aiService = defaultAiService) {
         }
     });
 
-    router.put('/vfs/raw', express.raw({ type: '*/*', limit: '500mb' }), async (req, res) => {
+    const defaultRawParser = express.raw({ type: '*/*', limit: '500mb' });
+    const parseQuotaAwareRawBody = (req, res, next) => {
+        const quota = req?._lukerQuotaContext;
+        if (quota && Number.isFinite(quota.transportLimitBytes) && quota.transportLimitBytes < 500 * 1024 * 1024) {
+            req._lukerQuotaCappedBodyLimit = true;
+            return express.raw({
+                type: '*/*',
+                limit: quota.transportLimitBytes,
+                verify: (r, _s, buf) => {
+                    r._lukerRawBodyBytes = buf.length;
+                },
+            })(req, res, next);
+        }
+        return defaultRawParser(req, res, next);
+    };
+
+    router.put('/vfs/raw', parseQuotaAwareRawBody, async (req, res) => {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);

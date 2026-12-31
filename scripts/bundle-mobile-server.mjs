@@ -182,10 +182,10 @@ function buildEsbuildExternalPatterns(target) {
         }
     }
     for (const pkg of WASM_RUNTIME_EXTERNAL_PACKAGES) {
-        // On jitless targets, `sillytavern-transformers` is intercepted by the
-        // explicit unavailable-error virtual module so static imports cannot
-        // crash server boot while calls still fail loudly.
-        if (jitless && pkg === 'sillytavern-transformers') {
+        // On jitless targets, `sillytavern-transformers` and `quickjs-wasi` are
+        // intercepted by the explicit unavailable-error virtual module so static
+        // imports cannot crash server boot while calls still fail loudly.
+        if (jitless && (pkg === 'sillytavern-transformers' || pkg === 'quickjs-wasi')) {
             continue;
         }
         patterns.add(pkg);
@@ -425,8 +425,8 @@ function createMobileServerBundlePlugin(repoRoot, target, acorn) {
             }
 
             if (jitless) {
-                build.onResolve({ filter: /^sillytavern-transformers$/ }, () => ({
-                    path: 'sillytavern-transformers',
+                build.onResolve({ filter: /^(?:sillytavern-transformers|pac-proxy-agent|quickjs-wasi)$/ }, (args) => ({
+                    path: args.path,
                     namespace: 'luker-jitless-unavailable',
                 }));
                 build.onLoad({ filter: /.*/, namespace: 'luker-jitless-unavailable' }, (args) => {
@@ -435,10 +435,12 @@ function createMobileServerBundlePlugin(repoRoot, target, acorn) {
                         loader: 'js',
                         contents: [
                             `const fail = () => { throw new Error(${JSON.stringify(msg)}); };`,
+                            'export class PacProxyAgent { constructor() { fail(); } }',
+                            'export const QuickJS = { createVm: fail };',
                             'export const pipeline = fail;',
                             'export const env = { backends: { onnx: { wasm: {} } } };',
                             'export const RawImage = { fromBlob: fail };',
-                            'export default { pipeline, env, RawImage };',
+                            'export default { PacProxyAgent, QuickJS, pipeline, env, RawImage };',
                         ].join('\n'),
                     };
                 });
@@ -491,8 +493,9 @@ function copyDirFiles(srcDir, dstDir) {
 
 /**
  * Bundle Luker's Node server code into flat ESM chunks under `<outputDir>/src/`
- * plus standalone `plugins.js` and `src/sync/backends/s3/verify-worker.js`, and
- * copy non-JS runtime assets under `src/` (`migrations/`, `tokenizers/`).
+ * plus standalone `plugins.js`, `src/sync/backends/s3/verify-worker.js`, and
+ * `src/ai/bash-worker.js`, and copy non-JS runtime assets under `src/`
+ * (`migrations/`, `tokenizers/`).
  *
  * @param {object} options
  * @param {string} options.repoRoot
@@ -520,10 +523,11 @@ export async function bundleMobileServer({ repoRoot, outputDir, target = null })
     const commandLineSrc = path.join(resolvedRoot, 'src', 'command-line.js');
     const serverDirectorySrc = path.join(resolvedRoot, 'src', 'server-directory.js');
     const verifyWorkerSrc = path.join(resolvedRoot, 'src', 'sync', 'backends', 's3', 'verify-worker.js');
+    const bashWorkerSrc = path.join(resolvedRoot, 'src', 'ai', 'bash-worker.js');
     const pluginsSrc = path.join(resolvedRoot, 'plugins.js');
     const serverEntrySrc = path.join(resolvedRoot, 'server.js');
 
-    for (const requiredFile of [serverEntrySrc, serverMainSrc, commandLineSrc, serverDirectorySrc, verifyWorkerSrc, pluginsSrc]) {
+    for (const requiredFile of [serverEntrySrc, serverMainSrc, commandLineSrc, serverDirectorySrc, verifyWorkerSrc, bashWorkerSrc, pluginsSrc]) {
         if (!fs.existsSync(requiredFile)) {
             throw new Error(`Missing required server bundle entry: ${requiredFile}`);
         }
@@ -564,7 +568,7 @@ export async function bundleMobileServer({ repoRoot, outputDir, target = null })
         chunkNames: '_chunk-[name]-[hash]',
     });
 
-    // 2. Standalone worker_threads entry for S3 pack verification.
+    // 2. Standalone worker_threads entries for S3 pack verification and VFS bash execution.
     const workerOutFile = path.join(srcOutDir, 'sync', 'backends', 's3', 'verify-worker.js');
     fs.mkdirSync(path.dirname(workerOutFile), { recursive: true });
     const workerResult = await esbuild.build({
@@ -572,6 +576,15 @@ export async function bundleMobileServer({ repoRoot, outputDir, target = null })
         splitting: false,
         entryPoints: [verifyWorkerSrc],
         outfile: workerOutFile,
+    });
+
+    const bashWorkerOutFile = path.join(srcOutDir, 'ai', 'bash-worker.js');
+    fs.mkdirSync(path.dirname(bashWorkerOutFile), { recursive: true });
+    const bashWorkerResult = await esbuild.build({
+        ...commonOptions,
+        splitting: false,
+        entryPoints: [bashWorkerSrc],
+        outfile: bashWorkerOutFile,
     });
 
     // 3. Thin root `plugins.js` wrapper delegating to `./src/plugins-cli.js`.
@@ -604,6 +617,7 @@ export async function bundleMobileServer({ repoRoot, outputDir, target = null })
     const allOutputs = [
         ...Object.values(mainResult.metafile.outputs),
         ...Object.values(workerResult.metafile.outputs),
+        ...Object.values(bashWorkerResult.metafile.outputs),
     ];
     const bundleBytes = allOutputs.reduce((sum, item) => sum + item.bytes, 0)
         + fs.statSync(serverEntrySrc).size

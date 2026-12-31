@@ -130,28 +130,100 @@ export function diagnoseAnchorMiss(current, oldString) {
     };
 }
 
-function findMatchOffsets(haystack, needle) {
-    const offsets = [];
+// downstream-limit(protocol): single tool-response context window budget (1 MiB) above which full-file replace_all edits omit retaining a duplicate copy for inline unified diff
+const INLINE_REPLACE_ALL_DIFF_MAX_BYTES = 1024 * 1024;
+// downstream-limit(protocol): bounded Myers edit-distance budget (4000 line ops) preventing quadratic diff stall on massive multi-line edits
+const INLINE_DIFF_MAX_EDIT_LENGTH = 4000;
+
+function countMatchOccurrences(haystack, needle) {
+    let count = 0;
+    let firstIndex = -1;
     let from = 0;
     while (true) {
         const idx = haystack.indexOf(needle, from);
         if (idx === -1) break;
-        offsets.push(idx);
+        if (count === 0) firstIndex = idx;
+        count += 1;
         from = idx + needle.length;
     }
-    return offsets;
+    return { count, firstIndex };
 }
 
-function offsetToLineNumber(text, offset) {
+function findMatchLineNumbers(haystack, needle) {
+    const lines = [];
+    let from = 0;
+    let scanPos = 0;
     let line = 1;
-    for (let i = 0; i < offset && i < text.length; i++) {
-        if (text.charCodeAt(i) === 10) line += 1;
+    while (true) {
+        const idx = haystack.indexOf(needle, from);
+        if (idx === -1) break;
+        while (scanPos < idx) {
+            if (haystack.charCodeAt(scanPos) === 10) line += 1;
+            scanPos += 1;
+        }
+        lines.push(line);
+        from = idx + needle.length;
     }
-    return line;
+    return lines;
 }
 
-function replaceAllOccurrences(haystack, needle, replacement) {
-    return haystack.split(needle).join(replacement);
+function replaceAllOccurrences(haystack, needle, replacement, matchCount) {
+    if (needle === replacement || matchCount === 0) {
+        return haystack;
+    }
+    if (typeof haystack.isWellFormed === 'function'
+        && haystack.isWellFormed()
+        && needle.isWellFormed()
+        && replacement.isWellFormed()) {
+        const src = Buffer.from(haystack, 'utf8');
+        const needleBuf = Buffer.from(needle, 'utf8');
+        const replBuf = Buffer.from(replacement, 'utf8');
+        const outByteLength = src.length + matchCount * (replBuf.length - needleBuf.length);
+        const dst = Buffer.allocUnsafe(outByteLength);
+
+        if (needleBuf.length === 1) {
+            const nb = needleBuf[0];
+            if (replBuf.length === 1) {
+                const rb = replBuf[0];
+                for (let i = 0; i < src.length; i += 1) {
+                    dst[i] = src[i] === nb ? rb : src[i];
+                }
+            } else {
+                const rLen = replBuf.length;
+                let dstPos = 0;
+                for (let i = 0; i < src.length; i += 1) {
+                    if (src[i] === nb) {
+                        for (let j = 0; j < rLen; j += 1) {
+                            dst[dstPos++] = replBuf[j];
+                        }
+                    } else {
+                        dst[dstPos++] = src[i];
+                    }
+                }
+            }
+        } else {
+            let srcPos = 0;
+            let dstPos = 0;
+            while (true) {
+                const idx = src.indexOf(needleBuf, srcPos);
+                if (idx === -1) {
+                    src.copy(dst, dstPos, srcPos);
+                    break;
+                }
+                if (idx > srcPos) {
+                    src.copy(dst, dstPos, srcPos, idx);
+                    dstPos += idx - srcPos;
+                }
+                if (replBuf.length > 0) {
+                    replBuf.copy(dst, dstPos);
+                    dstPos += replBuf.length;
+                }
+                srcPos = idx + needleBuf.length;
+            }
+        }
+        return dst.toString('utf8');
+    }
+    return haystack.replaceAll(needle, () => replacement);
 }
 
 function detectUtf16Bom(buf) {
@@ -325,16 +397,20 @@ export async function editVfsFile(vfs, {
         }
     }
 
+    const hasReplaceAll = ops.some((op) => Boolean(op.replace_all));
+
     const runEdit = async () => {
-        const original = await vfs.readFile(normalizedPath, 'utf8');
-        let working = original;
+        let working = await vfs.readFile(normalizedPath, 'utf8');
+        const originalBytes = Buffer.byteLength(working, 'utf8');
+        const retainOriginalForDiff = !(hasReplaceAll && originalBytes > INLINE_REPLACE_ALL_DIFF_MAX_BYTES);
+        let originalForDiff = retainOriginalForDiff ? working : null;
         let totalReplacements = 0;
 
         for (let i = 0; i < ops.length; i++) {
             const { old_string: oldStr, new_string: newStr, replace_all: replaceAll = false } = ops[i];
-            const offsets = findMatchOffsets(working, oldStr);
+            const { count, firstIndex } = countMatchOccurrences(working, oldStr);
 
-            if (offsets.length === 0) {
+            if (count === 0) {
                 return {
                     ok: false,
                     path: normalizedPath,
@@ -343,40 +419,49 @@ export async function editVfsFile(vfs, {
                 };
             }
 
-            if (offsets.length > 1 && !replaceAll) {
-                const lines = offsets.map((off) => offsetToLineNumber(working, off));
+            if (count > 1 && !replaceAll) {
+                const lines = findMatchLineNumbers(working, oldStr);
                 return {
                     ok: false,
                     path: normalizedPath,
-                    error: `multiple_matches: edit[${i}] old_string matched ${offsets.length} times (lines ${lines.join(', ')}); provide more surrounding context or set replace_all: true`,
+                    error: `multiple_matches: edit[${i}] old_string matched ${count} times (lines ${lines.join(', ')}); provide more surrounding context or set replace_all: true`,
                     diagnosis: {
                         kind: 'multiple_matches',
-                        count: offsets.length,
+                        count,
                         lines,
                     },
                 };
             }
 
             if (replaceAll) {
-                working = replaceAllOccurrences(working, oldStr, newStr);
-                totalReplacements += offsets.length;
+                working = replaceAllOccurrences(working, oldStr, newStr, count);
+                totalReplacements += count;
             } else {
-                const idx = offsets[0];
-                working = `${working.slice(0, idx)}${newStr}${working.slice(idx + oldStr.length)}`;
+                working = `${working.slice(0, firstIndex)}${newStr}${working.slice(firstIndex + oldStr.length)}`;
                 totalReplacements += 1;
             }
         }
 
         await vfs.writeFile(normalizedPath, working, 'utf8');
-        const snippetDiff = Diff.createTwoFilesPatch(
-            normalizedPath,
-            normalizedPath,
-            original,
-            working,
-            '',
-            '',
-            { context: 3 },
-        );
+        const finalBytes = Buffer.byteLength(working, 'utf8');
+        let snippetDiff;
+        if (originalForDiff === null) {
+            snippetDiff = `[Unified diff omitted for large replace_all edit (${originalBytes} -> ${finalBytes} bytes, ${totalReplacements} replacement(s)). Use wb_read to inspect updated lines.]`;
+        } else if (originalForDiff === working) {
+            snippetDiff = '';
+        } else {
+            const computed = Diff.createTwoFilesPatch(
+                normalizedPath,
+                normalizedPath,
+                originalForDiff,
+                working,
+                '',
+                '',
+                { context: 3, maxEditLength: INLINE_DIFF_MAX_EDIT_LENGTH },
+            );
+            originalForDiff = null;
+            snippetDiff = computed ?? `[Unified diff omitted for extensive edit (${originalBytes} -> ${finalBytes} bytes, ${totalReplacements} replacement(s)). Use wb_read to inspect updated lines.]`;
+        }
 
         return {
             ok: true,

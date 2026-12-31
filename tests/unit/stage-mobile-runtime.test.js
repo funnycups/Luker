@@ -791,6 +791,7 @@ describe('stage-mobile-runtime', () => {
             'export const workerUrlHref = pathToFileURL(path.join(serverDirectory, "src", "sync", "backends", "s3", "verify-worker.js")).href;',
         ].join('\n'));
         writeSrc('sync/backends/s3/verify-worker.js', 'export const workerReady = true;\n');
+        writeSrc('ai/bash-worker.js', 'export const bashWorkerReady = true;\n');
         writeSrc('ai/vfs/index.js', [
             'import { serverDirectory } from "../../server-directory.js";',
             'export const vfsRepoRoot = serverDirectory;',
@@ -860,6 +861,7 @@ describe('stage-mobile-runtime', () => {
         ].join('\n'));
         writeSrc('command-line.js', 'export const ok = true;\n');
         writeSrc('sync/backends/s3/verify-worker.js', 'export const ok = true;\n');
+        writeSrc('ai/bash-worker.js', 'export const ok = true;\n');
         writeSrc('endpoints/bad.js', [
             'import path from "node:path";',
             'import { fileURLToPath } from "node:url";',
