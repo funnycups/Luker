@@ -773,6 +773,46 @@ describe('Cache', () => {
         expect(cache.get('a')).toBeNull();
         expect(cache.get('b')).toBeNull();
     });
+
+    test('prunes expired entries on write, evicts oldest entries when maxEntries is reached, and validates maxEntries', () => {
+        expect(() => new Cache(1000, { maxEntries: 0 })).toThrow(RangeError);
+        expect(() => new Cache(1000, { maxEntries: -5 })).toThrow(RangeError);
+        expect(() => new Cache(1000, { maxEntries: 1.5 })).toThrow(RangeError);
+        expect(() => new Cache(1000, { maxEntries: Number.NaN })).toThrow(RangeError);
+
+        jest.useFakeTimers();
+        try {
+            const bounded = new Cache(50, { maxEntries: 2 });
+            bounded.set('a', 1);
+            bounded.set('b', 2);
+            expect(bounded.size).toBe(2);
+
+            // Exceeding maxEntries evicts oldest inserted key
+            bounded.set('c', 3);
+            expect(bounded.size).toBe(2);
+            expect(bounded.get('a')).toBeNull();
+            expect(bounded.get('b')).toBe(2);
+            expect(bounded.get('c')).toBe(3);
+
+            // Updating an existing key refreshes its recency
+            bounded.set('b', 20);
+            bounded.set('d', 4);
+            expect(bounded.size).toBe(2);
+            expect(bounded.get('c')).toBeNull();
+            expect(bounded.get('b')).toBe(20);
+            expect(bounded.get('d')).toBe(4);
+
+            // Advancing past TTL prunes expired entries before inserting
+            jest.advanceTimersByTime(60);
+            bounded.set('e', 5);
+            expect(bounded.size).toBe(1);
+            expect(bounded.get('b')).toBeNull();
+            expect(bounded.get('d')).toBeNull();
+            expect(bounded.get('e')).toBe(5);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });
 
 describe('MemoryLimitedMap', () => {

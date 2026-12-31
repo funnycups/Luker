@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 
 import storage from 'node-persist';
@@ -9,7 +10,7 @@ import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.j
 import { color, Cache, getConfigValue } from '../util.js';
 import { getAdminSettings } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { KEY_PREFIX, getUserAvatar, toKey, toAvatarKey, getPasswordHash, getPasswordSalt, getAccountVersion, endAllUserSessions, setSessionUser, getAllUserHandles, getUserDirectories, ensurePublicDirectoriesExist, createBackupArchive, defaultDeviceAuthManager, sanitizeLocalRedirectPath } from '../users.js';
+import { KEY_PREFIX, getUserAvatar, toKey, toAvatarKey, getPasswordHash, getPasswordSalt, getAccountVersion, endAllUserSessions, setSessionUser, getAllUserHandles, getUserDirectories, ensurePublicDirectoriesExist, createBackupArchive, defaultDeviceAuthManager, sanitizeLocalRedirectPath, hasProxyForwardingHeaders, timingSafeStringEqual } from '../users.js';
 import { consumeLanMigrationOffer } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { getInitialSeenVersionFields } from '../whats-new.js';
@@ -24,8 +25,14 @@ const PREFER_REAL_IP_HEADER = getConfigValue('rateLimiting.preferRealIpHeader', 
 const LOGIN_POINTS = getConfigValue('rateLimiting.accountsLoginMaxAttempts', 5, 'number');
 const RECOVER_POINTS = getConfigValue('rateLimiting.accountsRecoverMaxAttempts', 5, 'number');
 const REGISTER_POINTS = getConfigValue('rateLimiting.accountsRegisterMaxAttempts', 3, 'number');
-const MFA_CACHE = new Cache(5 * 60 * 1000);
-const OAUTH_STATE_CACHE = new Cache(10 * 60 * 1000);
+// downstream-limit(storage): bound in-memory pending password-recovery slots to prevent unbounded heap growth from pre-auth requests
+const MAX_MFA_CACHE_ENTRIES = 1000;
+// downstream-limit(transport): cap OAuth post-login redirect target length to 2048 characters to stay within HTTP Location header and browser URL limits
+const MAX_OAUTH_REDIRECT_LENGTH = 2048;
+// downstream-limit(transport): cap per-session pending OAuth states at 8 to stay within the 4096-byte browser cookie size limit in cookie-session
+const MAX_SESSION_OAUTH_STATES = 8;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const MFA_CACHE = new Cache(5 * 60 * 1000, { maxEntries: MAX_MFA_CACHE_ENTRIES });
 
 /**
  * Drops any pending password recovery code cached for `handle`.
@@ -68,6 +75,11 @@ const recoverLimiter = new RateLimiterMemory({
 const registerLimiter = new RateLimiterMemory({
     points: REGISTER_POINTS > 0 ? REGISTER_POINTS : Number.MAX_SAFE_INTEGER,
     duration: 300,
+});
+// downstream-limit(storage): rate-limit unauthenticated OAuth login initiations per IP to protect in-memory state cache capacity
+const oauthStartLimiter = new RateLimiterMemory({
+    points: 20,
+    duration: 60,
 });
 // downstream-limit(protocol): rate-limit unauthenticated RFC 8628 device authorization requests per IP
 const deviceAuthStartLimiter = new RateLimiterMemory({
@@ -468,7 +480,6 @@ router.post('/register', parseAccountBody, async (request, response, next) => {
         const directories = getUserDirectories(handle);
         await checkForNewContent([directories], [CONTENT_TYPES.SETTINGS]);
 
-        await registerLimiter.delete(ip);
         setSessionUser(request.session, newUser);
         console.info('Registration successful:', newUser.handle, 'from', ip, 'at', new Date().toLocaleString());
         return response.json({ handle: newUser.handle });
@@ -488,6 +499,9 @@ router.post('/register', parseAccountBody, async (request, response, next) => {
 
 router.get('/oauth/start/:provider', async (request, response) => {
     try {
+        const ip = getIpAddress(request, PREFER_REAL_IP_HEADER);
+        await oauthStartLimiter.consume(ip);
+
         const provider = String(request.params.provider || '').toLowerCase();
         if (!['github', 'discord'].includes(provider)) {
             return redirectToLoginWithError(response, 'unsupported_provider');
@@ -504,8 +518,28 @@ router.get('/oauth/start/:provider', async (request, response) => {
         }
 
         const state = crypto.randomBytes(24).toString('hex');
-        const safeRedirect = sanitizeLocalRedirectPath(request.query.redirect);
-        OAUTH_STATE_CACHE.set(state, { provider, issuedAt: Date.now(), redirect: safeRedirect });
+        const now = Date.now();
+        const rawSafeRedirect = sanitizeLocalRedirectPath(request.query.redirect);
+        const safeRedirect = rawSafeRedirect && rawSafeRedirect.length <= MAX_OAUTH_REDIRECT_LENGTH
+            ? rawSafeRedirect
+            : null;
+
+        const existingStates = Array.isArray(request.session.oauthStates)
+            ? request.session.oauthStates.filter(item =>
+                item
+                && typeof item === 'object'
+                && typeof item.state === 'string'
+                && typeof item.provider === 'string'
+                && Number.isFinite(item.issuedAt)
+                && now - item.issuedAt <= OAUTH_STATE_TTL_MS,
+            )
+            : [];
+        existingStates.push({ state, provider, issuedAt: now, redirect: safeRedirect });
+        if (existingStates.length > MAX_SESSION_OAUTH_STATES) {
+            existingStates.splice(0, existingStates.length - MAX_SESSION_OAUTH_STATES);
+        }
+        request.session.oauthStates = existingStates;
+
         const callbackUri = `${getRequestBaseUrl(request)}/api/users/oauth/callback/${provider}`;
 
         if (provider === 'github') {
@@ -541,6 +575,10 @@ router.get('/oauth/start/:provider', async (request, response) => {
         authUrl.searchParams.set('state', state);
         return response.redirect(authUrl.toString());
     } catch (error) {
+        if (error instanceof RateLimiterRes) {
+            console.warn('OAuth start failed: Rate limited from', getIpAddress(request, PREFER_REAL_IP_HEADER));
+            return retryAfter(response, error).status(429).send({ error: 'Too many attempts. Try again later.' });
+        }
         console.error('OAuth start failed:', error);
         return redirectToLoginWithError(response, 'oauth_start_failed');
     }
@@ -560,9 +598,36 @@ router.get('/oauth/callback/:provider', async (request, response) => {
             return response.sendStatus(500);
         }
 
-        const cachedState = OAUTH_STATE_CACHE.get(state);
-        OAUTH_STATE_CACHE.remove(state);
-        if (!cachedState || cachedState.provider !== provider) {
+        const now = Date.now();
+        const sessionStates = Array.isArray(request.session.oauthStates)
+            ? request.session.oauthStates.filter(item =>
+                item
+                && typeof item === 'object'
+                && typeof item.state === 'string'
+                && typeof item.provider === 'string'
+                && Number.isFinite(item.issuedAt)
+                && now - item.issuedAt <= OAUTH_STATE_TTL_MS,
+            )
+            : [];
+        const sessionStateIndex = sessionStates.findIndex(entry => timingSafeStringEqual(entry.state, state));
+        if (sessionStateIndex === -1) {
+            if (sessionStates.length > 0) {
+                request.session.oauthStates = sessionStates;
+            } else {
+                delete request.session.oauthStates;
+            }
+            return redirectToLoginWithError(response, 'oauth_state_mismatch');
+        }
+
+        const matchedState = sessionStates[sessionStateIndex];
+        const remainingStates = sessionStates.filter((_, idx) => idx !== sessionStateIndex);
+        if (remainingStates.length > 0) {
+            request.session.oauthStates = remainingStates;
+        } else {
+            delete request.session.oauthStates;
+        }
+
+        if (matchedState.provider !== provider) {
             return redirectToLoginWithError(response, 'oauth_state_mismatch');
         }
 
@@ -678,7 +743,7 @@ router.get('/oauth/callback/:provider', async (request, response) => {
         }
 
         setSessionUser(request.session, user);
-        return response.redirect(cachedState.redirect || '/');
+        return response.redirect(matchedState.redirect || '/');
     } catch (error) {
         if (isForwardedStorageError(error)) {
             return response.status(503).json({ error: 'storage_read_only', message: error.message });
@@ -755,6 +820,14 @@ router.post('/login', parseAccountBody, async (request, response) => {
         if (user.oauth && !user.password) {
             console.warn('Login failed: Password login rejected for OAuth-bound user', user.handle);
             return response.status(403).json({ error: 'Incorrect credentials' });
+        }
+
+        if (!user.password && hasProxyForwardingHeaders(request)) {
+            console.warn('Login failed: Refusing passwordless login for proxied request on account', user.handle);
+            return response.status(403).json({
+                error: 'Password login is required when accessing Luker through a reverse proxy. Use account recovery to set a password.',
+                code: 'proxy_password_required',
+            });
         }
 
         if (user.password && user.password !== getPasswordHash(request.body.password, user.salt)) {

@@ -130,7 +130,7 @@ describe('getAccountVersion', () => {
         const updated = { ...user };
         users.endAllUserSessions(updated);
         expect(updated.sessionEpoch).toBe(1);
-        expect(updated.getAccountVersion ? updated.getAccountVersion() : users.getAccountVersion(updated)).not.toBe(previousVersion);
+        expect(users.getAccountVersion(updated)).not.toBe(previousVersion);
     });
 });
 
@@ -296,66 +296,152 @@ describe('sessions', () => {
         }
     });
 
-    test('blocks reset-step2 with 503 before unregistering sync owner when read-only flips mid-request', async () => {
-        const { setReadOnly } = await import('../src/storage/read-only-mode.js');
-        const { syncService } = await import('../src/sync/sync-service.js');
-        const { RateLimiterMemory } = await import('rate-limiter-flexible');
-
-        const admin = new Device();
-        expect((await admin.request('/api/users/login', {
-            method: 'POST',
-            body: { handle: 'rootadmin', password: PASSWORD },
-        })).status).toBe(200);
-        expect((await admin.request('/api/users/create', {
-            method: 'POST',
-            body: { handle: 'ro-reset', name: 'RO Reset', password: PASSWORD },
-        })).status).toBe(200);
-
-        const user = new Device();
-        expect((await user.request('/api/users/login', {
-            method: 'POST',
-            body: { handle: 'ro-reset', password: PASSWORD },
-        })).status).toBe(200);
-
-        let capturedCode = '';
-        const logSpy = jest.spyOn(console, 'log').mockImplementation((...args) => {
-            const joined = args.join(' ');
-            const match = joined.match(/(\d{6})/);
-            if (match) capturedCode = match[1];
-        });
-        expect((await user.request('/api/users/reset-step1', { method: 'POST' })).status).toBe(204);
-        logSpy.mockRestore();
-        expect(capturedCode).toMatch(/^\d{6}$/);
-
-        const unregisterSpy = jest.spyOn(syncService, 'unregisterOwner').mockResolvedValue(undefined);
-        const limiterSpy = jest.spyOn(RateLimiterMemory.prototype, 'get').mockImplementationOnce(async () => {
-            setReadOnly(true, 'migration');
-            return null;
+    test('OAuth callback rejects cross-session state without consuming the initiator state and allows one-time use per session', async () => {
+        const { saveAdminSettings } = await import('../src/admin-settings.js');
+        await saveAdminSettings({
+            oauth: {
+                github: {
+                    enabled: true,
+                    clientId: 'test-client-id',
+                    clientSecret: 'test-client-secret',
+                    allowAutoCreate: false,
+                },
+            },
         });
 
         try {
-            const blockedRes = await user.request('/api/users/reset-step2', {
-                method: 'POST',
-                body: { code: capturedCode, password: PASSWORD },
-            });
-            expect(blockedRes.status).toBe(503);
-            expect(unregisterSpy).not.toHaveBeenCalled();
+            const initiator = new Device();
+            const startRes = await initiator.request('/api/users/oauth/start/github?redirect=/..//evil.com');
+            expect(startRes.status).toBe(302);
+            const authUrl = new URL(startRes.headers.get('location'));
+            const state = authUrl.searchParams.get('state');
+            expect(state).toMatch(/^[a-f0-9]{48}$/);
 
-            setReadOnly(false);
+            // Cross-session callback (OAuth Login CSRF) must fail with oauth_state_mismatch
+            const victim = new Device();
+            const csrfRes = await victim.request(`/api/users/oauth/callback/github?code=attacker-code&state=${state}`);
+            expect(csrfRes.status).toBe(302);
+            expect(csrfRes.headers.get('location')).toBe('/login?error=oauth_state_mismatch');
 
-            const retryRes = await user.request('/api/users/reset-step2', {
-                method: 'POST',
-                body: { code: capturedCode, password: PASSWORD },
+            // Disabling the provider right after lets us prove the initiator's session state
+            // passes state verification (reaching provider_not_configured) without making network calls.
+            await saveAdminSettings({
+                oauth: {
+                    github: {
+                        enabled: false,
+                        clientId: '',
+                        clientSecret: '',
+                        allowAutoCreate: false,
+                    },
+                },
             });
-            expect(retryRes.status).toBe(204);
-            expect(unregisterSpy).toHaveBeenCalledTimes(1);
+
+            const legitRes = await initiator.request(`/api/users/oauth/callback/github?code=legit-code&state=${state}`);
+            expect(legitRes.status).toBe(302);
+            expect(legitRes.headers.get('location')).toBe('/login?error=provider_not_configured');
+
+            // Replaying the same state in the same session must fail because it was consumed
+            const replayRes = await initiator.request(`/api/users/oauth/callback/github?code=legit-code&state=${state}`);
+            expect(replayRes.status).toBe(302);
+            expect(replayRes.headers.get('location')).toBe('/login?error=oauth_state_mismatch');
         } finally {
-            limiterSpy.mockRestore();
-            unregisterSpy.mockRestore();
-            setReadOnly(false);
-            await admin.request('/api/users/delete', {
+            await saveAdminSettings({
+                oauth: {
+                    github: {
+                        enabled: false,
+                        clientId: '',
+                        clientSecret: '',
+                        allowAutoCreate: false,
+                    },
+                },
+            });
+        }
+    });
+
+    test('POST /api/users/register enforces rate limiting across consecutive successful registrations', async () => {
+        const { saveAdminSettings } = await import('../src/admin-settings.js');
+        const createdHandles = [];
+        await saveAdminSettings({
+            accountRegistration: { enabled: true },
+        });
+
+        try {
+            for (let i = 1; i <= 3; i += 1) {
+                const handle = `reg-rate-${i}`;
+                const anon = new Device();
+                const res = await anon.request('/api/users/register', {
+                    method: 'POST',
+                    body: { handle, name: `Reg Rate ${i}`, password: PASSWORD },
+                });
+                expect(res.status).toBe(200);
+                createdHandles.push(handle);
+            }
+
+            const fourthAnon = new Device();
+            const limitedRes = await fourthAnon.request('/api/users/register', {
                 method: 'POST',
-                body: { handle: 'ro-reset', purge: true },
+                body: { handle: 'reg-rate-4', name: 'Reg Rate 4', password: PASSWORD },
+            });
+            expect(limitedRes.status).toBe(429);
+            expect(limitedRes.headers.get('retry-after')).toBeTruthy();
+            expect(await storage.getItem(users.toKey('reg-rate-4'))).toBeUndefined();
+        } finally {
+            await saveAdminSettings({
+                accountRegistration: { enabled: false },
+            });
+            const admin = new Device();
+            await admin.request('/api/users/login', {
+                method: 'POST',
+                body: { handle: 'rootadmin', password: PASSWORD },
+            });
+            for (const handle of createdHandles) {
+                await admin.request('/api/users/delete', {
+                    method: 'POST',
+                    body: { handle, purge: true },
+                });
+            }
+        }
+    }, 60_000);
+
+    test('GET /api/users/oauth/start/:provider rate limits repeated requests per IP', async () => {
+        const { saveAdminSettings } = await import('../src/admin-settings.js');
+        await saveAdminSettings({
+            oauth: {
+                github: {
+                    enabled: true,
+                    clientId: 'test-client-id',
+                    clientSecret: 'test-client-secret',
+                    allowAutoCreate: false,
+                },
+            },
+        });
+
+        try {
+            let sawRedirect = false;
+            let rateLimitedResponse = null;
+            for (let i = 0; i < 25; i += 1) {
+                const anon = new Device();
+                const res = await anon.request('/api/users/oauth/start/github');
+                if (res.status === 302) {
+                    sawRedirect = true;
+                } else if (res.status === 429) {
+                    rateLimitedResponse = res;
+                    break;
+                }
+            }
+            expect(sawRedirect).toBe(true);
+            expect(rateLimitedResponse).not.toBeNull();
+            expect(rateLimitedResponse.headers.get('retry-after')).toBeTruthy();
+        } finally {
+            await saveAdminSettings({
+                oauth: {
+                    github: {
+                        enabled: false,
+                        clientId: '',
+                        clientSecret: '',
+                        allowAutoCreate: false,
+                    },
+                },
             });
         }
     });

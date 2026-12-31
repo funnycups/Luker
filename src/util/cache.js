@@ -1,15 +1,44 @@
 import bytes from 'bytes';
 
 /**
- * Simple TTL memory cache.
+ * Simple TTL memory cache with lazy expiration pruning and optional capacity bound.
  */
 export class Cache {
     /**
      * @param {number} ttl Time to live in milliseconds
+     * @param {{ maxEntries?: number }} [options]
      */
-    constructor(ttl) {
+    constructor(ttl, { maxEntries = Infinity } = {}) {
+        if (maxEntries !== Infinity && (!Number.isInteger(maxEntries) || maxEntries < 1)) {
+            throw new RangeError('Cache maxEntries must be a positive integer or Infinity');
+        }
         this.cache = new Map();
         this.ttl = ttl;
+        this.maxEntries = maxEntries;
+    }
+
+    /**
+     * Current number of stored entries.
+     * @returns {number}
+     */
+    get size() {
+        return this.cache.size;
+    }
+
+    /**
+     * Removes all expired entries from the cache.
+     * @param {number} [now] Current timestamp in milliseconds
+     * @returns {number} Number of pruned entries
+     */
+    pruneExpired(now = Date.now()) {
+        let pruned = 0;
+        for (const [key, entry] of this.cache) {
+            if (!(entry?.expiry > now)) {
+                this.cache.delete(key);
+                pruned += 1;
+            }
+        }
+        return pruned;
     }
 
     /**
@@ -28,14 +57,27 @@ export class Cache {
     }
 
     /**
-     * Sets a value in the cache.
+     * Sets a value in the cache, lazily pruning expired entries and evicting
+     * the oldest entry when `maxEntries` would be exceeded.
      * @param {string} key Key
-     * @param {object} value Value
+     * @param {any} value Value
      */
     set(key, value) {
+        const now = Date.now();
+        this.pruneExpired(now);
+        if (this.cache.has(key)) {
+            this.cache.delete(key);
+        }
+        while (this.cache.size >= this.maxEntries) {
+            const oldestKey = this.cache.keys().next().value;
+            if (oldestKey === undefined) {
+                break;
+            }
+            this.cache.delete(oldestKey);
+        }
         this.cache.set(key, {
             value: value,
-            expiry: Date.now() + this.ttl,
+            expiry: now + this.ttl,
         });
     }
 
