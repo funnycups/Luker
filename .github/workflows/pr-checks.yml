@@ -38,6 +38,9 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      - name: Run ESLint on test suites
+        run: npm run lint:tests
+
       - name: Check plugin import boundaries
         run: npm run lint:plugin-imports
 
@@ -282,3 +285,124 @@ jobs:
           LUKER_TEST_POSTGRES_URL: postgresql://luker:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/luker_test
           LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:${{ job.services.rustfs.ports['9000'] }}
         run: npm run test:storage:sql --prefix tests
+
+  run-frontend-tests:
+    name: ✅ Browser Frontend Integration Tests on PR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/package-lock.json
+
+      - name: Install root and test dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix tests
+
+      - name: Install Playwright Chromium
+        run: npx --prefix tests playwright install --with-deps chromium
+
+      - name: Build frontend bundles
+        run: node docker/build-lib.js
+
+      - name: Run managed frontend browser tests
+        env:
+          LUKER_PREBUILT_BUNDLES_DIR: ${{ github.workspace }}/dist/_prebuilt-bundles
+        run: node tests/harness/run.js --profile frontend
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-frontend-artifacts
+          path: test-results/playwright
+          if-no-files-found: ignore
+
+  run-e2e-tests:
+    name: ✅ Browser E2E Tests (${{ matrix.shard }}/6) on PR
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    services:
+      rustfs:
+        image: rustfs/rustfs@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
+        env:
+          RUSTFS_ACCESS_KEY: luker-test
+          RUSTFS_SECRET_KEY: luker-test-secret
+        ports:
+          - 9000/tcp
+        options: >-
+          --tmpfs /data:rw,uid=10001,gid=10001
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/package-lock.json
+
+      - name: Install root and test dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix tests
+
+      - name: Build SQLite native dependency
+        run: npm run storage:install-sqlite
+
+      - name: Install Playwright Chromium
+        run: npx --prefix tests playwright install --with-deps chromium
+
+      - name: Build frontend bundles
+        run: node docker/build-lib.js
+
+      - name: Wait for RustFS service
+        env:
+          LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:${{ job.services.rustfs.ports['9000'] }}
+        run: |
+          node -e '
+            const deadline = Date.now() + 60_000;
+            (async () => {
+              while (Date.now() < deadline) {
+                try {
+                  const res = await fetch(process.env.LUKER_TEST_RUSTFS_ENDPOINT + "/");
+                  if (res.status === 403 || res.status === 200) process.exit(0);
+                } catch {}
+                await new Promise(r => setTimeout(r, 500));
+              }
+              console.error("RustFS did not become ready within 60s");
+              process.exit(1);
+            })();
+          '
+
+      - name: Run sharded Playwright E2E tests
+        env:
+          LUKER_PREBUILT_BUNDLES_DIR: ${{ github.workspace }}/dist/_prebuilt-bundles
+          LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:${{ job.services.rustfs.ports['9000'] }}
+          PW_WORKERS: "2"
+        run: node tests/harness/run.js --profile e2e -- --shard=${{ matrix.shard }}/6
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-shard-${{ matrix.shard }}
+          path: test-results/playwright
+          if-no-files-found: ignore

@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 

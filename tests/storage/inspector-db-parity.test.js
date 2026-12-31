@@ -10,7 +10,7 @@ import express from 'express';
 import storage from 'node-persist';
 import request from 'supertest';
 import yaml from 'yaml';
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 
 import { getDirectorySizeBytes, getUserTotalStorageBytes } from '../../src/admin-settings.js';
 import { router as usersAdminRouter } from '../../src/endpoints/users-admin.js';
@@ -181,7 +181,6 @@ async function seedRichSqliteUser(handle, dirs) {
 }
 
 async function exerciseQuotaInChild({ repoRoot, dataRoot, configPath, scenario }) {
-    const { default: assert } = await import('node:assert/strict');
     const { default: fs } = await import('node:fs');
     const { createRequire } = await import('node:module');
     const { default: path } = await import('node:path');

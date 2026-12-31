@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
 import { applyYamlChanges, materializeSeed, parseYamlConfigDocument } from './seed.js';
 import { SETTINGS_ONBOARDING_IDS } from '../../public/scripts/lib/settings-onboarding-state.js';
-import { resolveLatestBundleOutputDir } from '../../src/frontend-bundles/prebuilt.js';
+import { resolveLatestBundleOutputDir, validateBundleOutputDir } from '../../src/frontend-bundles/prebuilt.js';
 
 const repository = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -203,6 +203,10 @@ export async function startServer(options = {}) {
 }
 
 export function resolveWarmupBundlesDir(dataRoot) {
+    const prebuilt = String(process.env.LUKER_PREBUILT_BUNDLES_DIR ?? '').trim();
+    if (prebuilt && validateBundleOutputDir(prebuilt).valid) {
+        return path.resolve(prebuilt);
+    }
     const cache = isDocker() ? path.join(repository, 'dist', '_webpack') : path.join(dataRoot, '_webpack');
     return resolveLatestBundleOutputDir(cache).dir;
 }

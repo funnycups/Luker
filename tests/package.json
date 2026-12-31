@@ -15,8 +15,8 @@
         "test:e2e:desktop:packaged": "node harness/run.js --profile desktop-packaged",
         "test:compatibility": "node harness/run.js --profile compatibility",
         "test:integration": "node harness/run.js --profile e2e && node harness/run.js --profile frontend",
-        "lint": "eslint \"**/*.js\" ./*.js",
-        "lint:fix": "eslint \"**/*.js\" ./*.js --fix"
+        "lint": "node ../node_modules/eslint/bin/eslint.js --config .eslintrc.cjs \"**/*.js\" ./*.js",
+        "lint:fix": "node ../node_modules/eslint/bin/eslint.js --config .eslintrc.cjs \"**/*.js\" ./*.js --fix"
     },
     "dependencies": {
         "@playwright/test": "^1.64.1",

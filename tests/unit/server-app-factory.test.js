@@ -16,7 +16,7 @@ import { managedLanListener } from '../../src/lan-listener.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { initStorage } from '../../src/storage/index.js';
-import { ensurePublicDirectoriesExist, enforceUserQuotaMiddleware, getUserDirectories, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
+import { ensurePublicDirectoriesExist, getUserDirectories, initUserStorage } from '../../src/users.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
 import { createServerApp } from '../../src/server/create-app.js';
 import { createLazyRouter } from '../../src/server/lazy-router.js';

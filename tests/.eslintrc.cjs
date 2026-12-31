@@ -22,9 +22,11 @@ module.exports = {
             files: [
                 '**/*.test.js',
                 'jest.setup.js',
+                'tests/jest.setup.js',
             ],
             excludedFiles: [
                 'frontend/**',
+                'tests/frontend/**',
             ],
             plugins: [
                 'jest',
@@ -65,6 +67,10 @@ module.exports = {
                 'e2e/_lib/**/*.js',
                 'frontend/**/*.e2e.js',
                 'frontend/**/*.test.js',
+                'tests/e2e/**/*.e2e.js',
+                'tests/e2e/_lib/**/*.js',
+                'tests/frontend/**/*.e2e.js',
+                'tests/frontend/**/*.test.js',
             ],
             plugins: [
                 'playwright',
@@ -72,18 +78,10 @@ module.exports = {
             extends: [
                 'plugin:playwright/recommended',
             ],
-        },
-        {
-            // Auto-derived export-name tables (generated from the real
-            // module export surface) — plain string arrays, not hand-written
-            // code. Keep the generator's two-space / double-quote shape out
-            // of the repo formatting rules.
-            files: [
-                'bookmarks/_mocks/script-exports.js',
-            ],
             rules: {
-                'indent': ['error', 2],
-                'quotes': ['error', 'double'],
+                // Playwright fixture callbacks require `{}` as the first parameter when
+                // referencing `testInfo` without requesting fixtures.
+                'no-empty-pattern': 'off',
             },
         },
     ],

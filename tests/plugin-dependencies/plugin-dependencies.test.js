@@ -1,9 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
@@ -14,10 +12,6 @@ import { getPluginDependencyStatus, installPluginDependencies } from '../../src/
 import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 
 const require = createRequire(import.meta.url);
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
-const UTIL_URL = pathToFileURL(path.join(REPO_ROOT, 'src/util.js')).href;
-const PLUGIN_DEPS_URL = pathToFileURL(path.join(REPO_ROOT, 'src/plugin-dependencies.js')).href;
 const roots = [];
 
 function makePlugin(packageJson) {

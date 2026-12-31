@@ -199,6 +199,7 @@
         "start:no-csrf": "node server.js --disableCsrf",
         "lint": "eslint \"src/**/*.js\" \"public/**/*.js\" ./*.js",
         "lint:fix": "eslint \"src/**/*.js\" \"public/**/*.js\" ./*.js --fix",
+        "lint:tests": "eslint --config tests/.eslintrc.cjs \"tests/**/*.js\"",
         "lint:plugin-imports": "node scripts/check-plugin-imports.js",
         "lint:caps": "node scripts/check-arbitrary-caps.js --staged",
         "lint:i18n": "node scripts/check-i18n-coverage.js",
