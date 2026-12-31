@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTRACT_HARNESSES, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
+import { CONTRACT_HARNESSES, makeTempFsEngineHarness, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
 import { StatsRepo } from '../../../src/storage/repositories/stats-repo.js';
 import { NotFoundError } from '../../../src/storage/errors.js';
@@ -140,6 +140,43 @@ describe.each(CONTRACT_HARNESSES)('SettingsRepo on $name', ({ make }) => {
 });
 
 if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
+    describe('SettingsRepo filesystem partial writes', () => {
+        let h, repo, file;
+        beforeEach(async () => {
+            h = await makeTempFsEngineHarness();
+            repo = new SettingsRepo({ engine: h.engine });
+            file = path.join(h.dirs.root, 'settings.json');
+        });
+        afterEach(async () => { if (h) await h.cleanup(); });
+
+        test('returned values cannot mutate the transaction snapshot and replaced or deleted files invalidate it', async () => {
+            const doc = { plugin: { count: 1 }, enabled: false };
+            await repo.save(h.handle, doc);
+            await h.engine.withTransaction(h.handle, async tx => {
+                const scope = { rootKeys: ['plugin'] };
+                const first = await tx.getSettingsEntries(h.handle, scope);
+                first.rows[0].doc.count = 99;
+                const second = await tx.getSettingsEntries(h.handle, scope);
+                expect(second.rows[0].doc.count).toBe(1);
+                fs.writeFileSync(file + '.new', JSON.stringify({ ...doc, plugin: { count: 2 } }, null, 4));
+                fs.renameSync(file + '.new', file);
+                await tx.patchSettingsEntries(h.handle, {
+                    upserts: [{ section: '', entryKey: 'enabled', docJson: 'true' }],
+                });
+            });
+            expect(await repo.get(h.handle)).toEqual({ plugin: { count: 2 }, enabled: true });
+
+            await h.engine.withTransaction(h.handle, async tx => {
+                const loaded = await tx.getSettingsEntries(h.handle, { rootKeys: ['plugin'] });
+                expect(loaded.exists).toBe(true);
+                fs.unlinkSync(file);
+                expect(() => tx.patchSettingsEntries(h.handle, {
+                    upserts: [{ section: '', entryKey: 'enabled', docJson: 'false' }],
+                })).toThrow(NotFoundError);
+            });
+        });
+    });
+
     describe('SettingsRepo SQLite WAL write amplification', () => {
         let h, repo;
         beforeEach(async () => {

@@ -26,7 +26,7 @@ import {
     extractChatMessageGenId,
     extractChatMessageLukerGenId,
     isPlainObject,
-    splitSettingsDocument,
+    settingsValueRows,
     splitWorldDocument,
 } from './doc-partition.js';
 import { STAGING_PREFIX } from '../../sync/staging.js';
@@ -782,6 +782,41 @@ function registerChatHandler(tx) {
 
 function registerSettingsHandler(tx) {
     const filePath = (key) => path.join(tx._directoriesByHandle(key.handle).root, 'settings.json');
+    // A partial patch reads its scope, awaits world-reference checks, then merges
+    // the delta. Keep the parsed rows only in this transaction. Recheck the file
+    // identity after the await and reload if the file has changed.
+    let snapshot = null;
+    const stampOf = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
+    function readRows(handle) {
+        const fp = filePath({ handle });
+        const stat = fs.statSync(fp, { bigint: true, throwIfNoEntry: false });
+        if (!stat) {
+            snapshot = null;
+            return null;
+        }
+        if (snapshot?.fp === fp && snapshot.stamp === stampOf(stat)) return snapshot.rows;
+        let fd;
+        try {
+            fd = fs.openSync(fp, 'r');
+            const fdStat = fs.fstatSync(fd, { bigint: true });
+            const doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+            if (doc == null) {
+                snapshot = null;
+                return null;
+            }
+            const rows = settingsValueRows(doc);
+            snapshot = { fp, stamp: stampOf(fdStat), rows };
+            return rows;
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                snapshot = null;
+                return null;
+            }
+            throw error;
+        } finally {
+            if (fd !== undefined) fs.closeSync(fd);
+        }
+    }
     tx._handlers.set('settings', {
         get(key) {
             const fp = filePath(key);
@@ -840,12 +875,14 @@ function registerSettingsHandler(tx) {
             const fp = filePath(key);
             fs.mkdirSync(path.dirname(fp), { recursive: true });
             writeFileAtomic(fp, JSON.stringify(record.doc, null, 4));
+            snapshot = null;
             invalidateCurrentJsonFile(fp);
         },
         delete(key) {
             const fp = filePath(key);
             if (!fs.existsSync(fp)) return false;
             fs.unlinkSync(fp);
+            snapshot = null;
             invalidateCurrentJsonFile(fp);
             return true;
         },
@@ -855,11 +892,10 @@ function registerSettingsHandler(tx) {
     tx.getResourceFieldType = (key, segments) => tx._h('settings', 'getResourceFieldType').getResourceFieldType(key, segments);
     tx.hasSettingsResource = (handle) => fs.existsSync(filePath({ handle }));
     tx.getSettingsEntries = (handle, { rootKeys = [], extKeys = [], loadAllExt = false } = {}) => {
-        const doc = tx._handlers.get('settings').get({ handle });
-        if (doc == null) {
+        const allRows = readRows(handle);
+        if (allRows == null) {
             return { exists: false, rows: [], hasOtherExtKeys: false };
         }
-        const allRows = splitSettingsDocument(doc);
         const rootSet = new Set(rootKeys);
         const extSet = new Set(extKeys);
         const rows = [];
@@ -867,11 +903,11 @@ function registerSettingsHandler(tx) {
         for (const row of allRows) {
             if (row.section === SETTINGS_ROOT_SECTION) {
                 if (rootSet.has(row.entryKey)) {
-                    rows.push({ section: row.section, entryKey: row.entryKey, doc: JSON.parse(row.docJson) });
+                    rows.push(_.cloneDeep(row));
                 }
             } else if (row.section === SETTINGS_EXT_SECTION) {
                 if (loadAllExt || extSet.has(row.entryKey)) {
-                    rows.push({ section: row.section, entryKey: row.entryKey, doc: JSON.parse(row.docJson) });
+                    rows.push(_.cloneDeep(row));
                 } else {
                     hasOtherExtKeys = true;
                 }
@@ -880,11 +916,11 @@ function registerSettingsHandler(tx) {
         return { exists: true, rows, hasOtherExtKeys };
     };
     tx.patchSettingsEntries = (handle, { upserts = [], deletes = [], deleteAllExtSection = false } = {}) => {
-        const existing = tx._handlers.get('settings').get({ handle });
-        if (existing == null) throw new NotFoundError('settings', { handle });
+        const allRows = readRows(handle);
+        if (allRows == null) throw new NotFoundError('settings', { handle });
         const rowMap = new Map();
-        for (const row of splitSettingsDocument(existing)) {
-            rowMap.set(`${row.section}\0${row.entryKey}`, { section: row.section, entryKey: row.entryKey, doc: JSON.parse(row.docJson) });
+        for (const row of allRows) {
+            rowMap.set(`${row.section}\0${row.entryKey}`, row);
         }
         if (deleteAllExtSection) {
             for (const mapKey of [...rowMap.keys()]) {

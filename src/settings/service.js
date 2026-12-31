@@ -215,6 +215,37 @@ async function getLatestBackup(userDirectories, handle) {
     return latestBackup ? path.join(userDirectories.backups, latestBackup) : null;
 }
 
+// Reuse two bounded buffers instead of materializing both the existing backup
+// and the new settings as full UTF-8 buffers alongside the pretty-printed JSON.
+// Compare bytes, not decoded text: malformed UTF-8 must never hide a new backup.
+const BACKUP_COMPARE_CHARS = 64 * 1024;
+async function matchesLargeBackup(filePath, text, size) {
+    const expected = Buffer.allocUnsafe(BACKUP_COMPARE_CHARS * 3);
+    const actual = Buffer.allocUnsafe(expected.length);
+    const file = await fsPromises.open(filePath, 'r');
+    try {
+        let start = 0;
+        while (start < text.length) {
+            let end = Math.min(start + BACKUP_COMPARE_CHARS, text.length);
+            // Encode a complete surrogate pair in the same chunk.
+            const last = text.charCodeAt(end - 1);
+            if (end < text.length && last >= 0xD800 && last <= 0xDBFF) end--;
+            const length = expected.write(text.slice(start, end), 'utf8');
+            let offset = 0;
+            while (offset < length) {
+                const { bytesRead } = await file.read(actual, offset, length - offset, null);
+                if (!bytesRead) return false;
+                offset += bytesRead;
+            }
+            if (expected.compare(actual, 0, length, 0, length) !== 0) return false;
+            start = end;
+        }
+        return (await file.stat()).size === size;
+    } finally {
+        await file.close();
+    }
+}
+
 async function isDuplicateBackup(userDirectories, handle, currentSerialized) {
     const latestBackup = await getLatestBackup(userDirectories, handle);
     if (!latestBackup) {
@@ -222,13 +253,14 @@ async function isDuplicateBackup(userDirectories, handle, currentSerialized) {
     }
     try {
         const stat = await fsPromises.stat(latestBackup);
-        const currentBuffer = Buffer.from(currentSerialized, 'utf8');
-        // A cheap size check avoids reading a potentially large backup file when lengths differ.
-        if (stat.size !== currentBuffer.length) {
+        if (stat.size !== Buffer.byteLength(currentSerialized, 'utf8')) {
             return false;
         }
+        if (stat.size > BACKUP_COMPARE_CHARS * 3) {
+            return await matchesLargeBackup(latestBackup, currentSerialized, stat.size);
+        }
         const existingBuffer = await fsPromises.readFile(latestBackup);
-        return existingBuffer.equals(currentBuffer);
+        return existingBuffer.equals(Buffer.from(currentSerialized, 'utf8'));
     } catch {
         return false;
     }
