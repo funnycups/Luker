@@ -147,7 +147,7 @@ final class LukerBridge: NSObject {
         }
         let activeEndpointURL = LukerRuntimeManager.shared.serverURL
         let origin = message.frameInfo.securityOrigin
-        let allowed = LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+        let allowed = LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
             originHost: origin.host,
             port: origin.port,
             scheme: origin.protocol,
@@ -214,6 +214,7 @@ final class LukerBridge: NSObject {
                 "isLiteBuild": LukerBuildFlavor.isLite,
             ], nil)
 
+        #if DEBUG
         case "setEndpoint":
             do {
                 let saved = try LukerEndpointConfig.shared.save(body["value"] as? String)
@@ -231,6 +232,7 @@ final class LukerBridge: NSObject {
                     "error": error.localizedDescription,
                 ], nil)
             }
+        #endif
 
         case "openEndpointSettings":
             DispatchQueue.main.async { [weak self] in
@@ -451,6 +453,17 @@ final class LukerBridge: NSObject {
 
     // MARK: - Scripts
 
+    #if DEBUG
+    private static let debugBridgeMethodsScript = """
+            setEndpoint(value) {
+                return handler.postMessage({ method: 'setEndpoint', value: String(value == null ? '' : value) });
+            },
+
+    """
+    #else
+    private static let debugBridgeMethodsScript = ""
+    #endif
+
     private static let bridgeScript = """
     (function() {
         if (window.LukerIOS) return;
@@ -503,10 +516,7 @@ final class LukerBridge: NSObject {
             getEndpoint() {
                 return handler.postMessage({ method: 'getEndpoint' });
             },
-            setEndpoint(value) {
-                return handler.postMessage({ method: 'setEndpoint', value: String(value == null ? '' : value) });
-            },
-            openEndpointSettings() {
+    \(debugBridgeMethodsScript)        openEndpointSettings() {
                 post({ method: 'openEndpointSettings' });
             },
             getDataDirectory() {

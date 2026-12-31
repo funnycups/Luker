@@ -25,6 +25,11 @@ final class LukerDiagnosticsExporter {
     /// and Android's two-generation 512 KB `LukerLogcatTail` budget.
     private static let osLogTailBytes = 512 * 1024
     private static let osLogWindow: TimeInterval = 30 * 60
+    /// Retains the most recent diagnostic archives in `exports/` so repeated
+    /// exports do not accumulate unboundedly in app storage.
+    private static let maxRetainedExports = 3
+    private static let exportFilePrefix = "luker-diagnostics-"
+    private static let exportFileSuffix = ".zip"
 
     private init() {}
 
@@ -32,8 +37,9 @@ final class LukerDiagnosticsExporter {
         let root = runtime.diagnosticsRootURL
         let exports = root.appendingPathComponent("exports", isDirectory: true)
         try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
+        Self.pruneOldExports(in: exports, keeping: max(Self.maxRetainedExports - 1, 0))
         let stamp = Self.fileStamp.string(from: Date())
-        let zipURL = exports.appendingPathComponent("luker-diagnostics-\(stamp).zip")
+        let zipURL = exports.appendingPathComponent("\(Self.exportFilePrefix)\(stamp)\(Self.exportFileSuffix)")
 
         var entries: [(String, Data)] = []
         let summary = buildSummary(runtime: runtime)
@@ -85,7 +91,60 @@ final class LukerDiagnosticsExporter {
         entries.append(("oslog.txt", Data(oslog.utf8)))
 
         try LukerZipWriter.write(entries: entries, to: zipURL)
+        Self.pruneOldExports(in: exports, keeping: Self.maxRetainedExports, preserving: zipURL)
         return zipURL
+    }
+
+    /// Deletes older `luker-diagnostics-*.zip` archives in `directory`, keeping
+    /// at most `keepCount` newest files ordered by modification date descending
+    /// (falling back to filename descending). Per-file deletion errors are
+    /// ignored so cleanup never fails an export.
+    static func pruneOldExports(
+        in directory: URL,
+        keeping keepCount: Int = maxRetainedExports,
+        preserving protectedURL: URL? = nil
+    ) {
+        let limit = max(keepCount, 0)
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        let candidates = entries.filter { url in
+            let name = url.lastPathComponent
+            guard name.hasPrefix(Self.exportFilePrefix), name.hasSuffix(Self.exportFileSuffix) else {
+                return false
+            }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            return values?.isRegularFile ?? true
+        }
+
+        let sorted = candidates.sorted { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs.lastPathComponent > rhs.lastPathComponent
+        }
+
+        let protectedPath = protectedURL?.standardizedFileURL.path
+        let toDelete: [URL]
+        if let protectedPath, sorted.contains(where: { $0.standardizedFileURL.path == protectedPath }) {
+            let others = sorted.filter { $0.standardizedFileURL.path != protectedPath }
+            let remainingQuota = max(limit - 1, 0)
+            toDelete = Array(others.dropFirst(remainingQuota))
+        } else {
+            toDelete = Array(sorted.dropFirst(limit))
+        }
+
+        for url in toDelete {
+            try? manager.removeItem(at: url)
+        }
     }
 
     private func buildSummary(runtime: LukerRuntimeManager) -> String {

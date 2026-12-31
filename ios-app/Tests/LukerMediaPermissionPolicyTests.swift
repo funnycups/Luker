@@ -225,4 +225,68 @@ final class LukerMediaPermissionPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testPrivilegedBridgeAllowsSameHostDefaultPortHttpToHttpsUpgradeOnly() {
+        let httpEndpoint = URL(string: "http://luker.example")
+        XCTAssertTrue(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "luker.example",
+                port: 0,
+                scheme: "http",
+                activeEndpointURL: httpEndpoint
+            )
+        )
+        XCTAssertTrue(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "LUKER.EXAMPLE",
+                port: 0,
+                scheme: "https",
+                activeEndpointURL: httpEndpoint
+            )
+        )
+        XCTAssertTrue(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "luker.example",
+                port: 443,
+                scheme: "https",
+                activeEndpointURL: URL(string: "http://luker.example:80/")
+            )
+        )
+
+        // HTTPS -> HTTP downgrade must be denied.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "luker.example",
+                port: 0,
+                scheme: "http",
+                activeEndpointURL: URL(string: "https://luker.example")
+            )
+        )
+        // Explicit non-default HTTP port must not match HTTPS on default or custom port.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "luker.example",
+                port: 0,
+                scheme: "https",
+                activeEndpointURL: URL(string: "http://luker.example:8080")
+            )
+        )
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "luker.example",
+                port: 8080,
+                scheme: "https",
+                activeEndpointURL: URL(string: "http://luker.example:8080")
+            )
+        )
+        // Different hostname must be denied.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowPrivilegedBridge(
+                originHost: "evil.example",
+                port: 0,
+                scheme: "https",
+                activeEndpointURL: httpEndpoint
+            )
+        )
+    }
 }

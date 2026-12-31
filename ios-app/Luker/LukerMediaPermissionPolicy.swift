@@ -27,6 +27,39 @@ enum LukerMediaPermissionPolicy {
             && normalizedOriginPort == normalizedActivePort
     }
 
+    /// Returns true when the calling main-frame origin matches `activeEndpointURL`
+    /// or represents a same-hostname default-port `http -> https` TLS upgrade.
+    /// Never permits `https -> http` downgrades or cross-port matches.
+    static func shouldAllowPrivilegedBridge(
+        originHost: String?,
+        port: Int?,
+        scheme: String?,
+        activeEndpointURL: URL?
+    ) -> Bool {
+        if shouldAllowCameraCapture(
+            originHost: originHost,
+            port: port,
+            scheme: scheme,
+            activeEndpointURL: activeEndpointURL
+        ) {
+            return true
+        }
+        guard let originScheme = normalizedHttpScheme(scheme),
+              originScheme == "https",
+              let originHost = normalizedHost(originHost),
+              let normalizedOriginPort = normalizedPort(port, scheme: originScheme),
+              normalizedOriginPort == nil,
+              let activeEndpointURL,
+              let activeScheme = normalizedHttpScheme(activeEndpointURL.scheme),
+              activeScheme == "http",
+              let activeHost = normalizedHost(activeEndpointURL.host),
+              let normalizedActivePort = normalizedPort(activeEndpointURL.port, scheme: activeScheme),
+              normalizedActivePort == nil else {
+            return false
+        }
+        return originHost == activeHost
+    }
+
     /// Returns true only when the request originates from the main frame and the
     /// top-level document URL, delegate origin, and initiating frame origin all
     /// match `activeEndpointURL`.
