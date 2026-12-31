@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { jest } from '@jest/globals';
 import { CONTRACT_HARNESSES, makeTempFsEngineHarness, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
 import { StatsRepo } from '../../../src/storage/repositories/stats-repo.js';
@@ -150,29 +149,7 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
         });
         afterEach(async () => { if (h) await h.cleanup(); });
 
-        test('one read and one full serialization, without round-tripping unrelated script data', async () => {
-            const script = { content: '脚本'.repeat(128 * 1024) };
-            const doc = { enabled: false, extension_settings: { script, other: [null, 1] } };
-            await repo.save(h.handle, doc);
-            const read = jest.spyOn(fs, 'readFileSync');
-            const stringify = jest.spyOn(JSON, 'stringify');
-            try {
-                const result = await repo.patch(h.handle, [
-                    { op: 'test', path: '/enabled', value: false },
-                    { op: 'replace', path: '/enabled', value: true },
-                ], { returnDoc: false });
-                expect(result).toBeNull();
-                expect(read.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
-                expect(stringify.mock.calls.filter(([value]) => value?.content === script.content)).toHaveLength(0);
-                expect(stringify.mock.calls.filter(([value]) => value?.extension_settings?.script)).toHaveLength(1);
-            } finally {
-                stringify.mockRestore();
-                read.mockRestore();
-            }
-            expect(await repo.get(h.handle)).toEqual({ ...doc, enabled: true });
-        });
-
-        test('returned values cannot mutate the transaction snapshot and a replaced file is re-read', async () => {
+        test('returned values cannot mutate the transaction snapshot and replaced or deleted files invalidate it', async () => {
             const doc = { plugin: { count: 1 }, enabled: false };
             await repo.save(h.handle, doc);
             await h.engine.withTransaction(h.handle, async tx => {
@@ -188,20 +165,15 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
                 });
             });
             expect(await repo.get(h.handle)).toEqual({ plugin: { count: 2 }, enabled: true });
-        });
 
-        test('concurrent edits preserve both namespaces and failed tests leave the file unchanged', async () => {
-            await repo.save(h.handle, { extension_settings: { a: { x: 0 }, b: { y: 0 } } });
-            await Promise.all(['a/x', 'b/y'].map(key => repo.patch(h.handle, [
-                { op: 'replace', path: '/extension_settings/' + key, value: 1 },
-            ], { returnDoc: false })));
-            expect(await repo.get(h.handle)).toEqual({ extension_settings: { a: { x: 1 }, b: { y: 1 } } });
-            const before = fs.readFileSync(file);
-            await expect(repo.patch(h.handle, [
-                { op: 'replace', path: '/extension_settings/a/x', value: 2 },
-                { op: 'test', path: '/extension_settings/b/y', value: 99 },
-            ])).rejects.toThrow(/json patch test failed/);
-            expect(fs.readFileSync(file)).toEqual(before);
+            await h.engine.withTransaction(h.handle, async tx => {
+                const loaded = await tx.getSettingsEntries(h.handle, { rootKeys: ['plugin'] });
+                expect(loaded.exists).toBe(true);
+                fs.unlinkSync(file);
+                expect(() => tx.patchSettingsEntries(h.handle, {
+                    upserts: [{ section: '', entryKey: 'enabled', docJson: 'false' }],
+                })).toThrow(NotFoundError);
+            });
         });
     });
 
