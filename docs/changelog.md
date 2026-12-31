@@ -13,6 +13,9 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Bundled the compiled native engine into official Docker images and added prebuilt platform package resolution for macOS, Linux, and Windows.
+- Moved HuggingFace BPE tokenization, binary SIMD local vector search with automatic one-time legacy index migration, and PNG image codecs with JPEG EXIF orientation correction and compressed character card metadata support into the native engine.
+- Upgraded server outbound HTTP transport to negotiate HTTP/2 and HTTP/1.1 via TLS ALPN across direct, HTTP, HTTPS, SOCKS, and PAC proxy connections with HTTP/2 connection keepalive and private-address filtering.
 - Optimized Git management for third-party extensions and server plugins to list remote branches without downloading history, fetch target branches shallowly on switch, and automatically keep repositories shallow while reclaiming obsolete Git caches during updates.
 - Fixed PNG decoding failing when large metadata chunks appear before image data.
 - Fixed the hidden Custom Provider key selector populating all saved API keys repeatedly during startup and unrelated settings updates.
@@ -47,6 +50,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Client Apps
 
+- Bundled per-architecture native engine modules into desktop app packages.
 - Fixed embedded servers in the Android, iOS, and HarmonyOS apps continuing to use startup proxy settings after system proxy or network changes.
 
 </details>
