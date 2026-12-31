@@ -1108,6 +1108,13 @@ export const ZH_CN = {
     'Show ${0} earlier messages': '显示更早的 ${0} 条消息',
     'Show ${0} earlier messages · ${1} remaining': '显示更早的 ${0} 条消息 · 剩余 ${1} 条',
     'Show all': '全部显示',
+    'Export': '导出',
+    'Select all': '全选',
+    'Selected': '已选择',
+    'Clear selection': '清空选择',
+    'Delete conversations': '删除对话',
+    'Delete ${0} selected conversation(s)? This cannot be undone.': '确定删除所选的 ${0} 条对话？此操作无法撤销。',
+    'Deleted ${0} conversation(s)': '已删除 ${0} 条对话',
 };
 
 export const ZH_TW = {
@@ -2211,6 +2218,13 @@ export const ZH_TW = {
     'Show ${0} earlier messages': '顯示更早的 ${0} 則訊息',
     'Show ${0} earlier messages · ${1} remaining': '顯示更早的 ${0} 則訊息 · 剩餘 ${1} 則',
     'Show all': '全部顯示',
+    'Export': '匯出',
+    'Select all': '全選',
+    'Selected': '已選擇',
+    'Clear selection': '清空選擇',
+    'Delete conversations': '刪除對話',
+    'Delete ${0} selected conversation(s)? This cannot be undone.': '確定刪除所選的 ${0} 則對話？此操作無法復原。',
+    'Deleted ${0} conversation(s)': '已刪除 ${0} 則對話',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

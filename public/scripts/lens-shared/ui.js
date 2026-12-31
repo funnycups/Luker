@@ -343,6 +343,7 @@ export function selectInput(options, value, onChange = null, {
     searchPlaceholder = '',
     emptyText = '',
     dropdownClassName = '',
+    actions = null,
     translate = null,
 } = {}) {
     return createLukerSelect({
@@ -361,6 +362,7 @@ export function selectInput(options, value, onChange = null, {
         searchPlaceholder,
         emptyText,
         dropdownClassName,
+        actions,
         translate,
     });
 }

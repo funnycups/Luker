@@ -374,6 +374,33 @@
     gap: 4px;
 }
 
+.sdlens-studio-bulk {
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+    font-size: 12px;
+}
+
+.sdlens-studio-bulk-count {
+    flex: 1;
+    min-width: 0;
+    color: var(--lw-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sdlens-session-check {
+    flex: none;
+    accent-color: var(--lw-accent);
+    cursor: pointer;
+}
+
 .sdlens-session-item-acts {
     flex: none;
     display: inline-flex;

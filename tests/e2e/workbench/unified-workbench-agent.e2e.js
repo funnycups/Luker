@@ -30,6 +30,7 @@ import {
 import {
     awaitMainUI,
     closeAnyOpenTopSettingsDrawer,
+    openLukerSelect,
     reloadAndAwait,
     selectCharacterByName,
     sendMessageAndAwaitReply,
@@ -45,9 +46,11 @@ import {
     closeWorkbench,
     deleteCurrentAskSession,
     openCardAppStudio,
+    openExtensionSettingsCard,
     openWorkbench,
     selectEarlierAskSession,
     sendAskPrompt,
+    setExtensionSettingMaster,
     switchWorkbenchTab,
     undoLatestAskDiffCard,
     workbenchWindow,
@@ -713,6 +716,247 @@ test.describe('Unified Workbench Agent — real-server & real-browser E2E journe
         } finally {
             trap.detach();
             await mock.stop();
+        }
+    });
+
+    test('Journey 5: lazy collapsed Ask traces/diffs, long-session pagination, and inline/batch session deletion across AI Assistant, Image Studio, and CardApp Studio', async ({ resources, page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const trap = attachPageErrorTrap(page);
+        try {
+            const server = await startServer({
+                scope: resources,
+                batchKey: 'workbench',
+                scenarioId: 'uwa-journey5-perf-and-batch-delete',
+                extraConfig: { storage: { mode: 'fs' } },
+            });
+            markOnboarded({ dataRoot: server.dataRoot });
+            disableTagImportPopup({ dataRoot: server.dataRoot });
+            normalizeIterStudioSettings(server.dataRoot);
+
+            writeEmbeddedCharacter({
+                dataRoot: server.dataRoot,
+                avatarFile: CHAR_AVATAR,
+                name: CHAR_NAME,
+                description: INITIAL_DESCRIPTION,
+                firstMes: 'Charts ready.',
+                cardApp: { enabled: false, entry: 'index.js' },
+            });
+
+            await awaitMainUI(page, server.baseURL);
+            await selectCharacterByName(page, CHAR_NAME);
+
+            // 1. Import 4 AI Assistant sessions (including a 30-message long session with tool traces & diffs).
+            const win = await openWorkbench(page);
+            await switchWorkbenchTab(page, 'ask');
+
+            const longTurns = [];
+            for (let pair = 1; pair <= 14; pair += 1) {
+                longTurns.push(
+                    { role: 'user', text: `Historical beacon question #${pair}`, at: 1700000000000 + pair * 2000 },
+                    { role: 'ai', status: 'completed', answer: `Historical beacon answer #${pair}`, at: 1700000001000 + pair * 2000 },
+                );
+            }
+            longTurns.push(
+                { role: 'user', text: 'Historical beacon question #15 with heavy trace', at: 1700000040000 },
+                {
+                    role: 'ai',
+                    turnId: 'turn_e2e_lazy_15',
+                    status: 'completed',
+                    answer: 'Final diagnosis #15 ready.',
+                    reads: [{ name: 'wb_read', args: { path: '/env.json' }, chars: 512 }],
+                    toolMessages: [
+                        {
+                            role: 'assistant',
+                            content: '',
+                            tool_calls: [{ id: 'tc_lazy_1', type: 'function', function: { name: 'wb_read', arguments: '{"path":"/env.json"}' } }],
+                        },
+                        {
+                            role: 'tool',
+                            tool_call_id: 'tc_lazy_1',
+                            content: 'LAZY_TRACE_PAYLOAD_MARKER_771',
+                        },
+                    ],
+                    changes: [{
+                        action: 'modify',
+                        resourceId: 'char:ash',
+                        label: 'Ash description',
+                        path: '/character/current/card.json',
+                        unifiedDiff: '--- a/card.json\n+++ b/card.json\n@@ -1,2 +1,2 @@\n-OLD_LAZY_DIFF_LINE\n+NEW_LAZY_DIFF_LINE_882',
+                    }],
+                    at: 1700000041000,
+                },
+            );
+
+            const askArchiveJson = JSON.stringify({
+                format: 'luker-chat-sessions',
+                version: 1,
+                kind: 'workbench-ask',
+                exportedAt: new Date().toISOString(),
+                sessions: [
+                    { id: 'imp_long', kind: 'ask', title: 'Long Beacon Investigation', turns: longTurns, updatedAt: 1700000090000 },
+                    { id: 'imp_heavy', kind: 'ask', title: 'Unopened Heavy Log Session', turns: [{ role: 'user', text: 'Heavy' }], updatedAt: 1700000080000 },
+                    { id: 'imp_stale_1', kind: 'ask', title: 'Stale Draft Alpha', turns: [{ role: 'user', text: 'Draft 1' }], updatedAt: 1700000070000 },
+                    { id: 'imp_stale_2', kind: 'ask', title: 'Stale Draft Beta', turns: [{ role: 'user', text: 'Draft 2' }], updatedAt: 1700000060000 },
+                ],
+            });
+
+            await win.locator('input[data-wb-ask-import-file]').setInputFiles({
+                name: 'ask-sessions.json',
+                mimeType: 'application/json',
+                buffer: Buffer.from(askArchiveJson, 'utf8'),
+            });
+
+            // Verify initial pagination: 30 total turns -> last 24 rendered, 6 hidden behind `.wb-earlier-bar`.
+            await expect(win.locator('.wb-msg-ai').last()).toContainText('Final diagnosis #15 ready.', { timeout: 15_000 });
+            await expect(win.locator('.wb-chat-body > .wb-msg-turn, .wb-chat-body > .wb-msg-ai')).toHaveCount(24);
+            const earlierBar = win.locator('.wb-earlier-bar');
+            await expect(earlierBar).toBeVisible();
+            await expect(earlierBar).toHaveAttribute('data-hidden-turns', '6');
+
+            // Verify collapsed tool trace & diff item do NOT mount inner <pre> DOM until expanded, and unmount on collapse.
+            const latestAi = win.locator('.wb-msg-ai').last();
+            const traceDetails = latestAi.locator('details.wb-saved-trace').first();
+            const diffDetails = latestAi.locator('details.wb-diff-item').first();
+            await expect(traceDetails).toBeVisible();
+            await expect(diffDetails).toBeVisible();
+            await expect(traceDetails.locator('.wb-saved-trace-pre')).toHaveCount(0);
+            await expect(diffDetails.locator('.wb-diff-pre')).toHaveCount(0);
+
+            await traceDetails.locator('> summary').click();
+            await expect(traceDetails.locator('.wb-saved-trace-pre.is-result')).toContainText('LAZY_TRACE_PAYLOAD_MARKER_771');
+            await diffDetails.locator('> summary').click();
+            await expect(diffDetails.locator('.wb-diff-pre')).toContainText('NEW_LAZY_DIFF_LINE_882');
+
+            await traceDetails.locator('> summary').click();
+            await expect(traceDetails.locator('.wb-saved-trace-pre')).toHaveCount(0);
+            await diffDetails.locator('> summary').click();
+            await expect(diffDetails.locator('.wb-diff-pre')).toHaveCount(0);
+
+            // Expand the remaining 6 earlier messages on demand.
+            await earlierBar.locator('[data-wb-ask-load-earlier="step"]').click();
+            await expect(win.locator('.wb-chat-body > .wb-msg-turn, .wb-chat-body > .wb-msg-ai')).toHaveCount(30);
+            await expect(win.locator('.wb-earlier-bar')).toHaveCount(0);
+            await expect(win.locator('.wb-msg-turn').first()).toContainText('Historical beacon question #1');
+
+            // 2. Delete "Unopened Heavy Log Session" directly from the dropdown WITHOUT opening/switching into it.
+            const histWrapper = win.locator('.wb-chat-hist').first();
+            let panel = await openLukerSelect(page, histWrapper);
+            const heavyRow = panel.locator('.luker-select-option', { hasText: 'Unopened Heavy Log Session' }).first();
+            await expect(heavyRow).toBeVisible();
+            await heavyRow.locator('.luker-select-option__delete').click();
+
+            let confirmDlg = page.getByRole('alertdialog').last();
+            await expect(confirmDlg).toBeVisible({ timeout: 10_000 });
+            await confirmDlg.getByRole('button', { name: /^(Delete|删除|刪除)$/i }).first().click();
+            await expect(confirmDlg).toBeHidden({ timeout: 10_000 });
+
+            // Active long session remains untouched while the unopened session is gone from options.
+            await expect(win.locator('.wb-msg-ai').last()).toContainText('Final diagnosis #15 ready.');
+            await expect.poll(async () => {
+                return histWrapper.locator('select option').evaluateAll(opts => opts.map(o => o.textContent || ''));
+            }).not.toEqual(expect.arrayContaining([expect.stringContaining('Unopened Heavy Log Session')]));
+
+            // 3. Multi-select batch delete "Stale Draft Alpha" and "Stale Draft Beta" from the dropdown.
+            panel = await openLukerSelect(page, histWrapper);
+            await panel.locator('.luker-select-option', { hasText: 'Stale Draft Alpha' }).first().locator('.luker-select-option__checkbox').click();
+            await panel.locator('.luker-select-option', { hasText: 'Stale Draft Beta' }).first().locator('.luker-select-option__checkbox').click();
+            const askBulkBar = panel.locator('.luker-select-bulk-toolbar');
+            await expect(askBulkBar).toBeVisible();
+            await expect(askBulkBar.locator('.luker-select-bulk-toolbar__count')).toContainText('2');
+            await askBulkBar.locator('.luker-select-bulk-toolbar__delete').click();
+
+            confirmDlg = page.getByRole('alertdialog').last();
+            await expect(confirmDlg).toBeVisible({ timeout: 10_000 });
+            await confirmDlg.getByRole('button', { name: /^(Delete|删除|刪除)$/i }).first().click();
+            await expect(confirmDlg).toBeHidden({ timeout: 10_000 });
+
+            await expect.poll(async () => {
+                const labels = await histWrapper.locator('select option').evaluateAll(opts => opts.map(o => o.textContent || ''));
+                return labels.some(l => l.includes('Stale Draft'));
+            }).toBe(false);
+
+            // 4. Image Studio: enable Image Generation via real UI toggle, open Studio, import 3 sessions, and batch-delete 2 selected sessions.
+            const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
+            await setExtensionSettingMaster(sdCard, true);
+            await switchWorkbenchTab(page, 'ws:sd');
+            const sdLens = win.locator('[data-sd-view="studio"]').first();
+            await expect(sdLens).toBeVisible({ timeout: 15_000 });
+            const sdArchiveJson = JSON.stringify({
+                format: 'luker-chat-sessions',
+                version: 1,
+                kind: 'sd-studio',
+                exportedAt: new Date().toISOString(),
+                sessions: [
+                    { id: 'sd_1', title: 'Harbor Dawn Sketch', messages: [{ role: 'user', content: 'Dawn' }], images: [] },
+                    { id: 'sd_2', title: 'Stormy Reef Study', messages: [{ role: 'user', content: 'Reef' }], images: [] },
+                    { id: 'sd_3', title: 'Lantern Keep KeepMe', messages: [{ role: 'user', content: 'Keep' }], images: [] },
+                ],
+            });
+            await sdLens.locator('input[data-sd-role="studio-import-file"]').setInputFiles({
+                name: 'sd-sessions.json',
+                mimeType: 'application/json',
+                buffer: Buffer.from(sdArchiveJson, 'utf8'),
+            });
+            await expect(sdLens.locator('.sdlens-session-item')).toHaveCount(3, { timeout: 15_000 });
+
+            await sdLens.locator('.sdlens-session-item', { hasText: 'Harbor Dawn Sketch' }).locator('input.sdlens-session-check').click({ timeout: 10_000 });
+            await sdLens.locator('.sdlens-session-item', { hasText: 'Stormy Reef Study' }).locator('input.sdlens-session-check').click({ timeout: 10_000 });
+            const sdBulkBar = sdLens.locator('[data-sd-role="studio-bulk-bar"]');
+            await expect(sdBulkBar).toBeVisible({ timeout: 10_000 });
+            await sdBulkBar.getByRole('button', { name: /^(Delete|删除|刪除)$/i }).click({ timeout: 10_000 });
+
+            confirmDlg = page.getByRole('alertdialog').last();
+            await expect(confirmDlg).toBeVisible({ timeout: 10_000 });
+            await confirmDlg.getByRole('button', { name: /^(Delete|删除|刪除)$/i }).first().click({ timeout: 10_000 });
+            await expect(confirmDlg).toBeHidden({ timeout: 10_000 });
+
+            await expect(sdLens.locator('.sdlens-session-item')).toHaveCount(1);
+            await expect(sdLens.locator('.sdlens-session-item').first()).toContainText('Lantern Keep KeepMe');
+
+            // 5. CardApp Studio: import 3 sessions and batch-delete 2 selected sessions.
+            await openCardAppStudio(page);
+            const studioLeft = page.locator('#card-app-studio-left');
+            await expect(studioLeft).toBeVisible({ timeout: 15_000 });
+            await studioLeft.locator('[data-studio-action="sessions-toggle"]').click({ timeout: 10_000 });
+            await expect(studioLeft.locator('[data-studio-sessions]')).toBeVisible({ timeout: 10_000 });
+
+            const cardAppArchiveJson = JSON.stringify({
+                format: 'luker-chat-sessions',
+                version: 1,
+                kind: 'cardapp-studio',
+                exportedAt: new Date().toISOString(),
+                sessions: [
+                    { id: 'ca_1', summary: 'Compass Widget Draft', messages: [{ role: 'user', content: 'CompassWidget' }], updatedAt: 1700000030000 },
+                    { id: 'ca_2', summary: 'Tide Gauge Draft', messages: [{ role: 'user', content: 'TideGauge' }], updatedAt: 1700000020000 },
+                    { id: 'ca_3', summary: 'Astrolabe Final KeepMe', messages: [{ role: 'user', content: 'AstrolabeKeepMe' }], updatedAt: 1700000010000 },
+                ],
+            });
+            await studioLeft.locator('input[data-studio-import-input]').setInputFiles({
+                name: 'cardapp-sessions.json',
+                mimeType: 'application/json',
+                buffer: Buffer.from(cardAppArchiveJson, 'utf8'),
+            });
+            await expect(studioLeft.locator('.card-app-studio-session-item')).toHaveCount(3, { timeout: 15_000 });
+
+            await studioLeft.locator('.card-app-studio-session-item', { hasText: 'Compass Widget Draft' }).locator('input.card-app-studio-session-check').click({ timeout: 10_000 });
+            await studioLeft.locator('.card-app-studio-session-item', { hasText: 'Tide Gauge Draft' }).locator('input.card-app-studio-session-check').click({ timeout: 10_000 });
+            const caBulkBar = studioLeft.locator('[data-studio-sessions-bulk]');
+            await expect(caBulkBar).toBeVisible({ timeout: 10_000 });
+            await caBulkBar.locator('[data-studio-action="delete-selected-sessions"]').click({ timeout: 10_000 });
+
+            const nativePopupOk = page.locator('dialog.popup[open] .popup-button-ok').last();
+            await expect(nativePopupOk).toBeVisible({ timeout: 10_000 });
+            await nativePopupOk.click({ timeout: 10_000 });
+
+            await expect(studioLeft.locator('.card-app-studio-session-item')).toHaveCount(1, { timeout: 10_000 });
+            await expect(studioLeft.locator('.card-app-studio-session-item').first()).toContainText('Astrolabe Final KeepMe');
+
+            await studioLeft.locator('[data-studio-action="close"]').click();
+            await expect(studioLeft).toBeHidden({ timeout: 10_000 });
+
+            expect(trap.allUnexpected()).toEqual([]);
+        } finally {
+            trap.detach();
         }
     });
 });

@@ -142,6 +142,7 @@ export function select(options, value, onChange, {
     searchPlaceholder = '',
     emptyText = '',
     dropdownClassName = '',
+    actions = null,
 } = {}) {
     return selectInput(options, value, onChange, {
         ariaLabel,
@@ -155,6 +156,7 @@ export function select(options, value, onChange, {
         searchPlaceholder,
         emptyText,
         dropdownClassName,
+        actions,
         translate: i18n,
     });
 }

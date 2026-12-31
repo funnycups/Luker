@@ -158,6 +158,7 @@ let isSending = false;
 let activeAbortController = null;
 let currentSessionId = null;
 let attachmentTray = null;
+const selectedStudioSessionIds = new Set();
 
 // Mobile tab state — purely UI; CSS @media handles whether the tab bar is shown.
 let mobileActiveTab = 'left';
@@ -503,12 +504,14 @@ async function saveCurrentSession(sessionId, messages, summary = null, targetAva
 }
 
 /**
- * Delete a single session's V2 index entry and per-session body namespace.
- * @param {string} sessionId
+ * Delete one or more sessions' V2 index entries and per-session body namespaces.
+ * @param {string[]} sessionIds
  * @param {string[]} [extraDroppedPaths]
  * @param {string} [targetAvatar]
  */
-async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = getCurrentAvatar()) {
+async function deleteSessions(sessionIds, extraDroppedPaths = [], targetAvatar = getCurrentAvatar()) {
+    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map(id => String(id || '').trim()).filter(Boolean))];
+    if (!ids.length) return;
     const avatar = String(targetAvatar || '').trim();
     if (!avatar) {
         const err = new Error(formatSaveSessionsError('VALIDATION_TARGET'));
@@ -528,30 +531,35 @@ async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = g
         }
     }
 
-    const bodyNs = sessionBodyNamespace(sessionId);
-    let bodyPaths = [];
-    const bodyRead = await api.read(avatar, bodyNs);
-    if (bodyRead?.ok && isPlainObject(bodyRead.state) && Array.isArray(bodyRead.state.messages)) {
-        bodyPaths = collectMessageAttachmentPaths(bodyRead.state.messages);
+    const idSet = new Set(ids);
+    const bodyNamespaces = ids.map(id => ({ id, bodyNs: sessionBodyNamespace(id) }));
+    const bodyPaths = [];
+    for (const { bodyNs } of bodyNamespaces) {
+        const bodyRead = await api.read(avatar, bodyNs);
+        if (bodyRead?.ok && isPlainObject(bodyRead.state) && Array.isArray(bodyRead.state.messages)) {
+            bodyPaths.push(...collectMessageAttachmentPaths(bodyRead.state.messages));
+        }
     }
 
     const idxRes = await api.update(avatar, SESSION_NAMESPACE, (current) => {
         const list = current ? parseSessionIndexData(current).map(toSessionSummary) : [];
-        const filtered = list.filter(s => s.id !== sessionId);
+        const filtered = list.filter(s => !idSet.has(s.id));
         return {
             version: SESSION_VERSION,
             sessions: filtered,
         };
     });
     if (!idxRes?.ok) {
-        console.error(`[${MODULE_NAME}] deleteSession index failed: ${idxRes?.reason} ${idxRes?.hint || ''}`);
+        console.error(`[${MODULE_NAME}] deleteSessions index failed: ${idxRes?.reason} ${idxRes?.hint || ''}`);
         throw makeSaveError(idxRes);
     }
 
-    const delRes = await api.del(avatar, bodyNs);
-    if (!delRes?.ok) {
-        console.error(`[${MODULE_NAME}] deleteSession body failed: ${delRes?.reason} ${delRes?.hint || ''}`);
-        throw makeSaveError(delRes);
+    for (const { bodyNs } of bodyNamespaces) {
+        const delRes = await api.del(avatar, bodyNs);
+        if (!delRes?.ok) {
+            console.error(`[${MODULE_NAME}] deleteSessions body failed: ${delRes?.reason} ${delRes?.hint || ''}`);
+            throw makeSaveError(delRes);
+        }
     }
 
     const extra = Array.isArray(extraDroppedPaths)
@@ -559,6 +567,16 @@ async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = g
         : [];
     const allDropped = [...new Set([...bodyPaths, ...extra])];
     await cleanupRemovedAttachments(allDropped);
+}
+
+/**
+ * Delete a single session's V2 index entry and per-session body namespace.
+ * @param {string} sessionId
+ * @param {string[]} [extraDroppedPaths]
+ * @param {string} [targetAvatar]
+ */
+async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = getCurrentAvatar()) {
+    await deleteSessions([sessionId], extraDroppedPaths, targetAvatar);
 }
 
 /**
@@ -742,9 +760,11 @@ function buildLeftPanelHtml() {
             <input type="file" accept=".json,.zip,application/json,application/zip" data-studio-import-input style="display: none;">
             <button class="card-app-studio-btn small" data-studio-action="import-sessions" title="${escapeHtml(t('Import chat history'))}">⬆</button>
             <button class="card-app-studio-btn small" data-studio-action="export-all-sessions" title="${escapeHtml(t('Export all sessions'))}">⬇</button>
+            <button class="card-app-studio-btn small" data-studio-action="clear-all-sessions" title="${escapeHtml(t('Clear all sessions'))}">🗑</button>
             <button class="card-app-studio-btn small" data-studio-action="new-session">+ ${escapeHtml(t('New'))}</button>
         </div>
     </div>
+    <div class="card-app-studio-sessions-bulk" data-studio-sessions-bulk style="display: none;"></div>
     <div class="card-app-studio-sessions-list" data-studio-sessions-list></div>
  </div>
  <div class="card-app-studio-chat" data-studio-chat></div>
@@ -1123,6 +1143,7 @@ async function handleStudioChatChanged() {
     fileList = [];
     conversationMessages = [];
     currentSessionId = null;
+    selectedStudioSessionIds.clear();
 
     await ensureSkeletonFiles(nextCharId);
     if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
@@ -1303,6 +1324,7 @@ async function closeCardAppStudio() {
     fileList = [];
     conversationMessages = [];
     currentSessionId = null;
+    selectedStudioSessionIds.clear();
     isSending = false;
     if (activeAbortController) {
         activeAbortController.abort();
@@ -1635,6 +1657,8 @@ function syncComposerState() {
  */
 async function renderSessionList() {
     const listEl = document.querySelector('[data-studio-sessions-list]');
+    const bulkEl = document.querySelector('[data-studio-sessions-bulk]');
+    const clearAllBtn = document.querySelector('[data-studio-action="clear-all-sessions"]');
     if (!listEl) return;
 
     let sessions;
@@ -1642,11 +1666,28 @@ async function renderSessionList() {
         sessions = await loadAllSessions();
     } catch (err) {
         console.error(`[${MODULE_NAME}] Failed to render session list:`, err);
+        if (bulkEl) {
+            bulkEl.style.display = 'none';
+            bulkEl.innerHTML = '';
+        }
         listEl.innerHTML = `<div class="card-app-studio-empty">${escapeHtml(tFormat('Load failed: ${0}', err?.message || String(err)))}</div>`;
         return;
     }
 
+    const liveIds = new Set(sessions.map(s => s.id));
+    for (const id of [...selectedStudioSessionIds]) {
+        if (!liveIds.has(id)) selectedStudioSessionIds.delete(id);
+    }
+
+    if (clearAllBtn) {
+        clearAllBtn.disabled = sessions.length === 0 || isSending;
+    }
+
     if (sessions.length === 0) {
+        if (bulkEl) {
+            bulkEl.style.display = 'none';
+            bulkEl.innerHTML = '';
+        }
         listEl.innerHTML = `<div class="card-app-studio-empty">${escapeHtml(t('No sessions yet'))}</div>`;
         return;
     }
@@ -1654,11 +1695,30 @@ async function renderSessionList() {
     // Sort by updatedAt descending
     sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
+    if (bulkEl) {
+        if (selectedStudioSessionIds.size > 0) {
+            const allChecked = selectedStudioSessionIds.size === sessions.length;
+            bulkEl.style.display = 'flex';
+            bulkEl.innerHTML = `
+                <input type="checkbox" class="card-app-studio-session-check" data-studio-action="toggle-select-all-sessions" title="${escapeHtml(t('Select all'))}" aria-label="${escapeHtml(t('Select all'))}" ${allChecked ? 'checked' : ''} />
+                <span class="card-app-studio-sessions-bulk-count">${escapeHtml(`${t('Selected')}: ${selectedStudioSessionIds.size}`)}</span>
+                <button class="card-app-studio-btn small" data-studio-action="export-selected-sessions">${escapeHtml(t('Export'))}</button>
+                <button class="card-app-studio-btn small danger" data-studio-action="delete-selected-sessions">${escapeHtml(t('Delete'))}</button>
+                <button class="card-app-studio-btn small" data-studio-action="clear-session-selection" title="${escapeHtml(t('Clear selection'))}">✕</button>
+            `;
+        } else {
+            bulkEl.style.display = 'none';
+            bulkEl.innerHTML = '';
+        }
+    }
+
     listEl.innerHTML = sessions.map(session => {
         const isCurrent = session.id === currentSessionId;
+        const isChecked = selectedStudioSessionIds.has(session.id);
         const timeAgo = formatTimeAgo(new Date(session.updatedAt).toISOString());
         return `
             <div class="card-app-studio-session-item ${isCurrent ? 'current' : ''}" data-session-id="${escapeHtml(session.id)}">
+                <input type="checkbox" class="card-app-studio-session-check" data-studio-action="toggle-session-select" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(session.summary)}" aria-label="${escapeHtml(session.summary)}" ${isChecked ? 'checked' : ''} />
                 <div class="session-info">
                     <span class="session-summary">${escapeHtml(session.summary)}</span>
                     <span class="session-time">${escapeHtml(timeAgo)}</span>
@@ -1689,10 +1749,10 @@ function toggleSessionsPanel() {
 }
 
 /**
- * Export one or all CardApp Studio sessions for the active character.
- * @param {string | null} singleSessionId
+ * Export one, several, or all CardApp Studio sessions for the active character.
+ * @param {string | string[] | null} targetSessionIds
  */
-async function handleExportStudioSessions(singleSessionId = null) {
+async function handleExportStudioSessions(targetSessionIds = null) {
     const avatar = getCurrentAvatar();
     if (!avatar) {
         toastr.error(t('No character selected'));
@@ -1703,8 +1763,11 @@ async function handleExportStudioSessions(singleSessionId = null) {
             await saveCurrentSession(currentSessionId, conversationMessages, generateSessionSummary(conversationMessages), avatar);
         }
         const summaries = await loadAllSessions(avatar);
-        const targetSummaries = singleSessionId
-            ? summaries.filter(s => s.id === singleSessionId)
+        const filterSet = Array.isArray(targetSessionIds)
+            ? new Set(targetSessionIds.map(id => String(id || '').trim()).filter(Boolean))
+            : (targetSessionIds ? new Set([String(targetSessionIds).trim()]) : null);
+        const targetSummaries = filterSet
+            ? summaries.filter(s => filterSet.has(s.id))
             : summaries;
 
         const fullSessions = [];
@@ -1861,17 +1924,34 @@ async function loadSessionById(sessionId) {
 }
 
 /**
- * Delete a session by ID.
- * @param {string} sessionId
+ * Delete one or more sessions by ID with user confirmation.
+ * @param {string[]} sessionIds
+ * @param {{ isClearAll?: boolean }} [options]
  */
-async function deleteSessionById(sessionId) {
-    if (!(await confirmStudioAction(t('Delete this session?')))) return;
+async function deleteSessionsByIds(sessionIds, { isClearAll = false } = {}) {
+    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map(id => String(id || '').trim()).filter(Boolean))];
+    if (!ids.length) return;
+    if (isSending) return;
+
+    const promptMsg = isClearAll
+        ? tFormat('Delete all ${0} saved session(s)? This cannot be undone.', ids.length)
+        : (ids.length > 1
+            ? tFormat('Delete ${0} selected session(s)? This cannot be undone.', ids.length)
+            : t('Delete this session?'));
+    if (!(await confirmStudioAction(promptMsg))) return;
 
     try {
-        await deleteSession(sessionId);
+        const idSet = new Set(ids);
+        const deletingCurrent = Boolean(currentSessionId && idSet.has(currentSessionId));
+        const livePaths = deletingCurrent
+            ? collectAttachmentPathsFromRecords(conversationMessages, { filter: isAiAttachmentPath })
+            : [];
+        await deleteSessions(ids, livePaths);
+        for (const id of ids) {
+            selectedStudioSessionIds.delete(id);
+        }
 
-        // If deleting current session, create a new one
-        if (sessionId === currentSessionId) {
+        if (deletingCurrent) {
             currentSessionId = generateSessionId();
             conversationMessages = [];
             const chatEl = document.querySelector('[data-studio-chat]');
@@ -1879,10 +1959,18 @@ async function deleteSessionById(sessionId) {
         }
 
         await renderSessionList();
-        toastr.success(t('Session deleted'));
+        toastr.success(ids.length > 1 ? tFormat('Deleted ${0} session(s)', ids.length) : t('Session deleted'));
     } catch (err) {
         toastr.error(tFormat('Delete failed: ${0}', err.message));
     }
+}
+
+/**
+ * Delete a session by ID.
+ * @param {string} sessionId
+ */
+async function deleteSessionById(sessionId) {
+    await deleteSessionsByIds([sessionId]);
 }
 
 async function handleAISend() {
@@ -2111,6 +2199,12 @@ async function handleStudioClick(e) {
         case 'export-all-sessions':
             await handleExportStudioSessions(null);
             break;
+        case 'export-selected-sessions': {
+            if (selectedStudioSessionIds.size > 0) {
+                await handleExportStudioSessions([...selectedStudioSessionIds]);
+            }
+            break;
+        }
         case 'export-session': {
             const sessionId = actionEl.dataset.sessionId;
             if (sessionId) await handleExportStudioSessions(sessionId);
@@ -2124,6 +2218,43 @@ async function handleStudioClick(e) {
         case 'delete-session': {
             const sessionId = actionEl.dataset.sessionId;
             if (sessionId) await deleteSessionById(sessionId);
+            break;
+        }
+        case 'delete-selected-sessions': {
+            if (selectedStudioSessionIds.size > 0) {
+                await deleteSessionsByIds([...selectedStudioSessionIds]);
+            }
+            break;
+        }
+        case 'clear-all-sessions': {
+            const allSessions = await loadAllSessions().catch(() => []);
+            if (allSessions.length > 0) {
+                await deleteSessionsByIds(allSessions.map(s => s.id), { isClearAll: true });
+            }
+            break;
+        }
+        case 'toggle-session-select': {
+            const sessionId = actionEl.dataset.sessionId;
+            if (sessionId) {
+                if (actionEl.checked) selectedStudioSessionIds.add(sessionId);
+                else selectedStudioSessionIds.delete(sessionId);
+                await renderSessionList();
+            }
+            break;
+        }
+        case 'toggle-select-all-sessions': {
+            const allSessions = await loadAllSessions().catch(() => []);
+            if (actionEl.checked) {
+                for (const s of allSessions) selectedStudioSessionIds.add(s.id);
+            } else {
+                selectedStudioSessionIds.clear();
+            }
+            await renderSessionList();
+            break;
+        }
+        case 'clear-session-selection': {
+            selectedStudioSessionIds.clear();
+            await renderSessionList();
             break;
         }
         case 'refresh-history':

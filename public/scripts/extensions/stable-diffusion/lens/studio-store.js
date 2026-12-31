@@ -407,18 +407,36 @@ export function createStudioSessionStore(context) {
             if (!target) {
                 return false;
             }
-            let deleted = false;
+            const removed = await this.deleteSessions([target]);
+            return removed.length > 0;
+        },
+
+        async deleteSessions(ids) {
+            const targets = [...new Set((Array.isArray(ids) ? ids : []).map(id => String(id || '').trim()).filter(Boolean))];
+            if (targets.length === 0) {
+                return [];
+            }
+            let removedIds = [];
             let attachmentPaths = [];
             const res = await context.updateGlobalState(STUDIO_SESSIONS_NAMESPACE, (current) => {
                 const existing = (current?.sessions && typeof current.sessions === 'object' && !Array.isArray(current.sessions))
                     ? { ...current.sessions }
                     : {};
-                if (!Object.hasOwn(existing, target)) {
+                const attemptRemoved = [];
+                const attemptPaths = new Set();
+                for (const id of targets) {
+                    if (!Object.hasOwn(existing, id)) continue;
+                    for (const p of collectAttachmentPathsFromRecords(existing[id]?.messages, { filter: isAiAttachmentPath })) {
+                        attemptPaths.add(p);
+                    }
+                    delete existing[id];
+                    attemptRemoved.push(id);
+                }
+                removedIds = attemptRemoved;
+                attachmentPaths = [...attemptPaths];
+                if (attemptRemoved.length === 0) {
                     return null;
                 }
-                attachmentPaths = collectAttachmentPathsFromRecords(existing[target]?.messages, { filter: isAiAttachmentPath });
-                delete existing[target];
-                deleted = true;
                 return {
                     ...current,
                     version: 1,
@@ -427,9 +445,9 @@ export function createStudioSessionStore(context) {
             }, { asyncDiff: false });
 
             if (!res?.ok) {
-                throw new Error(`Failed to delete studio session "${target}": ${res?.hint || res?.reason || 'unknown error'}`);
+                throw new Error(`Failed to delete studio sessions: ${res?.hint || res?.reason || 'unknown error'}`);
             }
-            if (deleted && attachmentPaths.length > 0 && typeof globalThis.fetch === 'function') {
+            if (removedIds.length > 0 && attachmentPaths.length > 0 && typeof globalThis.fetch === 'function') {
                 try {
                     const cleanup = await deleteChatAttachments(context, attachmentPaths);
                     if (Array.isArray(cleanup?.failed) && cleanup.failed.length > 0) {
@@ -439,7 +457,7 @@ export function createStudioSessionStore(context) {
                     console.error('[sd/studio-store] Failed to clean up session attachments:', err);
                 }
             }
-            return deleted;
+            return removedIds;
         },
     };
 }

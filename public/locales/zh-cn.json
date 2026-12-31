@@ -10177,5 +10177,17 @@
     "Use this key": "启用此密钥",
     "Warning: ${0} selected key(s) are currently active or referenced by saved connections.": "注意：所选密钥中有 ${0} 项正在使用或正被连接配置引用。",
     "Show ${0} earlier messages": "显示更早的 ${0} 条消息",
-    "Show ${0} earlier messages · ${1} remaining": "显示更早的 ${0} 条消息 · 剩余 ${1} 条"
+    "Show ${0} earlier messages · ${1} remaining": "显示更早的 ${0} 条消息 · 剩余 ${1} 条",
+    "Delete conversations": "删除对话",
+    "Delete ${0} selected conversation(s)? This cannot be undone.": "确定删除所选的 ${0} 条对话？此操作无法撤销。",
+    "Deleted ${0} conversation(s)": "已删除 ${0} 条对话",
+    "Clear studio sessions": "清空画室会话",
+    "Delete studio sessions": "删除画室会话",
+    "Delete all ${0} saved studio session(s)? This cannot be undone.": "确定删除全部 ${0} 条已保存画室会话？此操作无法撤销。",
+    "Delete ${0} selected studio session(s)? This cannot be undone.": "确定删除所选的 ${0} 条画室会话？此操作无法撤销。",
+    "Deleted ${0} studio session(s)": "已删除 ${0} 条画室会话",
+    "Clear all sessions": "清空全部会话",
+    "Delete ${0} selected session(s)? This cannot be undone.": "确定删除所选的 ${0} 条会话？此操作无法撤销。",
+    "Delete all ${0} saved session(s)? This cannot be undone.": "确定删除全部 ${0} 条已保存会话？此操作无法撤销。",
+    "Deleted ${0} session(s)": "已删除 ${0} 条会话"
 }

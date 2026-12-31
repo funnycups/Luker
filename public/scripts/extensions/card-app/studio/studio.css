@@ -469,6 +469,32 @@ body.card-app-studio-active #sheld { transition: margin 0.3s ease; }
     gap: 4px;
     flex-shrink: 0;
 }
+.card-app-studio-sessions-bulk {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--SmartThemeBodyColor, #ccc);
+    background: color-mix(in oklab, var(--SmartThemeBodyColor) 6%, transparent);
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #333);
+}
+.card-app-studio-sessions-bulk-count {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.card-app-studio-session-check {
+    flex-shrink: 0;
+    cursor: pointer;
+}
+.card-app-studio-btn.danger {
+    color: #f87171;
+    border-color: color-mix(in oklab, #ef4444 45%, transparent);
+}
 .card-app-studio-sessions-list {
     flex: 1;
     overflow-y: auto;

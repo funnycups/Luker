@@ -697,4 +697,17 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
             harness.cleanup();
         }
     });
+
+    test('studio session store deleteSessions atomically removes selected sessions and preserves remaining ones', async () => {
+        const { ctx } = createHarnessContext();
+        const store = createStudioSessionStore(ctx);
+        const s1 = await store.saveSession(normalizeStudioSession({ id: 'studio_a', title: 'Alpha', messages: [{ role: 'user', content: 'A' }] }));
+        const s2 = await store.saveSession(normalizeStudioSession({ id: 'studio_b', title: 'Beta', messages: [{ role: 'user', content: 'B' }] }));
+        const s3 = await store.saveSession(normalizeStudioSession({ id: 'studio_c', title: 'Gamma', messages: [{ role: 'user', content: 'C' }] }));
+
+        const removed = await store.deleteSessions([s1.id, s3.id, 'studio_nonexistent']);
+        expect(removed).toEqual([s1.id, s3.id]);
+        const remaining = await store.listSessions();
+        expect(remaining.map(s => s.id)).toEqual([s2.id]);
+    });
 });

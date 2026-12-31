@@ -131,6 +131,14 @@ const ZH_CN = {
     'Failed to verify CardApp files: ${0}': '校验 CardApp 文件失败：${0}',
     'Expand all': '展开全部',
     'Collapse all': '折叠全部',
+    'Export': '导出',
+    'Select all': '全选',
+    'Selected': '已选择',
+    'Clear selection': '清空选择',
+    'Clear all sessions': '清空全部会话',
+    'Delete ${0} selected session(s)? This cannot be undone.': '确定删除所选的 ${0} 条会话？此操作无法撤销。',
+    'Delete all ${0} saved session(s)? This cannot be undone.': '确定删除全部 ${0} 条已保存会话？此操作无法撤销。',
+    'Deleted ${0} session(s)': '已删除 ${0} 条会话',
 };
 
 const ZH_TW = {
@@ -261,6 +269,14 @@ const ZH_TW = {
     'Failed to verify CardApp files: ${0}': '驗證 CardApp 檔案失敗：${0}',
     'Expand all': '展開全部',
     'Collapse all': '摺疊全部',
+    'Export': '匯出',
+    'Select all': '全選',
+    'Selected': '已選擇',
+    'Clear selection': '清空選擇',
+    'Clear all sessions': '清空全部會話',
+    'Delete ${0} selected session(s)? This cannot be undone.': '確定刪除所選的 ${0} 則會話？此操作無法復原。',
+    'Delete all ${0} saved session(s)? This cannot be undone.': '確定刪除全部 ${0} 則已儲存會話？此操作無法復原。',
+    'Deleted ${0} session(s)': '已刪除 ${0} 則會話',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

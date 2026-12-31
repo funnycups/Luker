@@ -6,6 +6,7 @@ import { destroyLukerSelectsIn, isLukerSelectActive, syncLukerSelect } from '../
 import { requireStoredPrompt } from '../../../../lib/prompt-values.js';
 import {
     button,
+    confirmDialog,
     emptyState,
     iconButton,
     sectionTitle,
@@ -107,6 +108,7 @@ export function createStudioView(app) {
     let draftInput = '';
     let busy = false;
     let archiving = false;
+    const selectedSessionIds = new Set();
     let abortController = null;
     const importFileInput = h('input', {
         type: 'file',
@@ -210,6 +212,12 @@ export function createStudioView(app) {
             sessionStore.listSessions(),
             profileStore.listProfiles(),
         ]);
+        if (selectedSessionIds.size > 0) {
+            const liveIds = new Set(sessions.map(s => s.id));
+            for (const id of [...selectedSessionIds]) {
+                if (!liveIds.has(id)) selectedSessionIds.delete(id);
+            }
+        }
     }
 
     function hasBackgroundNotifier() {
@@ -1250,6 +1258,36 @@ export function createStudioView(app) {
         }
     }
 
+    async function deleteStudioSessionsWithConfirm(targetIds, { isClearAll = false } = {}) {
+        const ids = [...new Set((Array.isArray(targetIds) ? targetIds : []).map(id => String(id || '').trim()).filter(Boolean))];
+        if (!ids.length || busy || archiving) return;
+        const host = app.hostApp?.layer || app.root || el;
+        const confirmed = await confirmDialog(host, {
+            title: isClearAll ? i18n('Clear studio sessions') : i18n('Delete studio sessions'),
+            message: isClearAll
+                ? i18nFormat('Delete all ${0} saved studio session(s)? This cannot be undone.', ids.length)
+                : i18nFormat('Delete ${0} selected studio session(s)? This cannot be undone.', ids.length),
+            okLabel: isClearAll ? i18n('Clear all') : i18n('Delete'),
+            danger: true,
+        });
+        if (!confirmed || busy || archiving) return;
+
+        const ill = getIllSettings();
+        const idSet = new Set(ids);
+        await createStudioSessionStore(getCtx()).deleteSessions(ids);
+        for (const id of idSet) {
+            selectedSessionIds.delete(id);
+            app.dismissBackgroundNotification?.(`sd-studio:${id}`);
+        }
+        await refreshLists();
+        if (session?.id && idSet.has(session.id)) {
+            session = sessions[0] ? JSON.parse(JSON.stringify(sessions[0])) : createStudioSession({ presetId: ill?.currentPresetId || '' });
+            selectedImageId = session.images.at(-1)?.id || '';
+        }
+        paint();
+        app.toast(i18nFormat('Deleted ${0} studio session(s)', ids.length));
+    }
+
     function renderSessionsPane() {
         const ill = getIllSettings();
         const importBtn = iconButton('upload', i18n('Import studio sessions'), () => {
@@ -1262,6 +1300,11 @@ export function createStudioView(app) {
         }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving || sessions.length === 0 });
         exportAllBtn.dataset.sdRole = 'studio-export-all';
 
+        const clearAllBtn = iconButton('trash', i18n('Clear studio sessions'), () => {
+            void deleteStudioSessionsWithConfirm(sessions.map(s => s.id), { isClearAll: true });
+        }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving || sessions.length === 0 });
+        clearAllBtn.dataset.sdRole = 'studio-clear-all';
+
         const newBtn = button(i18n('New session'), () => { void startNewSession(); }, {
             small: true,
             iconName: 'plus',
@@ -1271,8 +1314,68 @@ export function createStudioView(app) {
         });
         newBtn.dataset.sdRole = 'studio-new-session';
 
+        const activeSelectedEntries = sessions.filter(s => selectedSessionIds.has(s.id));
+        const allSelected = sessions.length > 0 && activeSelectedEntries.length === sessions.length;
+        const bulkBar = activeSelectedEntries.length > 0
+            ? h('div', { class: 'sdlens-studio-bulk', dataset: { sdRole: 'studio-bulk-bar' } },
+                (() => {
+                    const selectAllCb = h('input', {
+                        type: 'checkbox',
+                        class: 'sdlens-session-check',
+                        title: i18n('Select all'),
+                        'aria-label': i18n('Select all'),
+                        disabled: busy || archiving,
+                        dataset: { sdRole: 'studio-select-all' },
+                        onClick: (e) => {
+                            e.stopPropagation();
+                            if (selectAllCb.checked) {
+                                for (const s of sessions) selectedSessionIds.add(s.id);
+                            } else {
+                                selectedSessionIds.clear();
+                            }
+                            paint();
+                        },
+                    });
+                    selectAllCb.checked = allSelected;
+                    return selectAllCb;
+                })(),
+                h('span', { class: 'sdlens-studio-bulk-count', text: `${i18n('Selected')}: ${activeSelectedEntries.length}` }),
+                button(i18n('Export'), () => { void exportStudioSessions(activeSelectedEntries); }, {
+                    small: true,
+                    ghost: true,
+                    renderIcon: icon,
+                    disabled: busy || archiving,
+                }),
+                button(i18n('Delete'), () => { void deleteStudioSessionsWithConfirm(activeSelectedEntries.map(s => s.id)); }, {
+                    small: true,
+                    danger: true,
+                    renderIcon: icon,
+                    disabled: busy || archiving,
+                }),
+                iconButton('x', i18n('Clear selection'), () => {
+                    selectedSessionIds.clear();
+                    paint();
+                }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving }))
+            : null;
+
         const sessionListContent = sessions.length > 0
             ? sessions.map(entry => {
+                const rowCheck = h('input', {
+                    type: 'checkbox',
+                    class: 'sdlens-session-check',
+                    title: entry.title || entry.id,
+                    'aria-label': entry.title || entry.id,
+                    disabled: busy || archiving,
+                    dataset: { studioSessionSelect: entry.id },
+                    onClick: (e) => {
+                        e.stopPropagation();
+                        if (rowCheck.checked) selectedSessionIds.add(entry.id);
+                        else selectedSessionIds.delete(entry.id);
+                        paint();
+                    },
+                });
+                rowCheck.checked = selectedSessionIds.has(entry.id);
+
                 const exportItemBtn = iconButton('download', i18n('Export session'), (e) => {
                     e.stopPropagation();
                     void exportStudioSessions([entry], entry.title || entry.id);
@@ -1283,6 +1386,8 @@ export function createStudioView(app) {
                     e.stopPropagation();
                     if (busy || archiving) return;
                     await createStudioSessionStore(getCtx()).deleteSession(entry.id);
+                    selectedSessionIds.delete(entry.id);
+                    app.dismissBackgroundNotification?.(`sd-studio:${entry.id}`);
                     await refreshLists();
                     if (session?.id === entry.id) {
                         session = sessions[0] ? JSON.parse(JSON.stringify(sessions[0])) : createStudioSession({ presetId: ill?.currentPresetId || '' });
@@ -1296,7 +1401,7 @@ export function createStudioView(app) {
                     class: `sdlens-session-item ${entry.id === session?.id ? 'is-active' : ''}`.trim(),
                     dataset: { studioSessionId: entry.id },
                     onClick: async (e) => {
-                        if (busy || archiving || e.target.closest?.('[data-studio-session-delete], [data-studio-session-export]')) return;
+                        if (busy || archiving || e.target.closest?.('[data-studio-session-select], [data-studio-session-delete], [data-studio-session-export]')) return;
                         const loaded = await createStudioSessionStore(getCtx()).getSession(entry.id);
                         if (loaded) {
                             session = loaded;
@@ -1308,6 +1413,7 @@ export function createStudioView(app) {
                         }
                     },
                 },
+                rowCheck,
                 h('span', {
                     style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '12.5px', flex: '1', minWidth: '0' },
                     text: entry.title || entry.id,
@@ -1324,7 +1430,8 @@ export function createStudioView(app) {
             importFileInput,
             h('div', { class: 'sdlens-studio-sessions-head' },
                 h('span', { class: 'sdlens-studio-sessions-title', text: i18n('Studio sessions') }),
-                h('div', { class: 'sdlens-studio-sessions-acts' }, importBtn, exportAllBtn, newBtn)),
+                h('div', { class: 'sdlens-studio-sessions-acts' }, importBtn, exportAllBtn, clearAllBtn, newBtn)),
+            bulkBar,
             h('div', { class: 'sdlens-studio-list' }, ...sessionListContent));
     }
 

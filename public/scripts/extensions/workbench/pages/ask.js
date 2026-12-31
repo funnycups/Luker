@@ -1012,34 +1012,20 @@ export function createAskPage(app) {
         });
     }
 
-    async function handleExportAskClick() {
+    async function exportAskSessionEntries(entries) {
+        if (!store || archiving || !Array.isArray(entries) || entries.length === 0) return;
         const session = sessionCtrl.getSession();
-        const recentSessions = sessionCtrl.getRecentSessions();
-        if (!store || archiving) return;
-        const hasCurrent = Boolean(session?.id);
-        const total = recentSessions.length;
-        if (!hasCurrent && total === 0) return;
-
         archiving = true;
         paintHead();
         try {
-            let mode = '';
-            if (hasCurrent && total > 1) {
-                mode = await chooseExportScope(total);
-                if (!mode) return;
-            } else if (hasCurrent) {
-                mode = 'current';
-            } else {
-                mode = 'all';
-            }
             const fullSessions = [];
-            if (mode === 'current') {
-                const loaded = await store.get(session.id, scopeOf(session));
-                fullSessions.push(loaded || session);
-            } else {
-                for (const item of recentSessions) {
-                    const loaded = await store.get(item.id, scopeOf(item));
-                    if (loaded) fullSessions.push(loaded);
+            for (const item of entries) {
+                if (!item?.id) continue;
+                const loaded = await store.get(item.id, scopeOf(item));
+                if (loaded) {
+                    fullSessions.push(loaded);
+                } else if (session?.id === item.id) {
+                    fullSessions.push(session);
                 }
             }
             if (fullSessions.length === 0) {
@@ -1064,6 +1050,38 @@ export function createAskPage(app) {
         } finally {
             archiving = false;
             paintHead();
+        }
+    }
+
+    async function handleExportAskClick() {
+        const session = sessionCtrl.getSession();
+        const recentSessions = sessionCtrl.getRecentSessions();
+        if (!store || archiving) return;
+        const hasCurrent = Boolean(session?.id);
+        const total = recentSessions.length;
+        if (!hasCurrent && total === 0) return;
+
+        let mode = '';
+        if (hasCurrent && total > 1) {
+            archiving = true;
+            paintHead();
+            try {
+                mode = await chooseExportScope(total);
+            } finally {
+                archiving = false;
+                paintHead();
+            }
+            if (!mode) return;
+        } else if (hasCurrent) {
+            mode = 'current';
+        } else {
+            mode = 'all';
+        }
+
+        if (mode === 'current') {
+            await exportAskSessionEntries([session]);
+        } else {
+            await exportAskSessionEntries(recentSessions);
         }
     }
 
@@ -1116,38 +1134,90 @@ export function createAskPage(app) {
         }
     }
 
-    async function deleteCurrentSession() {
-        const target = sessionCtrl.getSession();
-        if (!store || !target?.id || deleting) return;
+    function resolveKnownSessionById(id) {
+        const cleanId = String(id || '').trim();
+        if (!cleanId) return null;
+        const current = sessionCtrl.getSession();
+        const fromRecent = sessionCtrl.getRecentSessions().find(s => s?.id === cleanId) || null;
+        if (fromRecent) return fromRecent;
+        if (current?.id === cleanId) return current;
+        return { id: cleanId, title: '' };
+    }
+
+    async function deleteAskSessionsByIds(rawIds) {
+        if (!store || deleting || archiving) return;
+        const ids = [...new Set((Array.isArray(rawIds) ? rawIds : [rawIds]).map(id => String(id || '').trim()).filter(Boolean))];
+        if (!ids.length) return;
+        const targets = ids.map(resolveKnownSessionById).filter(Boolean);
+        if (!targets.length) return;
+
         deleting = true;
         paintHead();
         try {
+            const isBulk = targets.length > 1;
             const confirmed = await confirmDialog(app.layer || el, {
-                title: i18n('Delete conversation'),
-                message: i18nFormat('Delete "${0}"? This cannot be undone.', target.title || i18n('New conversation')),
+                title: isBulk ? i18n('Delete conversations') : i18n('Delete conversation'),
+                message: isBulk
+                    ? i18nFormat('Delete ${0} selected conversation(s)? This cannot be undone.', targets.length)
+                    : i18nFormat('Delete "${0}"? This cannot be undone.', targets[0].title || i18n('New conversation')),
                 okLabel: i18n('Delete'),
                 danger: true,
             });
             if (!confirmed) return;
 
-            const id = target.id;
-            const sOpts = scopeOf(target);
-            activeRunForSession(id)?.abort?.abort();
-            await store.remove(id, sOpts);
-            sessionCtrl.deleteSessionScope(id);
-            sessionCtrl.setRecentSessions(sessionCtrl.getRecentSessions().filter(s => s.id !== id));
-            if (sessionCtrl.getSession()?.id === id) {
+            const idSet = new Set(targets.map(t => t.id));
+            for (const id of idSet) {
+                activeRunForSession(id)?.abort?.abort();
+                app.dismissBackgroundNotification?.(`ask:${id}`);
+            }
+
+            const byScope = new Map();
+            for (const entry of targets) {
+                const sOpts = scopeOf(entry);
+                const sKey = scopeKey(sOpts);
+                let bucket = byScope.get(sKey);
+                if (!bucket) {
+                    bucket = { scopeOpts: sOpts, ids: [] };
+                    byScope.set(sKey, bucket);
+                }
+                bucket.ids.push(entry.id);
+            }
+
+            for (const bucket of byScope.values()) {
+                if (bucket.ids.length > 1 && typeof store.removeMany === 'function') {
+                    await store.removeMany(bucket.ids, bucket.scopeOpts);
+                } else {
+                    for (const id of bucket.ids) {
+                        await store.remove(id, bucket.scopeOpts);
+                    }
+                }
+            }
+
+            for (const id of idSet) {
+                sessionCtrl.deleteSessionScope(id);
+            }
+            sessionCtrl.setRecentSessions(sessionCtrl.getRecentSessions().filter(s => !idSet.has(s.id)));
+            const activeRemoved = Boolean(sessionCtrl.getSession()?.id && idSet.has(sessionCtrl.getSession().id));
+            if (activeRemoved) {
                 sessionCtrl.resetSelection();
             }
             paintHead();
-            paintBody({ scroll: 'bottom' });
-            app.toast(i18n('Conversation deleted'));
+            if (activeRemoved) {
+                paintBody({ scroll: 'bottom' });
+            }
+            app.toast(isBulk ? i18nFormat('Deleted ${0} conversation(s)', targets.length) : i18n('Conversation deleted'));
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
         } finally {
             deleting = false;
             paintHead();
         }
+    }
+
+    async function deleteCurrentSession() {
+        const target = sessionCtrl.getSession();
+        if (!target?.id) return;
+        await deleteAskSessionsByIds([target.id]);
     }
 
     function historyMenu(recent) {
@@ -1195,7 +1265,25 @@ export function createAskPage(app) {
                     }
                 }
             },
-            { ariaLabel: i18n('Earlier chats'), className: 'wb-chat-hist' },
+            {
+                ariaLabel: i18n('Earlier chats'),
+                className: 'wb-chat-hist',
+                actions: store ? {
+                    canDelete: (item) => Boolean(!deleting && !archiving && item?.value),
+                    deleteButtonTitle: i18n('Delete conversation'),
+                    bulkDeleteButtonTitle: i18n('Delete'),
+                    bulkExportButtonTitle: i18n('Export'),
+                    selectAllTitle: i18n('Select all'),
+                    selectedLabel: i18n('Selected'),
+                    clearSelectionLabel: i18n('Clear selection'),
+                    onDelete: (item) => deleteAskSessionsByIds([item.value]),
+                    onBulkDelete: (items) => deleteAskSessionsByIds(items.map(it => it.value)),
+                    onBulkExport: (items) => {
+                        const entries = items.map(it => resolveKnownSessionById(it.value)).filter(Boolean);
+                        return exportAskSessionEntries(entries);
+                    },
+                } : null,
+            },
         );
         historySelectControl = sel;
         return sel;
