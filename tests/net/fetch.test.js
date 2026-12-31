@@ -411,6 +411,47 @@ describe('src/net/fetch unified HTTP/2 + HTTP/1.1 outbound engine', () => {
             await expect(lukerFetch(`http://127.0.0.1:${portB}/dest`, {
                 trustPolicy: 'untrusted',
             })).rejects.toThrow(/Blocked request to private IP address/);
+
+            // Hosts that fail local DNS lookup (including >253-octet names rejected by libc before any
+            // Fake-IP resolver) still route through an active HTTP proxy, and fail closed once direct.
+            const proxyOnlyUrls = [];
+            const proxyOnlyServer = http.createServer((req, res) => {
+                proxyOnlyUrls.push(req.url);
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ proxied: true }));
+            });
+            const proxyOnlyPort = await listen(proxyOnlyServer);
+            const locallyUnresolvableHost = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.invalid`;
+            try {
+                initRequestProxy({
+                    enabled: true,
+                    url: `http://127.0.0.1:${proxyOnlyPort}`,
+                    bypass: [],
+                    enableKeepAlive: false,
+                    privateRequestFilterEnabled: false,
+                    quiet: true,
+                });
+                const proxiedResp = await lukerFetch(`http://${locallyUnresolvableHost}/asset.json`, {
+                    trustPolicy: 'untrusted',
+                });
+                expect(proxiedResp.status).toBe(200);
+                expect(await proxiedResp.json()).toEqual({ proxied: true });
+                expect(proxyOnlyUrls).toEqual([`http://${locallyUnresolvableHost}/asset.json`]);
+
+                initRequestProxy({
+                    enabled: false,
+                    url: '',
+                    bypass: [],
+                    enableKeepAlive: false,
+                    privateRequestFilterEnabled: false,
+                    quiet: true,
+                });
+                await expect(lukerFetch(`http://${locallyUnresolvableHost}/asset.json`, {
+                    trustPolicy: 'untrusted',
+                })).rejects.toThrow(`Unable to resolve host: ${locallyUnresolvableHost}`);
+            } finally {
+                await closeServer(proxyOnlyServer);
+            }
         } finally {
             await closeServer(serverA);
             await closeServer(serverB);
