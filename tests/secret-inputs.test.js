@@ -3,7 +3,9 @@ import { describe, expect, jest, test } from '@jest/globals';
 import {
     HOST_SECRET_PREFIX,
     SECRET_KEYS,
+    buildSecretManagerViewModel,
     buildSecretSummaryEntries,
+    collectSecretProfileUsages,
     executeSecretDeleteCommand,
     executeSecretWriteCommand,
     findSecretLabelById,
@@ -13,6 +15,7 @@ import {
     getHostSecretKey,
     isHostSecretKey,
     isValidSecretKey,
+    shouldReconnectMainApiAfterSecretDeletion,
 } from '../public/scripts/lib/secrets-core.js';
 
 describe('secret value masking, JSON redaction, and host-scoped lookup', () => {
@@ -209,5 +212,145 @@ describe('/secret-write and /secret-delete protocol logic', () => {
             key: SECRET_KEYS.OPENAI,
         });
         expect(deleteSecret).toHaveBeenCalledWith(SECRET_KEYS.OPENAI, 'oai-ref-1');
+    });
+});
+
+describe('Secret Key Manager view model, profile usage tracking, and reconnect decisions', () => {
+    const sampleState = {
+        [SECRET_KEYS.OPENAI]: [
+            { id: 'oai-active', label: 'OpenAI Main', value: 'sk-openai-main-111', active: true },
+            { id: 'oai-profile', label: 'OpenAI Aux', value: 'sk-openai-aux-222', active: false },
+            { id: 'oai-orphan', label: 'Old Duplicate', value: 'sk-openai-old-333', active: false },
+        ],
+        [SECRET_KEYS.CUSTOM]: [
+            { id: 'cust-1', label: 'Relay One', value: 'sk-custom-relay-444', active: true },
+            { id: 'cust-unused', label: '', value: 'sk-custom-unused-555', active: false },
+        ],
+        [SECRET_KEYS.ELEVENLABS]: [
+            { id: 'xi-1', label: 'Voice Key', value: 'xi-secret-voice-666', active: true },
+        ],
+    };
+
+    const sampleProfiles = [
+        { id: 'p1', name: 'GPT-5 Aux', mode: 'cc', api: 'openai', 'secret-id': 'oai-profile' },
+        {
+            id: 'p2',
+            name: 'Managed Relay',
+            mode: 'cc',
+            api: 'custom',
+            'custom-connection': {
+                credential: { mode: 'reference', key: SECRET_KEYS.OPENAI, id: 'oai-profile' },
+            },
+        },
+        { id: 'p3', name: 'Embed OpenAI', mode: 'embed', source: 'openai', 'secret-id': 'oai-active' },
+    ];
+
+    test('collectSecretProfileUsages deduplicates profile references across secret-id and custom-connection', () => {
+        const { usageBySecretId, customBound } = collectSecretProfileUsages(
+            sampleProfiles,
+            { mode: 'reference', key: SECRET_KEYS.OPENAI, id: 'oai-profile' },
+        );
+        expect(usageBySecretId.get('oai-profile')).toEqual(['GPT-5 Aux', 'Managed Relay']);
+        expect(usageBySecretId.get('oai-active')).toEqual(['Embed OpenAI']);
+        expect(usageBySecretId.has('oai-orphan')).toBe(false);
+        expect(customBound).toEqual({ key: SECRET_KEYS.OPENAI, id: 'oai-profile' });
+    });
+
+    test('buildSecretManagerViewModel computes current/all scopes, search filter, unused items, and managed Custom selection', () => {
+        const friendly = {
+            [SECRET_KEYS.OPENAI]: 'OpenAI',
+            [SECRET_KEYS.CUSTOM]: 'Custom (OpenAI-compatible)',
+            [SECRET_KEYS.ELEVENLABS]: 'ElevenLabs TTS',
+        };
+        const resolveName = (k) => friendly[k] || k;
+
+        // Current provider scope on OpenAI identifies only truly unused keys
+        const currentVm = buildSecretManagerViewModel({
+            secretState: sampleState,
+            scopeKey: SECRET_KEYS.OPENAI,
+            viewScope: 'current',
+            profiles: sampleProfiles,
+            resolveProviderName: resolveName,
+        });
+        expect(currentVm.effectiveViewScope).toBe('current');
+        expect(currentVm.totalAllCount).toBe(6);
+        expect(currentVm.nonEmptyBucketCount).toBe(3);
+        expect(currentVm.currentScopeCount).toBe(3);
+        expect(currentVm.groups).toHaveLength(1);
+        expect(currentVm.unusedVisibleItems.map(i => i.id)).toEqual(['oai-orphan']);
+        expect(currentVm.visibleItems.find(i => i.id === 'oai-active')?.isSelected).toBe(true);
+        expect(currentVm.visibleItems.find(i => i.id === 'oai-profile')?.usedByProfiles).toEqual(['GPT-5 Aux', 'Managed Relay']);
+
+        // Managed Custom connection highlights customBound credential instead of raw bucket active flag
+        const managedCustomVm = buildSecretManagerViewModel({
+            secretState: sampleState,
+            scopeKey: SECRET_KEYS.CUSTOM,
+            viewScope: 'all',
+            profiles: sampleProfiles,
+            isManagedCustomActive: true,
+            customActiveCredential: { mode: 'reference', key: SECRET_KEYS.OPENAI, id: 'oai-profile' },
+            customCredentialKeys: [SECRET_KEYS.OPENAI, SECRET_KEYS.CUSTOM],
+            resolveProviderName: resolveName,
+        });
+        // Scope key bucket comes first in 'all' view
+        expect(managedCustomVm.groups[0].key).toBe(SECRET_KEYS.CUSTOM);
+        const cust1 = managedCustomVm.visibleItems.find(i => i.id === 'cust-1');
+        const oaiBound = managedCustomVm.visibleItems.find(i => i.id === 'oai-profile');
+        const xi1 = managedCustomVm.visibleItems.find(i => i.id === 'xi-1');
+        expect(cust1?.isSelected).toBe(false);
+        expect(cust1?.selectAction).toBe('bind-custom');
+        expect(oaiBound?.isSelected).toBe(true);
+        expect(oaiBound?.isCustomBound).toBe(true);
+        // Non-chat-completion bucket in 'all' view still rotates its own bucket
+        expect(xi1?.selectAction).toBe('rotate');
+
+        // Search filters across profile names, labels, masked suffixes, and provider names
+        const filteredVm = buildSecretManagerViewModel({
+            secretState: sampleState,
+            scopeKey: null,
+            viewScope: 'all',
+            searchQuery: 'managed relay',
+            profiles: sampleProfiles,
+            resolveProviderName: resolveName,
+        });
+        expect(filteredVm.visibleItems.map(i => i.id)).toEqual(['oai-profile']);
+    });
+
+    test('shouldReconnectMainApiAfterSecretDeletion avoids spurious reconnects when deleting inactive or unrelated keys', () => {
+        // Deleting an unused key in the active bucket leaves active ID unchanged -> no reconnect
+        expect(shouldReconnectMainApiAfterSecretDeletion({
+            deletedItems: [{ key: SECRET_KEYS.OPENAI, id: 'oai-orphan' }],
+            mainApiKey: SECRET_KEYS.OPENAI,
+            previousActiveId: 'oai-active',
+            nextActiveId: 'oai-active',
+            customBound: null,
+        })).toEqual({
+            shouldReconnectMainApi: false,
+            deletedActiveCustomBinding: false,
+        });
+
+        // Deleting the active key in the current main API bucket -> reconnect once
+        expect(shouldReconnectMainApiAfterSecretDeletion({
+            deletedItems: [{ key: SECRET_KEYS.OPENAI, id: 'oai-active' }],
+            mainApiKey: SECRET_KEYS.OPENAI,
+            previousActiveId: 'oai-active',
+            nextActiveId: 'oai-profile',
+            customBound: null,
+        })).toEqual({
+            shouldReconnectMainApi: true,
+            deletedActiveCustomBinding: false,
+        });
+
+        // Deleting the key currently bound to managed Custom connection -> flags custom unbind + reconnect
+        expect(shouldReconnectMainApiAfterSecretDeletion({
+            deletedItems: [{ key: SECRET_KEYS.OPENAI, id: 'oai-profile' }],
+            mainApiKey: SECRET_KEYS.OPENAI,
+            previousActiveId: 'oai-active',
+            nextActiveId: 'oai-active',
+            customBound: { key: SECRET_KEYS.OPENAI, id: 'oai-profile' },
+        })).toEqual({
+            shouldReconnectMainApi: true,
+            deletedActiveCustomBinding: true,
+        });
     });
 });

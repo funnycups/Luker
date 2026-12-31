@@ -67,7 +67,7 @@ For quickly finding where an API lives, the context object groups related APIs i
 | `context.chatWorldInfo` | `getNames`, `setSelection`, `globalSelection` |
 | `context.openai` | `proxies`, `ZAI_ENDPOINT`, `stripPresetConnectionFields` |
 | `context.textCompletion` | `types` |
-| `context.secrets` | `KEYS`, `state` |
+| `context.secrets` | `KEYS`, `state`, `openManager` |
 | `context.lib` | `DOMPurify`, `lodash`, `DiffMatchPatch`, `showdown`, `yaml` |
 
 ## API Differences from SillyTavern

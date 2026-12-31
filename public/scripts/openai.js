@@ -11644,7 +11644,27 @@ function initCustomProviderSetup() {
     eventSource.on(event_types.CUSTOM_PROVIDER_REGISTRY_CHANGED, renderCustomProviderSetup);
     eventSource.on(event_types.SETTINGS_LOADED_AFTER, renderCustomProviderSetup);
     eventSource.on(event_types.SECRET_WRITTEN, renderCustomProviderSetup);
-    eventSource.on(event_types.SECRET_DELETED, renderCustomProviderSetup);
+    eventSource.on(event_types.SECRET_EDITED, renderCustomProviderSetup);
+    eventSource.on(event_types.SECRET_ROTATED, renderCustomProviderSetup);
+    eventSource.on(event_types.SECRET_DELETED, () => {
+        const active = oai_settings.custom_provider_state?.active;
+        const cred = active?.credential;
+        const missingReference = cred?.mode === 'reference'
+            && (!Array.isArray(secret_state[cred.key]) || !secret_state[cred.key].some(item => item.id === cred.id));
+        const missingLegacy = cred?.mode === 'legacy-custom'
+            && cred.id
+            && (!Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) || !secret_state[SECRET_KEYS.CUSTOM].some(item => item.id === cred.id));
+        if (active && (missingReference || missingLegacy)) {
+            const fallbackMode = active.auth?.mode === 'none' ? 'none' : 'unbound';
+            active.credential = validateCustomSnapshot({
+                ...captureCurrentCustomConnection(),
+                credential: { mode: fallbackMode },
+            }).credential;
+            customConnectionChanged('edit', { invalidateStatus: true });
+            return;
+        }
+        renderCustomProviderSetup();
+    });
     eventSource.on(event_types.CHATCOMPLETION_SOURCE_CHANGED, renderCustomProviderSetup);
     renderCustomProviderSetup();
 }

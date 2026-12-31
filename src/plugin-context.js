@@ -1005,6 +1005,13 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
             const { userRoot, handle } = assertOwnerRoot(owner, 'secrets.delete');
             return runGatedWrite({ userRoot, handle }, () => new SecretManager(owner.directories).deleteSecret(key, id));
         },
+        async deleteMany(owner, items) {
+            const { userRoot, handle } = assertOwnerRoot(owner, 'secrets.deleteMany');
+            if (!Array.isArray(items)) {
+                throw new TypeError('secrets.deleteMany requires an array of { key, id } items.');
+            }
+            return runGatedWrite({ userRoot, handle }, () => new SecretManager(owner.directories).deleteSecrets(items));
+        },
         async rotate(owner, key, id) {
             const { userRoot, handle } = assertOwnerRoot(owner, 'secrets.rotate');
             return runGatedWrite({ userRoot, handle }, () => new SecretManager(owner.directories).rotateSecret(key, id));

@@ -275,33 +275,74 @@ export class SecretManager {
      * @param {string?} id Secret ID to delete
      */
     deleteSecret(key, id) {
+        this.deleteSecrets([{ key, id }]);
+    }
+
+    /**
+     * Atomically deletes multiple secrets across one or more secret keys in a single disk write.
+     * Preserves inactive-only buckets without promoting an inactive entry to global active default.
+     * @param {ReadonlyArray<{ key: string, id?: string | null }>} items
+     * @returns {{ deleted: number, affectedKeys: string[] }}
+     */
+    deleteSecrets(items) {
+        if (!Array.isArray(items)) {
+            throw new TypeError('deleteSecrets requires an array of { key, id } items.');
+        }
+        for (const entry of items) {
+            if (!entry || typeof entry !== 'object' || typeof entry.key !== 'string' || !entry.key.trim() || entry.key.trim() === SECRET_KEYS._MIGRATED) {
+                throw new TypeError('Each secret deletion item requires a valid non-empty key.');
+            }
+            if (entry.id !== undefined && entry.id !== null && typeof entry.id !== 'string') {
+                throw new TypeError('Secret deletion item id must be a string, null, or undefined.');
+            }
+        }
+
         assertSecretsWritable();
-        if (!fs.existsSync(this.filePath)) {
-            return;
+        if (items.length === 0 || !fs.existsSync(this.filePath)) {
+            return { deleted: 0, affectedKeys: [] };
         }
 
         const secrets = this._readSecretsFile();
+        /** @type {Map<string, boolean>} */
+        const hadActiveByKey = new Map();
+        /** @type {Set<string>} */
+        const affectedKeys = new Set();
+        let deleted = 0;
 
-        if (!this._validateSecretKey(secrets, key)) {
-            return;
+        for (const entry of items) {
+            const key = entry.key.trim();
+            const id = typeof entry.id === 'string' ? entry.id.trim() : null;
+            if (!this._validateSecretKey(secrets, key)) {
+                continue;
+            }
+            const secretArray = secrets[key];
+            if (!hadActiveByKey.has(key)) {
+                hadActiveByKey.set(key, secretArray.some(s => s.active));
+            }
+            const targetIndex = secretArray.findIndex(s => id ? s.id === id : s.active);
+            if (targetIndex !== -1) {
+                secretArray.splice(targetIndex, 1);
+                deleted += 1;
+                affectedKeys.add(key);
+            }
         }
 
-        const secretArray = secrets[key];
-        const targetIndex = secretArray.findIndex(s => id ? s.id === id : s.active);
-
-        if (targetIndex !== -1) {
-            secretArray.splice(targetIndex, 1);
+        if (deleted > 0) {
+            for (const key of affectedKeys) {
+                const secretArray = secrets[key];
+                if (!Array.isArray(secretArray) || secretArray.length === 0) {
+                    delete secrets[key];
+                } else if (hadActiveByKey.get(key) && !secretArray.some(s => s.active)) {
+                    secretArray[0].active = true;
+                }
+            }
+            this._writeSecretsFile(secrets);
         }
 
-        if (secretArray.length && !secretArray.some(s => s.active)) {
-            secretArray[0].active = true;
-        }
-
-        if (secretArray.length === 0) {
-            delete secrets[key];
-        }
-
-        this._writeSecretsFile(secrets);
+        return {
+            deleted,
+            affectedKeys: [...affectedKeys],
+        };
     }
 
     /**
@@ -485,6 +526,16 @@ export function writeSecret(directories, key, value) {
  */
 export function deleteSecret(directories, key) {
     return new SecretManager(directories).deleteSecret(key, null);
+}
+
+/**
+ * Atomically deletes multiple secrets from the secrets file.
+ * @param {import('../users.js').UserDirectoryList} directories User directories
+ * @param {ReadonlyArray<{ key: string, id?: string | null }>} items Secrets to delete
+ * @returns {{ deleted: number, affectedKeys: string[] }}
+ */
+export function deleteSecrets(directories, items) {
+    return new SecretManager(directories).deleteSecrets(items);
 }
 
 /**

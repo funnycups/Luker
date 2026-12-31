@@ -1137,9 +1137,11 @@ describe.each([
             await expect(context.secrets.read(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI)).rejects.toThrow(TypeError);
             await expect(context.secrets.write(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI, 'sk-1')).rejects.toThrow(TypeError);
             await expect(context.secrets.delete(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI)).rejects.toThrow(TypeError);
+            await expect(context.secrets.deleteMany(/** @type {any} */ (badOwner), [])).rejects.toThrow(TypeError);
             await expect(context.secrets.rotate(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI, 'id-1')).rejects.toThrow(TypeError);
             await expect(context.secrets.rename(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI, 'id-1', 'lbl')).rejects.toThrow(TypeError);
         }
+        await expect(context.secrets.deleteMany(owner, /** @type {any} */ ('not-an-array'))).rejects.toThrow(TypeError);
 
         // getState returns all-null SecretStateMap without creating secrets.json or calling blocking fs.existsSync
         const existsSyncSpy = jest.spyOn(fs, 'existsSync');
@@ -1227,9 +1229,16 @@ describe.each([
         expect(dirtyEvents).toHaveLength(6);
 
         await context.secrets.delete(owner, SECRET_KEYS.OPENAI, idInactive);
-        await context.secrets.delete(owner, SECRET_KEYS.OPENAI, id1);
-        await context.secrets.delete(owner, 'custom_plugin_token', customId);
-        expect(dirtyEvents).toHaveLength(9);
+        expect(dirtyEvents).toHaveLength(7);
+        const batchOutcome = await context.secrets.deleteMany(owner, [
+            { key: SECRET_KEYS.OPENAI, id: id1 },
+            { key: 'custom_plugin_token', id: customId },
+        ]);
+        expect(batchOutcome).toEqual({
+            deleted: 2,
+            affectedKeys: [SECRET_KEYS.OPENAI, 'custom_plugin_token'],
+        });
+        expect(dirtyEvents).toHaveLength(8);
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI)).toBe('sk-second-654321');
         expect(await context.secrets.read(owner, 'custom_plugin_token')).toBe('');
     });

@@ -1,6 +1,8 @@
 import { DOMPurify, moment, sha256 } from '../lib.js';
 import { event_types, eventSource, getRequestHeaders, isRunningInLukerAndroidApp, isRunningInLukerHarmonyApp } from '../script.js';
-import { t } from './i18n.js';
+import { CUSTOM_CREDENTIAL_KEYS } from './custom-connection.js';
+import { t, translate } from './i18n.js';
+import { destroyLukerSelect, enhanceLukerSelect } from './lens-shared/select.js';
 import { chat_completion_sources, oai_settings, bindCustomCredential } from './openai.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
@@ -18,7 +20,9 @@ import { accountStorage } from './util/AccountStorage.js';
 import {
     HOST_SECRET_PREFIX,
     SECRET_KEYS,
+    buildSecretManagerViewModel,
     buildSecretSummaryEntries,
+    collectSecretProfileUsages,
     executeSecretDeleteCommand,
     executeSecretWriteCommand,
     findSecretLabelById,
@@ -27,6 +31,7 @@ import {
     getHostSecretKey,
     isHostSecretKey,
     isValidSecretKey,
+    shouldReconnectMainApiAfterSecretDeletion,
 } from './lib/secrets-core.js';
 
 export {
@@ -208,6 +213,10 @@ export function getSecretLabelById(id) {
     return findSecretLabelById(secret_state, id, t`[No label]`);
 }
 
+export function resolveProviderDisplayName(key) {
+    return FRIENDLY_NAMES[key] || (isHostSecretKey(key) ? t`Provider at ${key.slice(HOST_SECRET_PREFIX.length)}` : key);
+}
+
 export function updateSecretDisplay() {
     for (const [secret_key, input_selector] of Object.entries(INPUT_MAP)) {
         const validSecret = !!secret_state[secret_key];
@@ -222,6 +231,13 @@ export function updateSecretDisplay() {
         const keySecrets = Array.isArray(secret_state[key]) ? secret_state[key] : [];
         const entry = keySecrets.find(item => item.id === binding.id);
         $('#api_key_custom').attr('placeholder', entry ? `${t`Connection key saved`} (${entry.label || t`Unlabeled`})` : t`No connection key selected`);
+    }
+    for (const btn of document.querySelectorAll('.manage-api-keys[data-key]')) {
+        if (!(btn instanceof HTMLElement)) continue;
+        const btnKey = btn.dataset.key || '';
+        const count = btnKey && Array.isArray(secret_state[btnKey]) ? secret_state[btnKey].length : 0;
+        btn.dataset.secretCount = String(count);
+        btn.classList.toggle('has-saved-secrets', count > 0);
     }
 }
 
@@ -361,6 +377,25 @@ export async function writeSecret(key, value, label, { allowEmpty, activate = tr
     }
 }
 
+function captureMainSecretReconnectContext() {
+    const ctx = globalThis.Luker?.getContext?.();
+    const mainApiKey = resolveSecretKey();
+    const getActiveId = (k) => (k && Array.isArray(secret_state[k]) ? secret_state[k].find(s => s.active)?.id || '' : '');
+    const isManagedCustom = ctx?.mainApi === 'openai'
+        && oai_settings.chat_completion_source === chat_completion_sources.CUSTOM
+        && Boolean(oai_settings.custom_provider_state?.active);
+    const { customBound } = collectSecretProfileUsages(
+        [],
+        isManagedCustom ? oai_settings.custom_provider_state?.active?.credential : null,
+    );
+    return {
+        mainApiKey,
+        previousActiveId: getActiveId(mainApiKey),
+        customBound,
+        getActiveId,
+    };
+}
+
 /**
  * Deletes a secret value from the server.
  * @param {string} key Secret key
@@ -368,20 +403,101 @@ export async function writeSecret(key, value, label, { allowEmpty, activate = tr
  */
 export async function deleteSecret(key, id) {
     try {
+        const reconnectCtx = captureMainSecretReconnectContext();
+        const resolvedId = id || (Array.isArray(secret_state[key]) ? secret_state[key].find(s => s.active)?.id || '' : '');
         const response = await fetch('/api/secrets/delete', {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({ key, id }),
         });
 
-        if (response.ok) {
-            await readSecretState();
-            // Force reconnection to the API with the new key
+        if (!response.ok) {
+            const payload = await response.json().catch(() => null);
+            const detail = typeof payload?.message === 'string' && payload.message.trim()
+                ? payload.message.trim()
+                : `HTTP ${response.status}`;
+            toastr.error(t`Failed to delete secret (${detail}).`);
+            return;
+        }
+
+        await readSecretState();
+        await eventSource.emit(event_types.SECRET_DELETED, key);
+        const { shouldReconnectMainApi } = shouldReconnectMainApiAfterSecretDeletion({
+            deletedItems: [{ key, id: resolvedId }],
+            mainApiKey: reconnectCtx.mainApiKey,
+            previousActiveId: reconnectCtx.previousActiveId,
+            nextActiveId: reconnectCtx.getActiveId(reconnectCtx.mainApiKey),
+            customBound: reconnectCtx.customBound,
+        });
+        if (shouldReconnectMainApi) {
             $('#main_api').trigger('change');
-            await eventSource.emit(event_types.SECRET_DELETED, key);
         }
     } catch (error) {
         console.error(`Could not delete secret value: ${key}`, error);
+        toastr.error(t`Failed to delete secret.`);
+    }
+}
+
+/**
+ * Atomically deletes multiple secrets across one or more secret buckets.
+ * @param {ReadonlyArray<{ key: string, id: string }>} items
+ * @returns {Promise<{ ok: boolean, deleted: number, affectedKeys: string[] }>}
+ */
+export async function deleteSecrets(items) {
+    const normalized = Array.isArray(items)
+        ? items
+            .map(item => ({
+                key: String(item?.key ?? '').trim(),
+                id: String(item?.id ?? '').trim(),
+            }))
+            .filter(item => item.key && item.id)
+        : [];
+    if (normalized.length === 0) {
+        return { ok: true, deleted: 0, affectedKeys: [] };
+    }
+
+    try {
+        const reconnectCtx = captureMainSecretReconnectContext();
+        const response = await fetch('/api/secrets/delete-batch', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ items: normalized }),
+        });
+
+        if (!response.ok) {
+            const payload = await response.json().catch(() => null);
+            const detail = typeof payload?.message === 'string' && payload.message.trim()
+                ? payload.message.trim()
+                : (typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : `HTTP ${response.status}`);
+            toastr.error(t`Failed to delete selected secrets (${detail}).`);
+            return { ok: false, deleted: 0, affectedKeys: [] };
+        }
+
+        const outcome = await response.json();
+        const affectedKeys = Array.isArray(outcome?.affectedKeys) ? outcome.affectedKeys : [];
+        const deleted = Number(outcome?.deleted) || 0;
+
+        await readSecretState();
+        for (const affectedKey of affectedKeys) {
+            await eventSource.emit(event_types.SECRET_DELETED, affectedKey);
+        }
+
+        const { shouldReconnectMainApi } = shouldReconnectMainApiAfterSecretDeletion({
+            deletedItems: normalized,
+            mainApiKey: reconnectCtx.mainApiKey,
+            previousActiveId: reconnectCtx.previousActiveId,
+            nextActiveId: reconnectCtx.getActiveId(reconnectCtx.mainApiKey),
+            customBound: reconnectCtx.customBound,
+        });
+        if (shouldReconnectMainApi) {
+            $('#main_api').trigger('change');
+        }
+
+        return { ok: true, deleted, affectedKeys };
+    } catch (error) {
+        console.error('Could not batch-delete secrets:', error);
+        toastr.error(t`Failed to delete selected secrets.`);
+        return { ok: false, deleted: 0, affectedKeys: [] };
     }
 }
 
@@ -666,28 +782,163 @@ function updateInputDataLists() {
 }
 
 /**
- * Opens the key manager dialog for a specific key.
- * @param {string} key Key for which to open the key manager dialog.
+ * Opens the Secret Key Manager modal.
+ * Pass a provider secret key to focus that provider (with one-click switching to all saved providers),
+ * or omit / pass null to open the global multi-provider manager directly.
+ * @param {string | null} [initialKey=null]
  */
-async function openKeyManagerDialog(key) {
-    const name = FRIENDLY_NAMES[key] || (isHostSecretKey(key) ? t`Provider at ${key.slice(HOST_SECRET_PREFIX.length)}` : key);
-    const template = $(await renderTemplateAsync('secretKeyManager', { name, key }));
-    template.find('button[data-action="add-secret"]').on('click', async function () {
+export async function openKeyManagerDialog(initialKey = null) {
+    const scopeKey = typeof initialKey === 'string' && initialKey.trim() && isValidSecretKey(initialKey.trim())
+        ? initialKey.trim()
+        : null;
+
+    const isManagedCustomContext = () => {
+        const ctx = globalThis.Luker?.getContext?.();
+        return ctx?.mainApi === 'openai'
+            && oai_settings.chat_completion_source === chat_completion_sources.CUSTOM
+            && Boolean(oai_settings.custom_provider_state?.active)
+            && oai_settings.custom_provider_state.active.auth?.mode !== 'none';
+    };
+
+    const readConnectionProfiles = () => {
+        const profiles = globalThis.Luker?.getContext?.()?.extensionSettings?.connectionManager?.profiles;
+        return Array.isArray(profiles) ? profiles : [];
+    };
+
+    const hasBoundForeignCustomSecret = (() => {
+        if (scopeKey !== SECRET_KEYS.CUSTOM || !isManagedCustomContext()) {
+            return false;
+        }
+        const customSecrets = Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
+        const cred = oai_settings.custom_provider_state?.active?.credential;
+        return customSecrets.length === 0
+            && cred?.mode === 'reference'
+            && Boolean(cred.key)
+            && cred.key !== SECRET_KEYS.CUSTOM;
+    })();
+
+    let viewScope = !scopeKey || hasBoundForeignCustomSecret ? 'all' : 'current';
+    let searchQuery = '';
+    /** @type {Set<string>} */
+    const checkedSet = new Set();
+    /** @type {string | null} */
+    let lastCheckedCompoundKey = null;
+    /** @type {ReturnType<typeof buildSecretManagerViewModel> | null} */
+    let currentVm = null;
+    let actionInFlight = false;
+
+    const initialTitle = scopeKey ? resolveProviderDisplayName(scopeKey) : translate('Manage API keys');
+    const template = $(await renderTemplateAsync('secretKeyManager', {
+        name: initialTitle,
+        key: scopeKey || '',
+    }));
+
+    const rootEl = template[0];
+    const titleEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="manager-title"]'));
+    const keyCodeEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="manager-key-code"]'));
+    const scopeTabsWrap = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="scope-tabs"]'));
+    const currentScopeTab = /** @type {HTMLButtonElement} */ (rootEl.querySelector('[data-action="switch-scope"][data-scope="current"]'));
+    const allScopeTab = /** @type {HTMLButtonElement} */ (rootEl.querySelector('[data-action="switch-scope"][data-scope="all"]'));
+    const addSecretBtn = /** @type {HTMLButtonElement} */ (rootEl.querySelector('button[data-action="add-secret"]'));
+    const toolbarEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="toolbar"]'));
+    const searchInputEl = /** @type {HTMLInputElement} */ (rootEl.querySelector('[data-role="search-input"]'));
+    const clearSearchBtn = /** @type {HTMLButtonElement} */ (rootEl.querySelector('button[data-action="clear-search"]'));
+    const selectAllCheckbox = /** @type {HTMLInputElement} */ (rootEl.querySelector('input[data-action="toggle-select-all"]'));
+    const selectUnusedBtn = /** @type {HTMLButtonElement} */ (rootEl.querySelector('button[data-action="select-unused"]'));
+    const selectedCountEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="selected-count"]'));
+    const bulkDeleteBtn = /** @type {HTMLButtonElement} */ (rootEl.querySelector('button[data-action="bulk-delete"]'));
+    const bulkDeleteLabelEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="bulk-delete-label"]'));
+    const listEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="list"]'));
+    const emptyStateEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="empty-state"]'));
+    const emptyTextEl = /** @type {HTMLElement} */ (rootEl.querySelector('[data-role="empty-text"]'));
+
+    async function promptAndAddSecret(explicitTargetKey = null) {
+        let targetKey = explicitTargetKey || (viewScope === 'current' && scopeKey ? scopeKey : scopeKey);
         let label = '';
+        let shouldActivate = true;
         let result = POPUP_RESULT.CANCELLED;
-        const value = await Popup.show.input(t`Add Secret`, t`Secret value (can be empty):`, '', {
-            customInputs: [{
+        let value = null;
+
+        const customInputs = [
+            {
                 id: 'newSecretLabel',
                 type: 'text',
                 label: t`Label (optional):`,
-            }],
-            onClose: popup => {
-                if (popup.result) {
-                    label = popup.inputResults.get('newSecretLabel').toString().trim();
-                    result = popup.result;
-                }
             },
-        });
+            {
+                id: 'newSecretActivate',
+                type: 'checkbox',
+                label: t`Set as active key immediately`,
+                defaultState: true,
+            },
+        ];
+
+        if (targetKey) {
+            value = await Popup.show.input(t`Add Secret`, t`Secret value (can be empty):`, '', {
+                customInputs,
+                onClose: popup => {
+                    if (popup.result) {
+                        label = String(popup.inputResults.get('newSecretLabel') ?? '').trim();
+                        shouldActivate = Boolean(popup.inputResults.get('newSecretActivate'));
+                        result = popup.result;
+                    }
+                },
+            });
+        } else {
+            const wrapper = document.createElement('div');
+            const heading = document.createElement('h3');
+            heading.textContent = translate('Add Secret');
+            const providerField = document.createElement('div');
+            providerField.className = 'secretKeyManagerProviderPickerField';
+            const providerLabel = document.createElement('label');
+            providerLabel.htmlFor = 'newSecretProviderKey';
+            providerLabel.textContent = translate('Provider');
+            const providerSelect = document.createElement('select');
+            providerSelect.id = 'newSecretProviderKey';
+            providerSelect.className = 'text_pole';
+
+            const providerEntries = Object.values(SECRET_KEYS)
+                .filter(k => k !== SECRET_KEYS._MIGRATED && isValidSecretKey(k))
+                .map(k => ({ key: k, name: resolveProviderDisplayName(k) }))
+                .sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+            for (const entry of providerEntries) {
+                providerSelect.add(new Option(`${entry.name} (${entry.key})`, entry.key));
+            }
+            const activeResolved = resolveSecretKey();
+            if (activeResolved && providerEntries.some(e => e.key === activeResolved)) {
+                providerSelect.value = activeResolved;
+            }
+            providerField.append(providerLabel, providerSelect);
+
+            const valueHint = document.createElement('p');
+            valueHint.textContent = translate('Secret value (can be empty):');
+            wrapper.append(heading, providerField, valueHint);
+
+            let selectHandle = null;
+            const rawOutcome = await callGenericPopup(wrapper, POPUP_TYPE.INPUT, '', {
+                customInputs,
+                onOpen: () => {
+                    selectHandle = enhanceLukerSelect(providerSelect, { searchable: true });
+                },
+                onClose: popup => {
+                    targetKey = providerSelect.value;
+                    if (selectHandle) {
+                        destroyLukerSelect(providerSelect);
+                        selectHandle = null;
+                    }
+                    if (popup.result) {
+                        label = String(popup.inputResults.get('newSecretLabel') ?? '').trim();
+                        shouldActivate = Boolean(popup.inputResults.get('newSecretActivate'));
+                        result = popup.result;
+                    }
+                },
+            });
+            value = rawOutcome === '' ? '' : (rawOutcome ? String(rawOutcome) : null);
+        }
+
+        if (!targetKey || !isValidSecretKey(targetKey)) {
+            return;
+        }
         if (!value) {
             if (result !== POPUP_RESULT.AFFIRMATIVE) {
                 return;
@@ -697,71 +948,550 @@ async function openKeyManagerDialog(key) {
                 return;
             }
         }
-        await writeSecret(key, value, label, { allowEmpty: true });
-        await renderSecretsList();
+
+        const managedCustom = isManagedCustomContext()
+            && scopeKey === SECRET_KEYS.CUSTOM
+            && CUSTOM_CREDENTIAL_KEYS.includes(targetKey);
+        const writtenId = await writeSecret(targetKey, value ?? '', label, {
+            allowEmpty: true,
+            activate: managedCustom ? false : shouldActivate,
+        });
+        if (writtenId && managedCustom && shouldActivate) {
+            try {
+                await bindCustomCredential(targetKey, writtenId);
+            } catch (err) {
+                toastr.error(String(err?.message || err));
+            }
+        }
+        renderSecretsList();
+    }
+
+    async function activateSecretItem(item) {
+        if (actionInFlight || item.isSelected) {
+            return;
+        }
+        actionInFlight = true;
+        try {
+            if (item.selectAction === 'bind-custom') {
+                await bindCustomCredential(item.key, item.id);
+                const cred = oai_settings.custom_provider_state?.active?.credential;
+                const bound = cred?.mode === 'reference' && cred.key === item.key && cred.id === item.id;
+                if (!bound) {
+                    return;
+                }
+            } else {
+                await rotateSecret(item.key, item.id);
+            }
+            renderSecretsList();
+            toastr.success(t`Activated key "${item.label}".`);
+        } catch (err) {
+            toastr.error(String(err?.message || err));
+        } finally {
+            actionInFlight = false;
+        }
+    }
+
+    function pruneStaleSelections(vm) {
+        const existingKeys = new Set();
+        for (const [k, list] of Object.entries(secret_state || {})) {
+            if (!Array.isArray(list)) continue;
+            for (const entry of list) {
+                if (entry?.id) {
+                    existingKeys.add(`${k}::${entry.id}`);
+                }
+            }
+        }
+        for (const ck of [...checkedSet]) {
+            if (!existingKeys.has(ck)) {
+                checkedSet.delete(ck);
+            }
+        }
+        if (lastCheckedCompoundKey && !vm.visibleItems.some(i => i.compoundKey === lastCheckedCompoundKey)) {
+            lastCheckedCompoundKey = null;
+        }
+    }
+
+    function syncBulkToolbarState(vm) {
+        const visibleCompoundKeys = vm.visibleItems.map(i => i.compoundKey);
+        const visibleCheckedCount = visibleCompoundKeys.filter(ck => checkedSet.has(ck)).length;
+        const totalCheckedCount = checkedSet.size;
+
+        selectAllCheckbox.disabled = visibleCompoundKeys.length === 0;
+        selectAllCheckbox.checked = visibleCompoundKeys.length > 0 && visibleCheckedCount === visibleCompoundKeys.length;
+        selectAllCheckbox.indeterminate = visibleCheckedCount > 0 && visibleCheckedCount < visibleCompoundKeys.length;
+
+        const unusedCount = vm.unusedVisibleItems.length;
+        const allUnusedChecked = unusedCount > 0 && vm.unusedVisibleItems.every(i => checkedSet.has(i.compoundKey));
+        selectUnusedBtn.disabled = unusedCount === 0;
+        selectUnusedBtn.textContent = allUnusedChecked
+            ? t`Unselect unused (${unusedCount})`
+            : t`Select unused (${unusedCount})`;
+
+        selectedCountEl.textContent = totalCheckedCount > 0
+            ? t`${totalCheckedCount} selected`
+            : '';
+        bulkDeleteBtn.disabled = totalCheckedCount === 0 || actionInFlight;
+        bulkDeleteLabelEl.textContent = totalCheckedCount > 0
+            ? t`Delete selected (${totalCheckedCount})`
+            : translate('Delete selected');
+    }
+
+    function buildSecretItemElement(item) {
+        const isChecked = checkedSet.has(item.compoundKey);
+        const row = document.createElement('div');
+        row.className = `secretKeyManagerItem${item.isSelected ? ' active' : ''}${isChecked ? ' is-checked' : ''}`;
+        row.dataset.secretId = item.id;
+        row.dataset.secretKey = item.key;
+
+        const checkLabel = document.createElement('label');
+        checkLabel.className = 'secretKeyManagerItemCheck';
+        checkLabel.title = translate('Select for batch action');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'secretKeyManagerCheckbox';
+        checkbox.dataset.action = 'toggle-check';
+        checkbox.checked = isChecked;
+        checkbox.setAttribute('aria-label', item.label);
+        checkLabel.append(checkbox);
+
+        checkLabel.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (event.target !== checkbox) {
+                return;
+            }
+            const nextChecked = checkbox.checked;
+            if (event.shiftKey && lastCheckedCompoundKey && currentVm) {
+                const ordered = currentVm.visibleItems.map(entry => entry.compoundKey);
+                const fromIdx = ordered.indexOf(lastCheckedCompoundKey);
+                const toIdx = ordered.indexOf(item.compoundKey);
+                if (fromIdx !== -1 && toIdx !== -1) {
+                    const [start, end] = fromIdx < toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx];
+                    for (let idx = start; idx <= end; idx += 1) {
+                        if (nextChecked) checkedSet.add(ordered[idx]);
+                        else checkedSet.delete(ordered[idx]);
+                    }
+                    lastCheckedCompoundKey = item.compoundKey;
+                    renderSecretsList();
+                    return;
+                }
+            }
+            if (nextChecked) checkedSet.add(item.compoundKey);
+            else checkedSet.delete(item.compoundKey);
+            lastCheckedCompoundKey = item.compoundKey;
+            row.classList.toggle('is-checked', nextChecked);
+            if (currentVm) {
+                syncBulkToolbarState(currentVm);
+            }
+        });
+
+        const info = document.createElement('div');
+        info.className = 'secretKeyManagerItemInfo';
+        info.dataset.action = 'select-row';
+        info.tabIndex = 0;
+        info.setAttribute('role', 'button');
+        info.setAttribute('aria-pressed', String(item.isSelected));
+        if (!item.isSelected) {
+            info.title = translate('Click to use this key');
+        }
+
+        const header = document.createElement('div');
+        header.className = 'secretKeyManagerItemHeader';
+
+        const labelStrong = document.createElement('strong');
+        labelStrong.className = 'secretKeyManagerItemLabel';
+        labelStrong.textContent = item.label;
+        header.append(labelStrong);
+
+        if (item.maskedValue) {
+            const maskEl = document.createElement('code');
+            maskEl.className = 'secretKeyManagerItemMask';
+            maskEl.textContent = item.maskedValue;
+            header.append(maskEl);
+        }
+
+        if (item.isSelected) {
+            const badge = document.createElement('span');
+            badge.className = 'secretKeyManagerBadge is-active';
+            const checkIcon = document.createElement('i');
+            checkIcon.className = 'fa-solid fa-circle-check';
+            checkIcon.setAttribute('aria-hidden', 'true');
+            const badgeText = document.createElement('span');
+            badgeText.textContent = translate('Active');
+            badge.append(checkIcon, badgeText);
+            header.append(badge);
+        } else if (item.isBucketActive) {
+            const defaultBadge = document.createElement('span');
+            defaultBadge.className = 'secretKeyManagerBadge is-default';
+            defaultBadge.textContent = translate('Provider default');
+            header.append(defaultBadge);
+        }
+
+        const subtitle = document.createElement('div');
+        subtitle.className = 'secretKeyManagerItemSubtitle';
+        if (item.usedByProfiles.length > 0) {
+            for (const profileName of item.usedByProfiles) {
+                const tag = document.createElement('span');
+                tag.className = 'secretKeyManagerProfileTag';
+                const plugIcon = document.createElement('i');
+                plugIcon.className = 'fa-solid fa-plug';
+                plugIcon.setAttribute('aria-hidden', 'true');
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = profileName;
+                tag.append(plugIcon, nameSpan);
+                subtitle.append(tag);
+            }
+        } else if (item.isUnused) {
+            const unusedTag = document.createElement('span');
+            unusedTag.className = 'secretKeyManagerUnusedTag';
+            unusedTag.textContent = translate('Not linked to any connection');
+            subtitle.append(unusedTag);
+        }
+
+        info.append(header);
+        if (subtitle.childNodes.length > 0) {
+            info.append(subtitle);
+        }
+
+        info.addEventListener('click', () => {
+            void activateSecretItem(item);
+        });
+        info.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                void activateSecretItem(item);
+            }
+        });
+
+        const actions = document.createElement('div');
+        actions.className = 'secretKeyManagerItemActions';
+
+        if (!item.isSelected) {
+            const useBtn = document.createElement('button');
+            useBtn.type = 'button';
+            useBtn.className = 'menu_button menu_button_icon secretKeyManagerUseBtn';
+            useBtn.dataset.action = 'rotate-secret';
+            useBtn.dataset.id = item.id;
+            useBtn.title = translate('Use this key');
+            const useIcon = document.createElement('i');
+            useIcon.className = 'fa-fw fa-solid fa-check';
+            useIcon.setAttribute('aria-hidden', 'true');
+            const useSpan = document.createElement('span');
+            useSpan.textContent = translate('Use');
+            useBtn.append(useIcon, useSpan);
+            useBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                void activateSecretItem(item);
+            });
+            actions.append(useBtn);
+        }
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'menu_button menu_button_icon';
+        renameBtn.dataset.action = 'rename-secret';
+        renameBtn.dataset.id = item.id;
+        renameBtn.title = translate('Rename');
+        renameBtn.innerHTML = '<i class="fa-fw fa-solid fa-pen-to-square" aria-hidden="true"></i>';
+        renameBtn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            const nextLabel = await Popup.show.input(t`Rename Secret`, t`Enter new label for the secret:`, item.rawLabel || getLabel());
+            if (!nextLabel || !nextLabel.trim()) {
+                return;
+            }
+            await renameSecret(item.key, item.id, nextLabel.trim());
+            renderSecretsList();
+        });
+
+        const copyValBtn = document.createElement('button');
+        copyValBtn.type = 'button';
+        copyValBtn.className = 'menu_button menu_button_icon';
+        copyValBtn.dataset.action = 'copy-secret';
+        copyValBtn.dataset.id = item.id;
+        copyValBtn.title = translate('Copy secret value');
+        copyValBtn.innerHTML = '<i class="fa-fw fa-solid fa-copy" aria-hidden="true"></i>';
+        copyValBtn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            const secretValue = await findSecret(item.key, item.id);
+            if (secretValue === null) {
+                toastr.error(t`The key exposure might be disabled by the server config.`, t`Failed to copy secret value`);
+                return;
+            }
+            await copyText(secretValue);
+            toastr.info(t`Secret value copied to clipboard.`);
+        });
+
+        const copyIdBtn = document.createElement('button');
+        copyIdBtn.type = 'button';
+        copyIdBtn.className = 'menu_button menu_button_icon';
+        copyIdBtn.dataset.action = 'copy-id';
+        copyIdBtn.dataset.id = item.id;
+        copyIdBtn.title = translate('Copy ID');
+        copyIdBtn.innerHTML = '<i class="fa-fw fa-solid fa-fingerprint" aria-hidden="true"></i>';
+        copyIdBtn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            await copyText(item.id);
+            toastr.info(t`Secret ID copied to clipboard.`);
+        });
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'menu_button menu_button_icon secretKeyManagerDeleteSingleBtn';
+        deleteBtn.dataset.action = 'delete-secret';
+        deleteBtn.dataset.id = item.id;
+        deleteBtn.title = translate('Delete');
+        deleteBtn.innerHTML = '<i class="fa-fw fa-solid fa-trash-can" aria-hidden="true"></i>';
+        deleteBtn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            const usageWarning = item.usedByProfiles.length > 0
+                ? `<p><strong>${escapeHtml(t`Referenced by connections: ${item.usedByProfiles.join(', ')}`)}</strong></p>`
+                : '';
+            const confirmed = await Popup.show.confirm(
+                t`Delete Secret: ${escapeHtml(item.label)}`,
+                `<p>${escapeHtml(t`Are you sure you want to delete this secret? This action cannot be undone.`)}</p>${usageWarning}`,
+            );
+            if (!confirmed) {
+                return;
+            }
+            await deleteSecret(item.key, item.id);
+            checkedSet.delete(item.compoundKey);
+            renderSecretsList();
+        });
+
+        actions.append(renameBtn, copyValBtn, copyIdBtn, deleteBtn);
+        row.append(checkLabel, info, actions);
+        return row;
+    }
+
+    function renderSecretsList() {
+        const previousScrollTop = listEl.scrollTop;
+        const managedCustom = isManagedCustomContext();
+        const vm = buildSecretManagerViewModel({
+            secretState: secret_state,
+            scopeKey,
+            viewScope,
+            searchQuery,
+            profiles: readConnectionProfiles(),
+            customActiveCredential: managedCustom ? oai_settings.custom_provider_state?.active?.credential : null,
+            isManagedCustomActive: managedCustom,
+            customCredentialKeys: CUSTOM_CREDENTIAL_KEYS,
+            resolveProviderName: resolveProviderDisplayName,
+            noLabelFallback: t`[No label]`,
+        });
+        currentVm = vm;
+        pruneStaleSelections(vm);
+
+        // Update header & scope tabs
+        if (scopeKey) {
+            scopeTabsWrap.hidden = false;
+            currentScopeTab.textContent = t`Current provider (${vm.currentScopeCount})`;
+            allScopeTab.textContent = t`All providers (${vm.totalAllCount})`;
+            currentScopeTab.classList.toggle('is-active', vm.effectiveViewScope === 'current');
+            currentScopeTab.setAttribute('aria-selected', String(vm.effectiveViewScope === 'current'));
+            allScopeTab.classList.toggle('is-active', vm.effectiveViewScope === 'all');
+            allScopeTab.setAttribute('aria-selected', String(vm.effectiveViewScope === 'all'));
+            titleEl.textContent = vm.effectiveViewScope === 'current'
+                ? resolveProviderDisplayName(scopeKey)
+                : translate('Manage API keys');
+            keyCodeEl.hidden = vm.effectiveViewScope !== 'current';
+            keyCodeEl.textContent = scopeKey;
+        } else {
+            scopeTabsWrap.hidden = true;
+            titleEl.textContent = translate('Manage API keys');
+            keyCodeEl.hidden = true;
+        }
+
+        const hasAnySecretsInScope = vm.effectiveViewScope === 'current'
+            ? vm.currentScopeCount > 0
+            : vm.totalAllCount > 0;
+        toolbarEl.hidden = !hasAnySecretsInScope && !searchQuery;
+        clearSearchBtn.hidden = searchQuery.length === 0;
+        syncBulkToolbarState(vm);
+
+        const fragment = document.createDocumentFragment();
+        if (vm.effectiveViewScope === 'all') {
+            for (const group of vm.groups) {
+                const groupSection = document.createElement('section');
+                groupSection.className = 'secretKeyManagerGroup';
+                groupSection.dataset.providerKey = group.key;
+
+                const groupHeader = document.createElement('div');
+                groupHeader.className = 'secretKeyManagerGroupHeader';
+
+                const groupTitle = document.createElement('div');
+                groupTitle.className = 'secretKeyManagerGroupTitle';
+                const groupName = document.createElement('span');
+                groupName.className = 'secretKeyManagerGroupName';
+                groupName.textContent = group.providerName;
+                const groupCode = document.createElement('code');
+                groupCode.className = 'secretKeyManagerKeyCode';
+                groupCode.textContent = group.key;
+                const groupCount = document.createElement('span');
+                groupCount.className = 'secretKeyManagerGroupCount';
+                groupCount.textContent = String(group.items.length);
+                groupTitle.append(groupName, groupCode, groupCount);
+
+                const groupAddBtn = document.createElement('button');
+                groupAddBtn.type = 'button';
+                groupAddBtn.className = 'menu_button menu_button_icon secretKeyManagerGroupAddBtn';
+                groupAddBtn.dataset.action = 'add-group-secret';
+                groupAddBtn.dataset.key = group.key;
+                const plusIcon = document.createElement('i');
+                plusIcon.className = 'fa-solid fa-plus';
+                plusIcon.setAttribute('aria-hidden', 'true');
+                const addText = document.createElement('span');
+                addText.textContent = translate('Add');
+                groupAddBtn.append(plusIcon, addText);
+                groupAddBtn.addEventListener('click', () => {
+                    void promptAndAddSecret(group.key);
+                });
+
+                groupHeader.append(groupTitle, groupAddBtn);
+                groupSection.append(groupHeader);
+
+                for (const item of group.items) {
+                    groupSection.append(buildSecretItemElement(item));
+                }
+                fragment.append(groupSection);
+            }
+        } else {
+            for (const item of vm.visibleItems) {
+                fragment.append(buildSecretItemElement(item));
+            }
+        }
+
+        listEl.replaceChildren(fragment);
+        listEl.scrollTop = previousScrollTop;
+
+        const isEmpty = vm.visibleItems.length === 0;
+        emptyStateEl.style.display = isEmpty ? 'flex' : 'none';
+        if (isEmpty) {
+            emptyTextEl.textContent = searchQuery
+                ? translate('No matching keys found.')
+                : translate('No secrets saved.');
+        }
+    }
+
+    // Wire toolbar & header events
+    addSecretBtn.addEventListener('click', () => {
+        const targetKey = viewScope === 'current' && scopeKey ? scopeKey : null;
+        void promptAndAddSecret(targetKey);
     });
 
-    await renderSecretsList();
-    await callGenericPopup(template, POPUP_TYPE.TEXT, '', { wide: true, large: true, onOpen: scrollToActive });
+    currentScopeTab.addEventListener('click', () => {
+        if (viewScope === 'current') return;
+        viewScope = 'current';
+        renderSecretsList();
+    });
 
-    async function renderSecretsList() {
-        const secrets = Array.isArray(secret_state[key]) ? secret_state[key] : [];
-        const list = template.find('.secretKeyManagerList');
-        const previousScrollTop = list.scrollTop();
+    allScopeTab.addEventListener('click', () => {
+        if (viewScope === 'all') return;
+        viewScope = 'all';
+        renderSecretsList();
+    });
 
-        const emptyMessage = template.find('.secretKeyManagerListEmpty');
-        emptyMessage.toggle(secrets.length === 0);
+    searchInputEl.addEventListener('input', () => {
+        searchQuery = searchInputEl.value;
+        renderSecretsList();
+    });
 
-        const itemBlocks = [];
-        for (const secret of secrets) {
-            const itemTemplate = $(await renderTemplateAsync('secretKeyManagerListItem', secret));
-            itemTemplate.find('[data-action="copy-id"]').on('click', async function () {
-                await copyText(secret.id);
-                toastr.info(t`Secret ID copied to clipboard.`);
-            });
-            itemTemplate.find('button[data-action="rotate-secret"]').on('click', async function () {
-                await rotateSecret(key, secret.id);
-                await renderSecretsList();
-            });
-            itemTemplate.find('button[data-action="copy-secret"]').on('click', async function () {
-                const secretValue = await findSecret(key, secret.id);
-                if (secretValue === null) {
-                    toastr.error(t`The key exposure might be disabled by the server config.`, t`Failed to copy secret value`);
-                    return;
-                }
-                await copyText(secretValue);
-                toastr.info(t`Secret value copied to clipboard.`);
-            });
-            itemTemplate.find('button[data-action="rename-secret"]').on('click', async function () {
-                const label = await Popup.show.input(t`Rename Secret`, t`Enter new label for the secret:`, secret?.label || getLabel());
-                if (!label) {
-                    return;
-                }
-                await renameSecret(key, secret.id, label);
-                await renderSecretsList();
-            });
-            itemTemplate.find('button[data-action="delete-secret"]').on('click', async function () {
-                const confirm = await Popup.show.confirm(t`Delete Secret: ${escapeHtml(secret?.label)}`, t`Are you sure you want to delete this secret? This action cannot be undone.`);
-                if (!confirm) {
-                    return;
-                }
-                await deleteSecret(key, secret.id);
-                await renderSecretsList();
-            });
-            itemBlocks.push(itemTemplate);
+    clearSearchBtn.addEventListener('click', () => {
+        searchQuery = '';
+        searchInputEl.value = '';
+        renderSecretsList();
+        searchInputEl.focus();
+    });
+
+    selectAllCheckbox.addEventListener('change', () => {
+        if (!currentVm) return;
+        const shouldCheck = selectAllCheckbox.checked;
+        for (const item of currentVm.visibleItems) {
+            if (shouldCheck) checkedSet.add(item.compoundKey);
+            else checkedSet.delete(item.compoundKey);
         }
+        renderSecretsList();
+    });
 
-        list.empty().append(itemBlocks).scrollTop(previousScrollTop);
-    }
+    selectUnusedBtn.addEventListener('click', () => {
+        if (!currentVm || currentVm.unusedVisibleItems.length === 0) return;
+        const allUnusedChecked = currentVm.unusedVisibleItems.every(i => checkedSet.has(i.compoundKey));
+        for (const item of currentVm.unusedVisibleItems) {
+            if (allUnusedChecked) checkedSet.delete(item.compoundKey);
+            else checkedSet.add(item.compoundKey);
+        }
+        renderSecretsList();
+    });
+
+    bulkDeleteBtn.addEventListener('click', async () => {
+        if (actionInFlight || checkedSet.size === 0) return;
+
+        const fullVm = buildSecretManagerViewModel({
+            secretState: secret_state,
+            scopeKey: null,
+            viewScope: 'all',
+            profiles: readConnectionProfiles(),
+            customActiveCredential: isManagedCustomContext() ? oai_settings.custom_provider_state?.active?.credential : null,
+            isManagedCustomActive: isManagedCustomContext(),
+            customCredentialKeys: CUSTOM_CREDENTIAL_KEYS,
+            resolveProviderName: resolveProviderDisplayName,
+            noLabelFallback: t`[No label]`,
+        });
+        const itemByCompound = new Map(fullVm.visibleItems.map(i => [i.compoundKey, i]));
+        const targets = [];
+        let inUseCount = 0;
+        for (const ck of checkedSet) {
+            const sepIdx = ck.indexOf('::');
+            if (sepIdx <= 0) continue;
+            const key = ck.slice(0, sepIdx);
+            const id = ck.slice(sepIdx + 2);
+            if (!key || !id) continue;
+            targets.push({ key, id });
+            const matched = itemByCompound.get(ck);
+            if (matched && !matched.isUnused) {
+                inUseCount += 1;
+            }
+        }
+        if (targets.length === 0) return;
+
+        const warningParagraph = inUseCount > 0
+            ? `<p><strong>${escapeHtml(t`Warning: ${inUseCount} selected key(s) are currently active or referenced by saved connections.`)}</strong></p>`
+            : '';
+        const confirmed = await Popup.show.confirm(
+            t`Delete ${targets.length} selected keys?`,
+            `<p>${escapeHtml(t`Are you sure you want to permanently delete ${targets.length} selected key(s)? This action cannot be undone.`)}</p>${warningParagraph}`,
+            { danger: true },
+        );
+        if (!confirmed) return;
+
+        actionInFlight = true;
+        syncBulkToolbarState(currentVm || fullVm);
+        try {
+            const res = await deleteSecrets(targets);
+            if (res.ok) {
+                checkedSet.clear();
+                lastCheckedCompoundKey = null;
+                toastr.success(t`Deleted ${res.deleted} key(s).`);
+            }
+        } finally {
+            actionInFlight = false;
+            renderSecretsList();
+        }
+    });
 
     function scrollToActive() {
-        const list = template.find('.secretKeyManagerList');
-        const activeKey = list.find('.active');
-        if (activeKey.length > 0) {
-            const activeKeyScrollTop = activeKey.position().top + list.scrollTop() - list.height() / 2;
-            list.scrollTop(activeKeyScrollTop);
+        const activeKey = listEl.querySelector('.secretKeyManagerItem.active');
+        if (activeKey instanceof HTMLElement) {
+            const activeKeyScrollTop = activeKey.offsetTop - listEl.offsetTop - listEl.clientHeight / 2;
+            listEl.scrollTop = Math.max(0, activeKeyScrollTop);
         }
     }
+
+    renderSecretsList();
+    await callGenericPopup(template, POPUP_TYPE.TEXT, '', {
+        wide: true,
+        large: true,
+        closeOnBackdropClick: true,
+        onOpen: scrollToActive,
+    });
 }
 
 function registerSecretSlashCommands() {
@@ -1182,6 +1912,14 @@ export async function initSecrets() {
             const secretMatch = secrets.find(secret => secret.id === value);
             if (secretMatch) {
                 $(this).val('');
+                const isManagedCustom = key === SECRET_KEYS.CUSTOM
+                    && globalThis.Luker?.getContext?.()?.mainApi === 'openai'
+                    && oai_settings.chat_completion_source === chat_completion_sources.CUSTOM
+                    && Boolean(oai_settings.custom_provider_state?.active);
+                if (isManagedCustom) {
+                    void bindCustomCredential(key, secretMatch.id).catch(err => toastr.error(String(err?.message || err)));
+                    return;
+                }
                 return rotateSecret(key, secretMatch.id);
             }
         }

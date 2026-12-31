@@ -9,6 +9,7 @@ import {
     SecretResolutionError,
     allowKeysExposure,
     deleteSecret,
+    deleteSecrets,
     getAllSecrets,
     getHostSecretKey,
     isKeysExposureAllowed,
@@ -33,6 +34,7 @@ export {
     SecretResolutionError,
     allowKeysExposure,
     deleteSecret,
+    deleteSecrets,
     getAllSecrets,
     getHostSecretKey,
     isKeysExposureAllowed,
@@ -147,6 +149,38 @@ router.post('/delete', (request, response) => {
             return response.status(503).send({ error: 'storage_read_only', message: error.message });
         }
         console.error('Error deleting secret:', error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/delete-batch', (request, response) => {
+    try {
+        const { items } = request.body || {};
+        if (!Array.isArray(items)) {
+            return response.status(400).send({ error: 'items must be an array of { key, id } objects.' });
+        }
+
+        const normalized = [];
+        for (const item of items) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                return response.status(400).send({ error: 'Each item must be an object with non-empty key and id.' });
+            }
+            const key = typeof item.key === 'string' ? item.key.trim() : '';
+            const id = typeof item.id === 'string' ? item.id.trim() : '';
+            if (!key || key === SECRET_KEYS._MIGRATED || !id) {
+                return response.status(400).send({ error: 'Each item requires a valid non-empty key and id.' });
+            }
+            normalized.push({ key, id });
+        }
+
+        const manager = new SecretManager(request.user.directories);
+        const outcome = manager.deleteSecrets(normalized);
+        return response.send(outcome);
+    } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: error.message });
+        }
+        console.error('Error batch-deleting secrets:', error);
         return response.sendStatus(500);
     }
 });

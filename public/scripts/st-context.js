@@ -384,7 +384,7 @@ import {
     getActiveActivities,
     subscribeActivityGuard,
 } from './activity-guard.js';
-import { SECRET_KEYS, secret_state } from './secrets.js';
+import { SECRET_KEYS, openKeyManagerDialog, secret_state } from './secrets.js';
 import { EmbeddingService } from './embedding-service.js';
 import { accountsEnabled, currentUser } from './user.js';
 import * as LIB_BUNDLE from '../lib.js';
@@ -3458,6 +3458,7 @@ export function getContext() {
         secrets: {
             KEYS: SECRET_KEYS,
             get state() { return secret_state; },
+            openManager: (key = null) => openKeyManagerDialog(key),
         },
         lib: {
             DOMPurify: LIB_BUNDLE.DOMPurify,

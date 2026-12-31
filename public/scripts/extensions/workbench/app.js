@@ -692,6 +692,8 @@ export function mountWorkbench({
             win.collapse();
             return activeSource.openPlugDrawer?.(mode, profileId) ?? activeSource.openConnectionManagerDrawer?.(mode) ?? false;
         },
+        openSecretManager: (secretKey = null) => activeSource.openSecretManager?.(secretKey) ?? Promise.resolve(false),
+        listSavedSecrets: (secretKey) => activeSource.listSavedSecrets?.(secretKey) || [],
         openUserSettingsNotifications: () => {
             win.collapse();
             return activeSource.openUserSettingsNotifications?.() ?? false;

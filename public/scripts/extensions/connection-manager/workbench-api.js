@@ -26,6 +26,7 @@ import {
     resolveLegacyCustomConnection,
 } from '../../custom-providers.js';
 import { getNanoGptDefaultApiUrl } from '../../lib/provider-host-config.js';
+import { formatSecretSummaryLabel } from '../../lib/secrets-core.js';
 
 export { resolveLegacyProxyEntry };
 
@@ -787,6 +788,9 @@ function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
         : (typeof spec.apiKey === 'string'
             ? spec.apiKey.trim()
             : String(spec.apiKey ?? '').trim());
+    const requestedSecretId = usesPlan || apiKey
+        ? ''
+        : String(spec.secretId ?? '').trim();
     const model = String(spec.model ?? '').trim();
     const assignAs = String(spec.assignAs || 'none').trim() || 'none';
     if (!['none', 'main', 'auxiliary'].includes(assignAs)) {
@@ -805,7 +809,18 @@ function validateQuickProfileSpec(spec, cm, getQuickProviderCatalog) {
 
     return {
         ok: true,
-        value: { mode, name, source, provider, apiUrl, apiKey, model, assignAs, advanced: advancedCheck.value },
+        value: {
+            mode,
+            name,
+            source,
+            provider,
+            apiUrl,
+            apiKey,
+            requestedSecretId,
+            model,
+            assignAs,
+            advanced: advancedCheck.value,
+        },
     };
 }
 
@@ -821,6 +836,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         getSettings,
         saveSettings,
         writeSecret,
+        getSecretState = () => globalThis.Luker?.getContext?.()?.secrets?.state || {},
         SECRET_KEYS = DEFAULT_SECRET_KEYS,
         applySelectedMainProfile,
         deleteConnectionProfile,
@@ -844,6 +860,35 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
     function getQuickProviderCatalog(mode) {
         return buildQuickCatalog(String(mode || '').trim(), SECRET_KEYS, getNanoGptDefaultUrl);
+    }
+
+    function listSavedSecrets(secretKey) {
+        const normalizedKey = String(secretKey || '').trim();
+        if (!normalizedKey) return [];
+        const state = typeof getSecretState === 'function' ? getSecretState() : null;
+        const list = state && typeof state === 'object' && Object.hasOwn(state, normalizedKey) && Array.isArray(state[normalizedKey])
+            ? state[normalizedKey]
+            : [];
+        return list
+            .filter(entry => entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim())
+            .map(entry => ({
+                id: entry.id.trim(),
+                label: formatSecretSummaryLabel(entry, '[No label]'),
+                active: Boolean(entry.active),
+            }));
+    }
+
+    function verifySavedSecretForProvider(provider, requestedSecretId) {
+        const trimmed = String(requestedSecretId || '').trim();
+        if (!trimmed) return { ok: true, secretId: '' };
+        if (!provider?.secretKey) {
+            return { ok: false, error: `Saved keys are not supported for ${provider?.label || 'this provider'}.` };
+        }
+        const exists = listSavedSecrets(provider.secretKey).some(item => item.id === trimmed);
+        if (!exists) {
+            return { ok: false, error: 'Selected saved key was not found for this provider.' };
+        }
+        return { ok: true, secretId: trimmed };
     }
 
     async function selectMainProfile(profileId) {
@@ -947,7 +992,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         if (!validated.ok) {
             return validated;
         }
-        const { mode, name, source, provider, apiUrl, apiKey, model, assignAs, advanced } = validated.value;
+        const { mode, name, source, provider, apiUrl, apiKey, requestedSecretId, model, assignAs, advanced } = validated.value;
 
         const id = typeof uuidv4 === 'function' ? String(uuidv4()) : '';
         if (!id) {
@@ -971,6 +1016,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     return { ok: false, error: secretRes.error };
                 }
                 secretId = secretRes.secretId;
+            } else if (requestedSecretId) {
+                const secretCheck = verifySavedSecretForProvider(provider, requestedSecretId);
+                if (!secretCheck.ok) {
+                    return { ok: false, error: secretCheck.error };
+                }
+                secretId = secretCheck.secretId;
             }
 
             const profile = {
@@ -1060,6 +1111,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 return { ok: false, error: secretRes.error };
             }
             secretId = secretRes.secretId;
+        } else if (!apiUrl && requestedSecretId) {
+            const secretCheck = verifySavedSecretForProvider(provider, requestedSecretId);
+            if (!secretCheck.ok) {
+                return { ok: false, error: secretCheck.error };
+            }
+            secretId = secretCheck.secretId;
         }
 
         const profile = normalizeEmbedRerankProfile(mode, {
@@ -1213,10 +1270,20 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     : (typeof spec.apiKey === 'string'
                         ? spec.apiKey.trim()
                         : String(spec.apiKey ?? '').trim());
+                const requestedSecretId = usesPlan || isExcludedCustomEdit || apiKey
+                    ? ''
+                    : String(spec.secretId ?? '').trim();
+                if (requestedSecretId) {
+                    const secretCheck = verifySavedSecretForProvider(requestedProvider, requestedSecretId);
+                    if (!secretCheck.ok) {
+                        return { ok: false, error: secretCheck.error };
+                    }
+                }
                 const isSameSource = existingSource === requestedProvider.id;
-                const keepLegacyProxy = !usesPlan && isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey;
+                const keepLegacyProxy = !usesPlan && isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey && !requestedSecretId;
                 const isMain = cm.selectedProfile === target.id;
                 const wroteNewSecret = Boolean(!usesPlan && !isExcludedCustomEdit && !keepLegacyProxy && apiKey && requestedProvider.secretKey);
+                const boundSavedSecret = Boolean(!usesPlan && !isExcludedCustomEdit && !keepLegacyProxy && !wroteNewSecret && requestedSecretId);
 
                 let nextSecretId = '';
                 if (!usesPlan && !keepLegacyProxy) {
@@ -1226,6 +1293,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                             return { ok: false, error: secretRes.error };
                         }
                         nextSecretId = secretRes.secretId;
+                    } else if (boundSavedSecret) {
+                        nextSecretId = requestedSecretId;
                     } else if (
                         existingProvider?.secretKey
                         && existingProvider.secretKey === requestedProvider.secretKey
@@ -1308,12 +1377,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     let nextAuth = existingCustomSnapshot
                         ? structuredClone(existingCustomSnapshot.auth)
                         : { mode: 'bearer', required: false };
-                    if (wroteNewSecret && nextAuth.mode === 'none') {
+                    if ((wroteNewSecret || boundSavedSecret) && nextAuth.mode === 'none') {
                         nextAuth = { mode: 'bearer', required: false };
                     }
 
                     let nextCredential;
-                    if (wroteNewSecret && nextSecretId) {
+                    if ((wroteNewSecret || boundSavedSecret) && nextSecretId) {
                         nextCredential = {
                             mode: 'reference',
                             key: requestedProvider.secretKey,
@@ -1474,6 +1543,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 return { ok: false, error: secretRes.error };
             }
             nextSecretId = secretRes.secretId;
+        } else if (String(spec.secretId ?? '').trim()) {
+            const secretCheck = verifySavedSecretForProvider(provider, spec.secretId);
+            if (!secretCheck.ok) {
+                return { ok: false, error: secretCheck.error };
+            }
+            nextSecretId = secretCheck.secretId;
         } else if (
             existingProvider?.secretKey
             && existingProvider.secretKey === provider.secretKey
@@ -1602,6 +1677,15 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             : (typeof spec?.apiKey === 'string'
                 ? spec.apiKey.trim()
                 : String(spec?.apiKey ?? '').trim());
+        const requestedSecretId = usesPlan || apiKey || (mode !== 'chat' && apiUrl)
+            ? ''
+            : String(spec?.secretId ?? '').trim();
+        if (requestedSecretId) {
+            const secretCheck = verifySavedSecretForProvider(provider, requestedSecretId);
+            if (!secretCheck.ok) {
+                return { ok: false, code: 'invalid_request', message: secretCheck.error };
+            }
+        }
 
         if (!provider.supportsModelList && !apiUrl) {
             return { ok: false, code: 'unsupported_source', message: `Model listing is not supported for ${provider.label}.` };
@@ -1621,14 +1705,14 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         }
 
         const isOfficialCloudDefault = !apiUrl && Boolean(provider.secretKey) && Boolean(provider.defaultUrl);
-        const draftNoAuth = !apiKey && !isOfficialCloudDefault;
+        const draftNoAuth = !apiKey && !requestedSecretId && !isOfficialCloudDefault;
 
-        let savedSecretId = '';
+        let savedSecretId = requestedSecretId;
         let savedProxyPassword = '';
         let matchedSavedProfile = null;
         let matchedLegacyProxy = { url: '', password: '' };
         let apiUrlChanged = false;
-        if (!usesPlan && !apiKey && profileId) {
+        if (!usesPlan && !apiKey && !requestedSecretId && profileId) {
             let cmProfiles = [];
             try {
                 cmProfiles = getSettings?.()?.profiles || [];
@@ -1876,6 +1960,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
     return {
         getQuickProviderCatalog,
+        listSavedSecrets,
         selectMainProfile,
         setAuxiliaryConfig,
         createQuickProfile,

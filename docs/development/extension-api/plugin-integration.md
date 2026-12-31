@@ -821,6 +821,14 @@ if (!ctx.secrets.state[ctx.secrets.KEYS.OPENAI]) {
 }
 ```
 
+### context.secrets.openManager
+
+```ts
+context.secrets.openManager(key?: string | null): Promise<void>
+```
+
+Opens the API Key Manager dialog. Pass a secret slot identifier (for example `ctx.secrets.KEYS.OPENAI`) to focus that provider, or omit it to open the global multi-provider view.
+
 ## Embedding Service
 
 ### context.embeddingService

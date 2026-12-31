@@ -1543,6 +1543,10 @@ export interface ServerPluginSecretsApi {
     read(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<string>;
     write(owner: PluginRootUserOwner, key: string, value: string, label?: string, options?: { activate?: boolean }): Promise<string>;
     delete(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<void>;
+    deleteMany(
+        owner: PluginRootUserOwner,
+        items: ReadonlyArray<{ key: string; id?: string | null }>,
+    ): Promise<{ deleted: number; affectedKeys: string[] }>;
     rotate(owner: PluginRootUserOwner, key: string, id: string): Promise<void>;
     rename(owner: PluginRootUserOwner, key: string, id: string, label: string): Promise<void>;
     getState(owner: PluginRootUserOwner): Promise<Record<string, SecretStateEntry[] | null>>;

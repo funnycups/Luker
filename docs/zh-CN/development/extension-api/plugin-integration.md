@@ -821,6 +821,14 @@ if (!ctx.secrets.state[ctx.secrets.KEYS.OPENAI]) {
 }
 ```
 
+### context.secrets.openManager
+
+```ts
+context.secrets.openManager(key?: string | null): Promise<void>
+```
+
+打开 API 密钥管理器弹窗。传入密钥槽标识可聚焦该渠道，省略或传 `null` 时打开全局多渠道管理视图。
+
 ## 向量嵌入服务
 
 ### context.embeddingService

@@ -169,7 +169,7 @@ test.describe('Workbench API & Presets page', () => {
         await expect(urlDialog).toBeVisible();
 
         const urlInput = urlDialog.locator('.wb-fp-url-input');
-        await urlInput.fill('http://127.0.0.1/preset.json');
+        await urlInput.fill('http://169.254.169.254/preset.json');
         const [ssrfRes] = await Promise.all([
             page.waitForResponse((res) => res.url().includes('/api/presets/import-url') && res.request().method() === 'POST'),
             urlDialog.locator('.wb-fp-url-submit').click(),
@@ -233,6 +233,114 @@ test.describe('Workbench API & Presets page', () => {
         const auxPresetOptions = await apiPage.locator('[data-assign-field="aux-preset"] select option').allTextContents();
         expect(auxPresetOptions.some((text) => text.startsWith('plugin-only'))).toBe(true);
 
+        // 7. Modernized API Key Manager: row-click activation, unused batch deletion, multi-provider view, and Workbench saved-key reuse.
+        await apiPage.locator('[data-api-add-toggle="true"]').click();
+        await expect(quickForm).toBeVisible();
+        await quickForm.locator('[data-api-field="provider"]').selectOption('openai');
+        await quickForm.locator('[data-api-manage-keys="true"]').click();
+
+        const keyManagerDialog = page.locator('dialog.popup[open]', { has: page.locator('.secretKeyManager') });
+        await expect(keyManagerDialog).toBeVisible();
+
+        for (const [label, secretVal] of [['Harbor Primary', 'sk-harbor-primary-777'], ['Harbor Unused', 'sk-harbor-unused-888']]) {
+            await keyManagerDialog.locator('button[data-action="add-secret"]').click();
+            const addDialog = page.locator('dialog.popup[open]').filter({ has: page.locator('#newSecretLabel') }).last();
+            await expect(addDialog).toBeVisible();
+            await addDialog.locator('.popup-input').fill(secretVal);
+            await addDialog.locator('#newSecretLabel').fill(label);
+            await addDialog.locator('#newSecretActivate').uncheck();
+            await addDialog.locator('.popup-button-ok').click();
+            await expect(keyManagerDialog.locator('.secretKeyManagerItem', { hasText: label })).toBeVisible();
+        }
+
+        // Clicking the row body directly activates "Harbor Primary"
+        const harborPrimaryRow = keyManagerDialog.locator('.secretKeyManagerItem', { hasText: 'Harbor Primary' });
+        await harborPrimaryRow.locator('.secretKeyManagerItemInfo').click();
+        await expect(harborPrimaryRow).toHaveClass(/\bactive\b/);
+
+        // One-click "Select unused" checks both inactive unreferenced keys and deletes them in one batch request
+        await keyManagerDialog.locator('button[data-action="select-unused"]').click();
+        await expect(keyManagerDialog.locator('button[data-action="bulk-delete"]')).toBeEnabled();
+        await keyManagerDialog.locator('button[data-action="bulk-delete"]').click();
+        const bulkConfirm = page.locator('dialog.popup[open]').last();
+        const [batchDelRes] = await Promise.all([
+            page.waitForResponse((res) => res.url().includes('/api/secrets/delete-batch') && res.request().method() === 'POST'),
+            bulkConfirm.locator('.popup-button-ok').click(),
+        ]);
+        expect(batchDelRes.status()).toBe(200);
+        await expect(keyManagerDialog.locator('.secretKeyManagerItem')).toHaveCount(1);
+        await expect(harborPrimaryRow).toBeVisible();
+
+        // Multi-provider tab displays both OpenAI and Custom buckets
+        await keyManagerDialog.locator('[data-action="switch-scope"][data-scope="all"]').click();
+        await expect(keyManagerDialog.locator('.secretKeyManagerGroup')).toHaveCount(2);
+        await keyManagerDialog.locator('.popup-button-ok').click();
+        await expect(keyManagerDialog).toHaveCount(0);
+
+        // Back in Quick-Add: select the saved key from the dropdown without creating a duplicate secret entry
+        let secretWritesDuringReuse = 0;
+        const trackSecretWrites = (req) => {
+            secretWritesDuringReuse += Number(req.url().includes('/api/secrets/write'));
+        };
+        page.on('request', trackSecretWrites);
+        try {
+            const secretSelect = quickForm.locator('select[data-api-field="secretId"]');
+            const harborOptionVal = await secretSelect.locator('option', { hasText: 'Harbor Primary' }).getAttribute('value');
+            expect(Boolean(harborOptionVal)).toBe(true);
+            await secretSelect.selectOption(harborOptionVal);
+            await expect(quickForm.locator('[data-api-field="apiKey"]')).toHaveCount(0);
+
+            await quickForm.locator('[data-api-field="name"]').fill('Harbor OpenAI Direct');
+            await quickForm.locator('[data-api-field="model"]').fill('gpt-5');
+            await quickForm.locator('input[name="wb_api_assign_after"][value="none"]').check();
+            await quickForm.locator('[data-api-form-submit="true"]').click();
+
+            const reusedCard = apiPage.locator('.wb-api-card').filter({ hasText: 'Harbor OpenAI Direct' }).first();
+            await expect(reusedCard).toBeVisible({ timeout: 10_000 });
+            expect(secretWritesDuringReuse).toBe(0);
+        } finally {
+            page.off('request', trackSecretWrites);
+        }
+
+        const diskSecretsAfterReuse = JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'secrets.json'), 'utf8'));
+        expect(diskSecretsAfterReuse.api_key_openai).toHaveLength(1);
+        expect(diskSecretsAfterReuse.api_key_openai[0].label).toBe('Harbor Primary');
+
+        // Header "Manage API keys" button opens global view and displays the connection reference badge
+        await apiPage.locator('[data-open-secret-manager="true"]').click();
+        const globalKeyDialog = page.locator('dialog.popup[open]', { has: page.locator('.secretKeyManager') });
+        await expect(globalKeyDialog).toBeVisible();
+        await expect(globalKeyDialog.locator('.secretKeyManagerProfileTag', { hasText: 'Harbor OpenAI Direct' })).toBeVisible();
+        await globalKeyDialog.locator('.popup-button-ok').click();
+        await expect(globalKeyDialog).toHaveCount(0);
+
+        // 8. Create a Custom main connection via Quick-Add UI, then switch its key via row-click in the Key Manager and verify #custom_credential_select updates live.
+        await apiPage.locator('[data-api-add-toggle="true"]').click();
+        await expect(quickForm).toBeVisible();
+        await quickForm.locator('[data-api-field="provider"]').selectOption('custom');
+        await quickForm.locator('[data-api-field="name"]').fill('Harbor Managed Custom');
+        await quickForm.locator('[data-api-field="apiUrl"]').fill(mock.baseURL);
+        await quickForm.locator('[data-api-field="model"]').fill('mock-claude-sonnet');
+        await quickForm.locator('input[name="wb_api_assign_after"][value="main"]').check();
+        await quickForm.locator('[data-api-form-submit="true"]').click();
+        await expect(apiPage.locator('.wb-api-card').filter({ hasText: 'Harbor Managed Custom' })).toBeVisible({ timeout: 10_000 });
+
         await closeWorkbench(page);
+
+        const harborSecretId = diskSecretsAfterReuse.api_key_openai[0].id;
+        await page.locator('#sys-settings-button .drawer-toggle').click();
+        await expect(page.locator('#custom_form')).toBeVisible();
+        await page.locator('.manage-api-keys[data-key="api_key_custom"]').click();
+        const customKeyDialog = page.locator('dialog.popup[open]', { has: page.locator('.secretKeyManager') });
+        await expect(customKeyDialog).toBeVisible();
+        await customKeyDialog.locator('[data-action="switch-scope"][data-scope="all"]').click();
+        await customKeyDialog.locator('.secretKeyManagerItem', { hasText: 'Harbor Primary' }).locator('.secretKeyManagerItemInfo').click();
+        const httpConfirm = page.locator('dialog.popup[open]').filter({ hasText: /HTTP/i });
+        await expect(httpConfirm).toBeVisible();
+        await httpConfirm.locator('.popup-button-ok').click();
+        await expect(customKeyDialog.locator('.secretKeyManagerItem', { hasText: 'Harbor Primary' })).toHaveClass(/\bactive\b/);
+        await customKeyDialog.locator('.popup-button-ok').click();
+
+        await expect(page.locator('#custom_credential_select')).toHaveValue(JSON.stringify(['api_key_openai', harborSecretId]));
     });
 });

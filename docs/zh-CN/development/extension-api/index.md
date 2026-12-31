@@ -67,7 +67,7 @@ const context = Luker.getContext();
 | `context.chatWorldInfo` | `getNames`、`setSelection`、`globalSelection` |
 | `context.openai` | `proxies`、`ZAI_ENDPOINT`、`stripPresetConnectionFields` |
 | `context.textCompletion` | `types` |
-| `context.secrets` | `KEYS`、`state` |
+| `context.secrets` | `KEYS`、`state`、`openManager` |
 | `context.lib` | `DOMPurify`、`lodash`、`DiffMatchPatch`、`showdown`、`yaml` |
 
 ## 与 SillyTavern 的 API 差异

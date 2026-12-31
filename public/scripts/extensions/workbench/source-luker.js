@@ -917,6 +917,25 @@ export function getQuickProviderCatalog(mode, ctx = getContext()) {
     return Array.isArray(list) ? list : [];
 }
 
+/** 读取指定渠道已保存的脱敏密钥摘要列表（绝不含明文密钥）。 */
+export function listSavedSecrets(secretKey, ctx = getContext()) {
+    const normalizedKey = String(secretKey || '').trim();
+    if (!normalizedKey) return [];
+    const api = getConnectionManagerApi(ctx);
+    if (typeof api?.listSavedSecrets !== 'function') return [];
+    const list = api.listSavedSecrets(normalizedKey);
+    return Array.isArray(list) ? list : [];
+}
+
+/** 打开 API 密钥管理器弹窗（传入渠道 key 聚焦该渠道，省略或传 null 打开全局多渠道视图）。 */
+export async function openSecretManager(secretKey = null, ctx = getContext(), registry = defaultRegistry) {
+    const openFn = ctx?.secrets?.openManager;
+    if (typeof openFn !== 'function') return false;
+    await openFn(secretKey || null);
+    registry?.notify?.();
+    return true;
+}
+
 /** 切换主聊天连接配置并通知工作台注册表刷新。 */
 export async function selectMainApiProfile(id, ctx = getContext(), registry = defaultRegistry) {
     const api = getConnectionManagerApi(ctx);
@@ -1091,10 +1110,12 @@ export function createLukerSource(registry = defaultRegistry) {
         hasEnabledRunPanelProducer: () => hasEnabledRunPanelProducer(registry),
         openConnectionManagerDrawer: (mode) => openConnectionManagerDrawer(mode),
         openPlugDrawer: (mode, profileId) => openPlugDrawer(mode, profileId),
+        openSecretManager: (secretKey) => openSecretManager(secretKey, getContext(), registry),
         openUserSettingsNotifications: () => openUserSettingsNotificationControl(),
         readGlobalNotificationSettings: () => readGlobalNotificationSettings(getContext()),
         readApiState: () => readApiState(),
         getQuickProviderCatalog: (mode) => getQuickProviderCatalog(mode),
+        listSavedSecrets: (secretKey) => listSavedSecrets(secretKey),
         selectMainApiProfile: (id) => selectMainApiProfile(id, getContext(), registry),
         setAuxiliaryApiConfig: (cfg) => setAuxiliaryApiConfig(cfg, getContext(), registry),
         createQuickApiProfile: (spec) => createQuickApiProfile(spec, getContext(), registry),

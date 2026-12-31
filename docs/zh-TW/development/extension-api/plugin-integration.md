@@ -821,6 +821,14 @@ if (!ctx.secrets.state[ctx.secrets.KEYS.OPENAI]) {
 }
 ```
 
+### context.secrets.openManager
+
+```ts
+context.secrets.openManager(key?: string | null): Promise<void>
+```
+
+開啟 API 金鑰管理器彈窗。傳入金鑰槽識別碼可聚焦該供應商，省略或傳 `null` 時開啟全域多供應商管理檢視。
+
 ## 向量嵌入服務
 
 ### context.embeddingService

@@ -249,4 +249,71 @@ describe('secrets route contracts and state scope', () => {
             active: false,
         });
     });
+
+    test('POST /api/secrets/delete-batch atomically deletes across buckets, preserves inactive-only isolation, and validates input', async () => {
+        const hostKey = 'api_key_host_relay.example.com';
+        const oai1 = (await request(app).post('/api/secrets/write').send({ key: SECRET_KEYS.OPENAI, value: 'sk-openai-batch-111', label: 'OAI 1' })).body.id;
+        const oai2 = (await request(app).post('/api/secrets/write').send({ key: SECRET_KEYS.OPENAI, value: 'sk-openai-batch-222', label: 'OAI 2' })).body.id;
+        const claude1 = (await request(app).post('/api/secrets/write').send({ key: SECRET_KEYS.CLAUDE, value: 'sk-claude-batch-111', label: 'Claude 1', activate: false })).body.id;
+        const claude2 = (await request(app).post('/api/secrets/write').send({ key: SECRET_KEYS.CLAUDE, value: 'sk-claude-batch-222', label: 'Claude 2', activate: false })).body.id;
+        const host1 = (await request(app).post('/api/secrets/write').send({ key: hostKey, value: 'sk-host-batch-111', label: 'Host 1' })).body.id;
+
+        // Input validation
+        for (const badBody of [
+            {},
+            { items: 'not-array' },
+            { items: [null] },
+            { items: [{ key: '', id: oai1 }] },
+            { items: [{ key: SECRET_KEYS._MIGRATED, id: oai1 }] },
+            { items: [{ key: SECRET_KEYS.OPENAI, id: '' }] },
+            { items: [{ key: SECRET_KEYS.OPENAI, id: '   ' }] },
+            { items: [{ key: SECRET_KEYS.OPENAI, id: 123 }] },
+        ]) {
+            const badRes = await request(app).post('/api/secrets/delete-batch').send(badBody);
+            expect(badRes.status).toBe(400);
+        }
+
+        // Read-only guard
+        setReadOnly(true);
+        try {
+            const roRes = await request(app)
+                .post('/api/secrets/delete-batch')
+                .send({ items: [{ key: SECRET_KEYS.OPENAI, id: oai2 }] });
+            expect(roRes.status).toBe(503);
+            expect(roRes.body).toMatchObject({ error: 'storage_read_only' });
+        } finally {
+            setReadOnly(false);
+        }
+
+        // Batch delete active OpenAI key (oai2), one inactive-only Claude key (claude1), full host bucket (host1), plus duplicate/nonexistent no-ops
+        const batchRes = await request(app)
+            .post('/api/secrets/delete-batch')
+            .send({
+                items: [
+                    { key: SECRET_KEYS.OPENAI, id: oai2 },
+                    { key: SECRET_KEYS.OPENAI, id: oai2 },
+                    { key: SECRET_KEYS.CLAUDE, id: claude1 },
+                    { key: hostKey, id: host1 },
+                    { key: SECRET_KEYS.DEEPSEEK, id: 'missing-id' },
+                ],
+            });
+        expect(batchRes.status).toBe(200);
+        expect(batchRes.body).toEqual({
+            deleted: 3,
+            affectedKeys: [SECRET_KEYS.OPENAI, SECRET_KEYS.CLAUDE, hostKey],
+        });
+
+        const readRes = await request(app).post('/api/secrets/read').send({});
+        expect(readRes.status).toBe(200);
+        // OpenAI had an active key deleted, so remaining oai1 becomes active
+        expect(readRes.body[SECRET_KEYS.OPENAI]).toEqual([
+            { id: oai1, value: '*******111', label: 'OAI 1', active: true },
+        ]);
+        // Claude bucket was inactive-only, so remaining claude2 stays inactive without leaking to global default
+        expect(readRes.body[SECRET_KEYS.CLAUDE]).toEqual([
+            { id: claude2, value: '*******222', label: 'Claude 2', active: false },
+        ]);
+        // Emptied host bucket is pruned
+        expect(Object.hasOwn(readRes.body, hostKey)).toBe(false);
+    });
 });

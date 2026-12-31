@@ -173,6 +173,8 @@ function defaultApiBridge(app) {
     };
     return {
         getQuickProviderCatalog: (mode) => callRead('getQuickProviderCatalog', mode) || [],
+        listSavedSecrets: (secretKey) => callRead('listSavedSecrets', secretKey) || [],
+        openSecretManager: (secretKey = null) => callRead('openSecretManager', secretKey) ?? Promise.resolve(false),
         listModelsForDraft: (spec, opts) => callRead('listModelsForDraft', spec, opts)
             ?? Promise.resolve({ ok: false, code: 'unavailable', message: 'Connection Manager is not available yet' }),
         createQuickApiProfile: (spec) => callWrite('createQuickApiProfile', spec),
@@ -236,6 +238,7 @@ export function createApiQuickAddForm(app, {
     let formError = '';
     let destroyed = false;
     let providerSelectControl = null;
+    let secretSelectControl = null;
     let planAccountsSignature = '';
 
     const draft = {
@@ -245,6 +248,7 @@ export function createApiQuickAddForm(app, {
         name: '',
         apiUrl: '',
         apiKey: '',
+        secretId: '',
         model: '',
         assignAs: 'none',
         plainTextFunctionCalling: false,
@@ -468,10 +472,16 @@ export function createApiQuickAddForm(app, {
     // toggling an existing API-key connection to ChatGPT plan.
     function buildConnectionFields({ clearUrl = false } = {}) {
         if (usesChatGPTPlan()) return { responsesAuth: 'chatgpt' };
+        const trimmedUrl = draft.apiUrl.trim();
+        const trimmedKey = draft.apiKey.trim();
+        const trimmedSecretId = !trimmedKey && (draft.mode === 'chat' || !trimmedUrl)
+            ? String(draft.secretId || '').trim()
+            : '';
         return {
             ...(isResponsesProvider() ? { responsesAuth: 'api_key' } : {}),
-            ...(clearUrl || draft.apiUrl.trim() ? { apiUrl: draft.apiUrl.trim() } : {}),
-            ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+            ...(clearUrl || trimmedUrl ? { apiUrl: trimmedUrl } : {}),
+            ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+            ...(trimmedSecretId ? { secretId: trimmedSecretId } : {}),
         };
     }
 
@@ -513,6 +523,7 @@ export function createApiQuickAddForm(app, {
         draft.name = '';
         draft.apiUrl = '';
         draft.apiKey = '';
+        draft.secretId = '';
         draft.model = first?.defaultModel || '';
         draft.assignAs = safeMode === 'chat' ? (hasChatProfiles() ? 'auxiliary' : 'main') : 'none';
         draft.plainTextFunctionCalling = false;
@@ -558,6 +569,7 @@ export function createApiQuickAddForm(app, {
             draft.apiUrl = '';
         }
         draft.apiKey = '';
+        draft.secretId = '';
         draft.model = String(profile?.model || '').trim();
         draft.assignAs = 'none';
         draft.plainTextFunctionCalling = Boolean(profile?.plainTextFunctionCalling);
@@ -584,10 +596,12 @@ export function createApiQuickAddForm(app, {
         if (usesChatGPTPlan()) {
             draft.apiUrl = '';
             draft.apiKey = '';
+            draft.secretId = '';
             draft.networkProxy = '';
             draft.model = '';
         }
         draft.responsesAuth = 'api_key';
+        draft.secretId = '';
         alternateModel = '';
         draft.provider = String(providerId || '');
         const nextProvider = currentProvider();
@@ -607,6 +621,9 @@ export function createApiQuickAddForm(app, {
         syncDetailsOpenState();
         resetModelProbeState();
         draft.responsesAuth = auth === 'chatgpt' ? 'chatgpt' : 'api_key';
+        if (draft.responsesAuth === 'chatgpt') {
+            draft.secretId = '';
+        }
         [draft.model, alternateModel] = [alternateModel, draft.model];
         formError = '';
         syncChatGPTPlanActive();
@@ -620,6 +637,7 @@ export function createApiQuickAddForm(app, {
             && !usesChatGPTPlan()
             && draft.responsesAuth === editingInitialAuth
             && !draft.apiKey.trim()
+            && !String(draft.secretId || '').trim()
             && draft.provider === editingInitialProvider,
         );
     }
@@ -945,6 +963,8 @@ export function createApiQuickAddForm(app, {
     function paint() {
         providerSelectControl?.destroy?.();
         providerSelectControl = null;
+        secretSelectControl?.destroy?.();
+        secretSelectControl = null;
         clear(el);
         if (!openState) return;
 
@@ -1077,10 +1097,51 @@ export function createApiQuickAddForm(app, {
         }
 
         const showKeyField = Boolean(!plan && (!isEdit || editingIsCatalog) && provider && (provider.requiresKey || provider.secretKey || provider.supportsUrlOverride));
+        const canReuseSavedSecrets = Boolean(
+            showKeyField
+            && provider?.secretKey
+            && (draft.mode === 'chat' || !draft.apiUrl.trim()),
+        );
+        const savedSecrets = canReuseSavedSecrets ? bridge.listSavedSecrets(provider.secretKey) : [];
+        if (draft.secretId && !savedSecrets.some(entry => entry.id === draft.secretId)) {
+            draft.secretId = '';
+        }
+
+        let savedSecretSelectEl = null;
+        if (savedSecrets.length > 0) {
+            const defaultOptionLabel = isEdit && editingHasSecret
+                ? i18n('Keep current saved key (or enter a new one)')
+                : i18n('Enter a new key (or leave blank)');
+            savedSecretSelectEl = select(
+                [
+                    { value: '', label: defaultOptionLabel },
+                    ...savedSecrets.map(entry => ({
+                        value: entry.id,
+                        label: entry.active ? `${entry.label} ★` : entry.label,
+                    })),
+                ],
+                draft.secretId,
+                (val) => {
+                    syncDetailsOpenState();
+                    draft.secretId = String(val || '');
+                    if (draft.secretId) {
+                        draft.apiKey = '';
+                    }
+                    paint();
+                },
+                {
+                    ariaLabel: i18n('Saved API key'),
+                    dataset: { apiField: 'secretId' },
+                    disabled: submitting,
+                },
+            );
+            secretSelectControl = savedSecretSelectEl;
+        }
+
         const keyPlaceholder = isEdit && editingHasSecret
             ? i18n('Saved — leave blank to keep current key')
             : (provider?.requiresKey ? i18n('Paste your API key') : i18n('Optional — leave blank if not needed'));
-        const keyInput = showKeyField
+        const keyInput = showKeyField && !draft.secretId
             ? h('input', {
                 type: 'password',
                 class: 'wb-api-input',
@@ -1093,9 +1154,26 @@ export function createApiQuickAddForm(app, {
             })
             : null;
 
-        const keyFieldEl = keyInput
-            ? h('label', { class: 'wb-api-field' },
-                h('span', { class: 'wb-api-label', text: i18n('API Key') }),
+        let manageKeysBtn = null;
+        if (showKeyField && provider?.secretKey) {
+            manageKeysBtn = button(
+                i18n('Manage keys'),
+                async () => {
+                    syncDetailsOpenState();
+                    await bridge.openSecretManager(provider.secretKey);
+                    if (!destroyed) paint();
+                },
+                { iconName: 'key', small: true, ghost: true, disabled: submitting, className: 'wb-api-manage-keys-btn' },
+            );
+            manageKeysBtn.dataset.apiManageKeys = 'true';
+        }
+
+        const keyFieldEl = showKeyField
+            ? h('div', { class: 'wb-api-field' },
+                h('div', { class: `wb-api-label${manageKeysBtn ? ' wb-api-label-between' : ''}` },
+                    h('span', { text: i18n('API Key') }),
+                    manageKeysBtn),
+                savedSecretSelectEl,
                 keyInput)
             : null;
 
@@ -1329,6 +1407,8 @@ export function createApiQuickAddForm(app, {
             planClient.dispose();
             providerSelectControl?.destroy?.();
             providerSelectControl = null;
+            secretSelectControl?.destroy?.();
+            secretSelectControl = null;
             clear(el);
         },
     };

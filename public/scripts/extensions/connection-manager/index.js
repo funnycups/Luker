@@ -3119,6 +3119,7 @@ export async function init() {
         getSettings: () => extension_settings.connectionManager,
         saveSettings,
         writeSecret,
+        getSecretState: () => secret_state,
         SECRET_KEYS,
         applySelectedMainProfile,
         deleteConnectionProfile,

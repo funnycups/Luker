@@ -167,6 +167,7 @@ function createApiBridge(app) {
             if (typeof app?.openConnectionManager === 'function') return app.openConnectionManager();
             return false;
         },
+        openSecretManager: (secretKey = null) => callRead('openSecretManager', secretKey) ?? Promise.resolve(false),
     };
 }
 
@@ -680,6 +681,12 @@ export function createApiSettingsPage(app) {
             return btn;
         }));
 
+        const keysBtn = button(i18n('Manage API keys'), async () => {
+            await bridge.openSecretManager(null);
+            if (!destroyed) paint();
+        }, { iconName: 'key', small: true, ghost: true, className: 'wb-api-keys-btn' });
+        keysBtn.dataset.openSecretManager = 'true';
+
         const cmBtn = button(i18n('Open Connection Manager'), () => {
             bridge.openPlugDrawer(filterMode === 'all' ? 'chat' : filterMode);
         }, { iconName: 'plug', small: true, ghost: true, className: 'wb-api-plug-btn' });
@@ -712,7 +719,7 @@ export function createApiSettingsPage(app) {
             h('div', { class: 'wb-api-title-line' },
                 h('h2', { class: 'wb-h2', text: i18n('Saved connections') }),
                 pillTag(i18nFormat('${0} connections', allItems.length), allItems.length > 0 ? 'ok' : '')),
-            h('div', { class: 'wb-api-sec-actions' }, cmBtn, addBtn));
+            h('div', { class: 'wb-api-sec-actions' }, keysBtn, cmBtn, addBtn));
 
         clear(profilesFilterHost);
         put(profilesFilterHost, filterBar);

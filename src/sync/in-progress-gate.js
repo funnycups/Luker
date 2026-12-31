@@ -111,7 +111,7 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/vector\/(insert|delete|purge|purge-all)$/i, ['vectors']),
     route(/^\/api\/backups\/chat\/(delete|prune)$/i, ['chats'], { dirty: false }),
     route(/^\/api\/users\/backups\/prune$/i, ['chats'], { dirty: false }),
-    route(/^\/api\/secrets\/(write|delete|rotate|rename)$/i, ['secrets']),
+    route(/^\/api\/secrets\/(write|delete|delete-batch|rotate|rename)$/i, ['secrets']),
     route(/^\/api\/secrets\/(read|view|find|settings)$/i, ['secrets'], { dirty: false }),
     route(/^\/api\/extensions\/(switch|move|delete)$/i, ['extensions']),
     route(/^\/api\/stats\/(recreate|update)$/i, ['stats']),

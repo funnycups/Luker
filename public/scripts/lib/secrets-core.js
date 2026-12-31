@@ -329,3 +329,281 @@ export async function executeSecretDeleteCommand({
     await deleteSecret(key, savedSecret.id);
     return { ok: true, id: savedSecret.id, quiet, key };
 }
+
+/**
+ * Collects Connection Profile names referencing each secret ID and resolves any
+ * currently bound managed Custom credential.
+ *
+ * @param {ReadonlyArray<Record<string, any>> | null | undefined} profiles
+ * @param {{ mode?: unknown, key?: unknown, id?: unknown } | null | undefined} [customActiveCredential=null]
+ * @returns {{
+ *   usageBySecretId: Map<string, string[]>,
+ *   customBound: { key: string, id: string } | null,
+ * }}
+ */
+export function collectSecretProfileUsages(profiles, customActiveCredential = null) {
+    /** @type {Map<string, string[]>} */
+    const usageBySecretId = new Map();
+
+    if (Array.isArray(profiles)) {
+        for (const profile of profiles) {
+            if (!profile || typeof profile !== 'object') {
+                continue;
+            }
+            const profileName = String(profile.name ?? '').trim() || String(profile.id ?? '').trim();
+            if (!profileName) {
+                continue;
+            }
+
+            const referencedIds = new Set();
+            const directId = String(profile['secret-id'] ?? '').trim();
+            if (directId) {
+                referencedIds.add(directId);
+            }
+
+            const customCred = profile['custom-connection']?.credential;
+            if (customCred && typeof customCred === 'object' && (customCred.mode === 'reference' || customCred.mode === 'legacy-custom')) {
+                const customId = String(customCred.id ?? '').trim();
+                if (customId) {
+                    referencedIds.add(customId);
+                }
+            }
+
+            for (const secretId of referencedIds) {
+                let list = usageBySecretId.get(secretId);
+                if (!list) {
+                    list = [];
+                    usageBySecretId.set(secretId, list);
+                }
+                if (!list.includes(profileName)) {
+                    list.push(profileName);
+                }
+            }
+        }
+    }
+
+    let customBound = null;
+    if (customActiveCredential && typeof customActiveCredential === 'object') {
+        if (customActiveCredential.mode === 'reference') {
+            const key = String(customActiveCredential.key ?? '').trim();
+            const id = String(customActiveCredential.id ?? '').trim();
+            if (key && id) {
+                customBound = { key, id };
+            }
+        } else if (customActiveCredential.mode === 'legacy-custom') {
+            const id = String(customActiveCredential.id ?? '').trim();
+            if (id) {
+                customBound = { key: SECRET_KEYS.CUSTOM, id };
+            }
+        }
+    }
+
+    return { usageBySecretId, customBound };
+}
+
+/**
+ * Builds the zero-DOM view model for the modernized Secret Key Manager modal,
+ * covering current-provider vs all-providers views, search filtering, Connection
+ * Profile reference badges, managed Custom credential binding state, and unused-key
+ * detection.
+ *
+ * @param {object} params
+ * @param {Record<string, any> | null | undefined} params.secretState
+ * @param {string | null} [params.scopeKey=null]
+ * @param {'current' | 'all'} [params.viewScope='current']
+ * @param {string} [params.searchQuery='']
+ * @param {ReadonlyArray<Record<string, any>> | null | undefined} [params.profiles=[]]
+ * @param {{ mode?: unknown, key?: unknown, id?: unknown } | null | undefined} [params.customActiveCredential=null]
+ * @param {boolean} [params.isManagedCustomActive=false]
+ * @param {ReadonlyArray<string>} [params.customCredentialKeys=[]]
+ * @param {(key: string) => string} [params.resolveProviderName]
+ * @param {string} [params.noLabelFallback='[No label]']
+ */
+export function buildSecretManagerViewModel({
+    secretState,
+    scopeKey = null,
+    viewScope = 'current',
+    searchQuery = '',
+    profiles = [],
+    customActiveCredential = null,
+    isManagedCustomActive = false,
+    customCredentialKeys = [],
+    resolveProviderName = (k) => k,
+    noLabelFallback = '[No label]',
+} = {}) {
+    const state = secretState && typeof secretState === 'object' ? secretState : {};
+    const normalizedScopeKey = typeof scopeKey === 'string' && scopeKey.trim() && isValidSecretKey(scopeKey.trim())
+        ? scopeKey.trim()
+        : null;
+    const effectiveViewScope = !normalizedScopeKey || viewScope === 'all' ? 'all' : 'current';
+    const normalizedQuery = String(searchQuery ?? '').trim().toLowerCase();
+    const customKeySet = new Set(Array.isArray(customCredentialKeys) ? customCredentialKeys : []);
+
+    const { usageBySecretId, customBound } = collectSecretProfileUsages(profiles, customActiveCredential);
+
+    const candidateKeys = new Set([
+        ...Object.values(SECRET_KEYS),
+        ...Object.keys(state),
+    ]);
+    /** @type {string[]} */
+    const nonEmptyKeys = [];
+    let totalAllCount = 0;
+
+    for (const key of candidateKeys) {
+        if (!isValidSecretKey(key)) {
+            continue;
+        }
+        const entries = Object.hasOwn(state, key) && Array.isArray(state[key]) ? state[key] : [];
+        if (entries.length > 0) {
+            nonEmptyKeys.push(key);
+            totalAllCount += entries.length;
+        }
+    }
+
+    nonEmptyKeys.sort((a, b) => {
+        if (normalizedScopeKey) {
+            if (a === normalizedScopeKey) return -1;
+            if (b === normalizedScopeKey) return 1;
+        }
+        const nameA = String(resolveProviderName(a) || a);
+        const nameB = String(resolveProviderName(b) || b);
+        return nameA.localeCompare(nameB) || a.localeCompare(b);
+    });
+
+    const currentScopeEntries = normalizedScopeKey && Object.hasOwn(state, normalizedScopeKey) && Array.isArray(state[normalizedScopeKey])
+        ? state[normalizedScopeKey]
+        : [];
+    const currentScopeCount = currentScopeEntries.length;
+
+    /** @type {string[]} */
+    let targetKeys;
+    if (effectiveViewScope === 'current' && normalizedScopeKey) {
+        targetKeys = [normalizedScopeKey];
+    } else if (normalizedScopeKey && !nonEmptyKeys.includes(normalizedScopeKey)) {
+        targetKeys = [normalizedScopeKey, ...nonEmptyKeys];
+    } else {
+        targetKeys = [...nonEmptyKeys];
+    }
+
+    const groups = [];
+    const visibleItems = [];
+
+    for (const bucketKey of targetKeys) {
+        const rawList = Object.hasOwn(state, bucketKey) && Array.isArray(state[bucketKey]) ? state[bucketKey] : [];
+        const providerName = String(resolveProviderName(bucketKey) || bucketKey);
+        const usesManagedCustomSelection = Boolean(
+            isManagedCustomActive
+            && normalizedScopeKey === SECRET_KEYS.CUSTOM
+            && customKeySet.has(bucketKey),
+        );
+
+        const bucketItems = [];
+        for (const secret of rawList) {
+            if (!secret || typeof secret !== 'object' || typeof secret.id !== 'string' || !secret.id) {
+                continue;
+            }
+            const rawLabel = String(secret.label ?? '').trim();
+            const label = rawLabel || noLabelFallback;
+            const maskedValue = formatSecretValueForLabel(secret.value);
+            const isBucketActive = Boolean(secret.active);
+            const isCustomBound = Boolean(customBound && customBound.key === bucketKey && customBound.id === secret.id);
+            const isSelected = usesManagedCustomSelection ? isCustomBound : isBucketActive;
+            const selectAction = usesManagedCustomSelection ? 'bind-custom' : 'rotate';
+            const usedByProfiles = usageBySecretId.get(secret.id) ? [...usageBySecretId.get(secret.id)] : [];
+            const isUnused = !isBucketActive && !isCustomBound && usedByProfiles.length === 0;
+
+            if (normalizedQuery) {
+                const haystack = [
+                    label,
+                    maskedValue,
+                    providerName,
+                    bucketKey,
+                    ...usedByProfiles,
+                ].join(' ').toLowerCase();
+                if (!haystack.includes(normalizedQuery)) {
+                    continue;
+                }
+            }
+
+            const itemVm = {
+                compoundKey: `${bucketKey}::${secret.id}`,
+                key: bucketKey,
+                id: secret.id,
+                providerName,
+                label,
+                rawLabel,
+                maskedValue,
+                isBucketActive,
+                isCustomBound,
+                isSelected,
+                selectAction,
+                usedByProfiles,
+                isUnused,
+            };
+            bucketItems.push(itemVm);
+            visibleItems.push(itemVm);
+        }
+
+        if (effectiveViewScope === 'current' || bucketItems.length > 0) {
+            groups.push({
+                key: bucketKey,
+                providerName,
+                totalInBucket: rawList.length,
+                items: bucketItems,
+            });
+        }
+    }
+
+    return {
+        scopeKey: normalizedScopeKey,
+        effectiveViewScope,
+        totalAllCount,
+        nonEmptyBucketCount: nonEmptyKeys.length,
+        currentScopeCount,
+        customBound,
+        groups,
+        visibleItems,
+        unusedVisibleItems: visibleItems.filter(item => item.isUnused),
+    };
+}
+
+/**
+ * Determines whether deleting a batch of secrets alters the effective credential
+ * of the active main API connection or active managed Custom binding.
+ *
+ * @param {object} params
+ * @param {ReadonlyArray<{ key?: unknown, id?: unknown }>} params.deletedItems
+ * @param {string | null | undefined} params.mainApiKey
+ * @param {string | null | undefined} params.previousActiveId
+ * @param {string | null | undefined} params.nextActiveId
+ * @param {{ key: string, id: string } | null | undefined} [params.customBound=null]
+ * @returns {{ shouldReconnectMainApi: boolean, deletedActiveCustomBinding: boolean }}
+ */
+export function shouldReconnectMainApiAfterSecretDeletion({
+    deletedItems,
+    mainApiKey,
+    previousActiveId,
+    nextActiveId,
+    customBound = null,
+}) {
+    const list = Array.isArray(deletedItems) ? deletedItems : [];
+    const deletedSet = new Set(
+        list.map(item => `${String(item?.key ?? '').trim()}::${String(item?.id ?? '').trim()}`),
+    );
+    const deletedActiveCustomBinding = Boolean(
+        customBound?.key
+        && customBound?.id
+        && deletedSet.has(`${customBound.key}::${customBound.id}`),
+    );
+    const normalizedMainKey = String(mainApiKey ?? '').trim();
+    const touchedMainKey = Boolean(
+        normalizedMainKey
+        && list.some(item => String(item?.key ?? '').trim() === normalizedMainKey),
+    );
+    const mainActiveChanged = touchedMainKey && String(previousActiveId ?? '') !== String(nextActiveId ?? '');
+
+    return {
+        shouldReconnectMainApi: Boolean(deletedActiveCustomBinding || mainActiveChanged),
+        deletedActiveCustomBinding,
+    };
+}
