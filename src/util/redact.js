@@ -190,7 +190,8 @@ export function redactText(input) {
 }
 
 function isErrorInstance(value) {
-    return value instanceof Error
+    return (typeof Error.isError === 'function' && Error.isError(value))
+        || value instanceof Error
         || (typeof globalThis.DOMException === 'function' && value instanceof globalThis.DOMException);
 }
 
@@ -370,7 +371,10 @@ export function redactError(err) {
         const rawName = typeof current.name === 'string' ? current.name : 'Error';
         const redactedName = redactText(rawName);
 
-        let changed = redactedMessage !== rawMessage
+        const isCrossRealmError = !(current instanceof Error)
+            && !(typeof globalThis.DOMException === 'function' && current instanceof globalThis.DOMException);
+        let changed = isCrossRealmError
+            || redactedMessage !== rawMessage
             || redactedStack !== rawStack
             || redactedName !== rawName;
 
@@ -381,7 +385,8 @@ export function redactError(err) {
             changed = true;
         }
 
-        const isAggregate = current instanceof globalThis.AggregateError;
+        const isAggregate = current instanceof globalThis.AggregateError
+            || current?.constructor?.name === 'AggregateError';
         const errorsDesc = Object.getOwnPropertyDescriptor(current, 'errors');
         const hasOwnErrors = Boolean(errorsDesc && Object.prototype.hasOwnProperty.call(errorsDesc, 'value') && Array.isArray(errorsDesc.value));
         const redactedErrors = hasOwnErrors ? redactArrayNode(errorsDesc.value) : undefined;
