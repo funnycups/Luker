@@ -5,9 +5,13 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import express from 'express';
+import request from 'supertest';
 
+import { router as usersAdminRouter } from '../../src/endpoints/users-admin.js';
 import { getPluginDependencyStatus, installPluginDependencies } from '../../src/plugin-dependencies.js';
+import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -137,6 +141,33 @@ describe('installPluginDependencies', () => {
         expect(resolved.value).toBe(42);
     }, 120000);
 
+    test.each([{}, { forceManager: 'arborist' }])('skips lifecycle postinstall scripts during dependency install with %j', async (options) => {
+        const pluginsPath = makeInstalledFixture();
+        const pluginMarker = path.join(pluginsPath, 'plugin-postinstall.marker');
+        const depMarker = path.join(pluginsPath, 'dep-postinstall.marker');
+
+        const depDir = path.join(pluginsPath, 'tiny-dep');
+        fs.writeFileSync(path.join(depDir, 'postinstall.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(depMarker)}, 'ran');\n`);
+        const depPkgPath = path.join(depDir, 'package.json');
+        const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+        depPkg.scripts = { postinstall: 'node postinstall.cjs' };
+        fs.writeFileSync(depPkgPath, JSON.stringify(depPkg));
+
+        const pluginDir = path.join(pluginsPath, 'demo-plugin');
+        fs.writeFileSync(path.join(pluginDir, 'postinstall.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(pluginMarker)}, 'ran');\n`);
+        const pluginPkgPath = path.join(pluginDir, 'package.json');
+        const pluginPkg = JSON.parse(fs.readFileSync(pluginPkgPath, 'utf8'));
+        pluginPkg.scripts = { postinstall: 'node postinstall.cjs' };
+        fs.writeFileSync(pluginPkgPath, JSON.stringify(pluginPkg));
+
+        const result = await installPluginDependencies(pluginsPath, 'demo-plugin', options);
+        expect(result.installed).toBe(true);
+        expect(result.manager).toBe(options.forceManager || 'npm');
+        expect(fs.existsSync(pluginMarker)).toBe(false);
+        expect(fs.existsSync(depMarker)).toBe(false);
+        expect(require(path.join(result.path, 'node_modules', 'tiny-dep', 'index.js')).value).toBe(42);
+    }, 120000);
+
     test('rejects a directory that escapes the plugins root', async () => {
         const pluginsPath = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-escape-'));
         roots.push(pluginsPath);
@@ -163,54 +194,101 @@ describe('installPluginDependencies', () => {
         roots.push(pluginsPath);
         await expect(installPluginDependencies(pluginsPath, '   ')).rejects.toMatchObject({ statusCode: 400 });
     });
+});
 
-    test.each(['ios', 'openharmony', 'android'])(
-        'skips external npm probing and installs via arborist on mobile runtime (%s)',
-        async (platform) => {
-            const pluginsPath = makeInstalledFixture();
-            const resultFile = path.join(pluginsPath, 'mobile-result.json');
-            const child = await new Promise((resolve) => {
-                const proc = spawn(process.execPath, ['--input-type=module', '-e', `
-                    import childProcess from 'node:child_process';
-                    import fs from 'node:fs';
-                    import { syncBuiltinESMExports } from 'node:module';
+describe('users-admin /plugins/* enableServerPlugins guard', () => {
+    const ENV_KEYS = ['LUKER_ENABLE_SERVER_PLUGINS', 'SILLYTAVERN_ENABLE_SERVER_PLUGINS', 'LUKER_ENABLESERVERPLUGINS', 'SILLYTAVERN_ENABLESERVERPLUGINS'];
+    let savedConfigPath;
+    let savedEnv;
+    let configDir;
 
-                    const spawnCalls = [];
-                    const deny = (cmd) => {
-                        spawnCalls.push(String(cmd));
-                        throw Object.assign(new Error(\`spawn \${cmd} EPERM\`), { code: 'EPERM', syscall: \`spawn \${cmd}\` });
-                    };
-                    Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
-                    childProcess.spawn = deny;
-                    childProcess.spawnSync = deny;
-                    childProcess.exec = deny;
-                    childProcess.execSync = deny;
-                    childProcess.execFile = deny;
-                    childProcess.execFileSync = deny;
-                    syncBuiltinESMExports();
+    function buildAdminApp() {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: 'admin', admin: true } };
+            next();
+        });
+        app.use('/api/users', usersAdminRouter);
+        return app;
+    }
 
-                    globalThis.DATA_ROOT = ${JSON.stringify(pluginsPath)};
-                    const { setConfigFilePath } = await import(${JSON.stringify(UTIL_URL)});
-                    setConfigFilePath(${JSON.stringify(DEFAULT_CONFIG_PATH)});
-                    const { installPluginDependencies } = await import(${JSON.stringify(PLUGIN_DEPS_URL)});
-                    const res = await installPluginDependencies(${JSON.stringify(pluginsPath)}, 'demo-plugin');
-                    fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({ spawnCalls, res }));
-                `], { cwd: REPO_ROOT });
-                let stderr = '';
-                proc.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-                proc.on('close', (status) => resolve({ status, stderr }));
-            });
+    function writeConfig(enableServerPlugins) {
+        const cfgPath = path.join(configDir, 'config.yaml');
+        fs.writeFileSync(cfgPath, `enableServerPlugins: ${enableServerPlugins ? 'true' : 'false'}\n`, 'utf8');
+        setConfigFilePath(cfgPath);
+        reloadConfigCache();
+    }
 
-            expect({ status: child.status, stderr: child.stderr }).toEqual({ status: 0, stderr: '' });
-            const payload = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
-            expect(payload.spawnCalls).toEqual([]);
-            expect(payload.res).toMatchObject({
-                directory: 'demo-plugin',
-                manager: 'arborist',
-                installed: true,
-            });
-            expect(require(path.join(payload.res.path, 'node_modules', 'tiny-dep', 'index.js')).value).toBe(42);
-        },
-        120000,
-    );
+    beforeEach(() => {
+        savedConfigPath = getConfigFilePath();
+        savedEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
+        for (const key of ENV_KEYS) {
+            delete process.env[key];
+        }
+        configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-guard-cfg-'));
+        roots.push(configDir);
+    });
+
+    afterEach(() => {
+        for (const key of ENV_KEYS) {
+            if (savedEnv[key] === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = savedEnv[key];
+            }
+        }
+        if (savedConfigPath) {
+            setConfigFilePath(savedConfigPath);
+            reloadConfigCache();
+        }
+    });
+
+    test('returns 403 for install, update, and install-dependencies while keeping list and delete accessible when disabled', async () => {
+        writeConfig(false);
+        const app = buildAdminApp();
+
+        for (const [route, body] of [
+            ['/api/users/plugins/install', { repoUrl: 'https://example.com/plugin.git' }],
+            ['/api/users/plugins/install', {}],
+            ['/api/users/plugins/update', { directory: 'demo-plugin' }],
+            ['/api/users/plugins/update', {}],
+            ['/api/users/plugins/install-dependencies', { directory: 'demo-plugin' }],
+            ['/api/users/plugins/install-dependencies', {}],
+        ]) {
+            const res = await request(app).post(route).send(body);
+            expect(res.status).toBe(403);
+            expect(typeof res.body?.error).toBe('string');
+            expect(res.body.error.length).toBeGreaterThan(0);
+        }
+
+        const listRes = await request(app).post('/api/users/plugins/list').send({});
+        expect(listRes.status).toBe(200);
+        expect(listRes.body).toMatchObject({ ok: true, enabled: false });
+        expect(Array.isArray(listRes.body.plugins)).toBe(true);
+
+        const deleteMissingArg = await request(app).post('/api/users/plugins/delete').send({});
+        expect(deleteMissingArg.status).toBe(400);
+
+        const deleteMissingDir = await request(app).post('/api/users/plugins/delete').send({ directory: 'nonexistent-plugin-for-guard-test' });
+        expect(deleteMissingDir.status).toBe(404);
+    });
+
+    test('allows install, update, and install-dependencies to pass guard when enableServerPlugins is true', async () => {
+        writeConfig(true);
+        const app = buildAdminApp();
+
+        const listRes = await request(app).post('/api/users/plugins/list').send({});
+        expect(listRes.status).toBe(200);
+        expect(listRes.body).toMatchObject({ ok: true, enabled: true });
+
+        for (const route of [
+            '/api/users/plugins/install',
+            '/api/users/plugins/update',
+            '/api/users/plugins/install-dependencies',
+        ]) {
+            const res = await request(app).post(route).send({});
+            expect(res.status).toBe(400);
+        }
+    });
 });

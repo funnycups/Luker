@@ -1178,22 +1178,24 @@ export class AdminPages {
         const p = this.res.plugins.data;
         const tp = this.top;
         tp.repo ??= '';
+        const enabled = Boolean(p.enabled);
+        const disabledAttr = enabled ? '' : ` disabled title="${esc(t`Server plugins are currently disabled in config.`)}"`;
         const plugins = Array.isArray(p.plugins) ? p.plugins : [];
         return `
-            ${p.enabled ? '' : `<div class="dw-banner warning">${ic('warn')}<span>${t`Server plugins are currently disabled in config.`} ${t`Installed plugins will load after you enable them and restart the backend.`}</span><button class="dw-btn sm" type="button" data-act="adm-cfg-jump" data-section="extensions" data-focus="enableServerPlugins">${t`Configure`}</button></div>`}
+            ${enabled ? '' : `<div class="dw-banner warning">${ic('warn')}<span>${t`Server plugins are currently disabled in config.`} ${t`Installed plugins will load after you enable them and restart the backend.`}</span><button class="dw-btn sm" type="button" data-act="adm-cfg-jump" data-section="extensions" data-focus="enableServerPlugins">${t`Configure`}</button></div>`}
             <div class="dw-list">
                 <div class="dw-setrow"><span>${t`Install path`}</span><span class="dw-setrow-val mono">${esc(p.pluginsPath || '-')}</span></div>
                 <div class="dw-setrow"><span>${t`Installed directories`}</span><span class="dw-setrow-val">${plugins.length}</span></div>
             </div>
             <div class="dw-linkbox">
-                <input class="dw-inp mono" data-model="top.repo" value="${esc(tp.repo)}" placeholder="${t`Git repository URL`}" autocomplete="off" spellcheck="false">
-                <button class="dw-btn primary${this.busyCls('install')}" data-act="adm-plugin-install">${this.busyIc('install', 'download')}${t`Install`}</button>
+                <input class="dw-inp mono" data-model="top.repo" value="${esc(tp.repo)}" placeholder="${t`Git repository URL`}" autocomplete="off" spellcheck="false"${disabledAttr}>
+                <button class="dw-btn primary${this.busyCls('install')}" data-act="adm-plugin-install"${disabledAttr}>${this.busyIc('install', 'download')}${t`Install`}</button>
             </div>
-            ${plugins.length ? `<div class="dw-cards">${plugins.map(pl => this.pluginCard(pl)).join('')}</div>`
+            ${plugins.length ? `<div class="dw-cards">${plugins.map(pl => this.pluginCard(pl, enabled)).join('')}</div>`
         : `<div class="dw-empty"><span class="dw-card-icon">${ic('branch')}</span><b>${t`No server plugins installed.`}</b></div>`}`;
     }
 
-    pluginCard(pl) {
+    pluginCard(pl, enabled = true) {
         const dir = pl.directory;
         const dep = pl.dependencyStatus;
         const meta = [pl.packageName, pl.description].filter(Boolean).join(' · ') || t`No package metadata`;
@@ -1204,6 +1206,10 @@ export class AdminPages {
                 : `<span class="dw-pilltag is-ok">${t`Dependencies installed`}</span>`;
         }
         const k = name => `${name}:${dir}`;
+        const disabledAttr = enabled ? '' : ` disabled title="${esc(t`Server plugins are currently disabled in config.`)}"`;
+        const updateDisabledAttr = !enabled
+            ? disabledAttr
+            : (pl.remoteUrl ? '' : ` disabled title="${esc(t`No git remote detected`)}"`);
         return `
             <div class="dw-card" data-state="${dep?.needsInstall ? 'attention' : 'ok'}">
                 <span class="dw-card-icon">${ic('branch')}</span>
@@ -1212,8 +1218,8 @@ export class AdminPages {
                     <div class="dw-card-meta">${depTag}<span>${esc(meta)}</span></div>
                 </div>
                 <div class="dw-card-act">
-                    ${dep?.hasDependencies && dep.needsInstall ? `<button class="dw-btn${this.busyCls(k('deps'))}" data-act="adm-plugin-deps" data-dir="${esc(dir)}">${this.busyIc(k('deps'), 'download')}${t`Install dependencies`}</button>` : ''}
-                    <button class="dw-btn${this.busyCls(k('update'))}" data-act="adm-plugin-update" data-dir="${esc(dir)}" ${pl.remoteUrl ? '' : `disabled title="${t`No git remote detected`}"`}>${this.busyIc(k('update'), 'sync')}${t`Update`}</button>
+                    ${dep?.hasDependencies && dep.needsInstall ? `<button class="dw-btn${this.busyCls(k('deps'))}" data-act="adm-plugin-deps" data-dir="${esc(dir)}"${disabledAttr}>${this.busyIc(k('deps'), 'download')}${t`Install dependencies`}</button>` : ''}
+                    <button class="dw-btn${this.busyCls(k('update'))}" data-act="adm-plugin-update" data-dir="${esc(dir)}"${updateDisabledAttr}>${this.busyIc(k('update'), 'sync')}${t`Update`}</button>
                     <button class="dw-ibtn dw-adm-danger${this.busyCls(k('remove'))}" data-act="adm-plugin-remove" data-dir="${esc(dir)}" title="${t`Remove`}">${this.busyIc(k('remove'), 'trash')}</button>
                 </div>
                 <code class="dw-adm-remote">${esc(pl.remoteUrl || t`No git remote detected`)}</code>

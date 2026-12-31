@@ -43,7 +43,7 @@ export function getPluginDependencyStatus(pluginPath) {
  */
 function installWithNpm(pluginPath) {
     return new Promise((resolve, reject) => {
-        const child = spawn('npm', ['install', '--omit=dev'], { cwd: pluginPath, stdio: ['ignore', 'ignore', 'pipe'] });
+        const child = spawn('npm', ['install', '--omit=dev', '--ignore-scripts'], { cwd: pluginPath, stdio: ['ignore', 'ignore', 'pipe'] });
         let stderr = '';
         child.stderr.on('data', (chunk) => { stderr += chunk; });
         child.on('error', reject);
