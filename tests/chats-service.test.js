@@ -999,6 +999,18 @@ describe.each([
         expect((await getChat(owner, metaTarget)).header.chat_metadata.staleKey).toBeUndefined();
     });
 
+    test('scoped search matches group chat filenames as well as bare IDs', async () => {
+        await getGroupRepo().save(handle, 'club', { id: 'club', chats: ['story.JSONL', 'story.jsonl'] });
+        for (const id of ['story', 'other']) {
+            await saveChat(owner, { isGroup: true, groupId: id }, {
+                chatData: [{ chat_metadata: {} }, makeMessage('Bot', 'at the harbor')],
+            });
+        }
+
+        const hits = await searchChats(owner, { groupId: 'club', query: 'harbor' });
+        expect(hits.map(hit => hit.file_name)).toEqual(['story.jsonl']);
+    });
+
     test('searchChats rejects traversal and unsafe charDir values without reading outside chats/', async () => {
         await saveChat(owner, { isGroup: true, groupId: 'grp-outside' }, {
             chatData: [
