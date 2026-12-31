@@ -38,7 +38,7 @@ const RUNTIME_LAUNCHERS = Object.freeze({
     bun: (args, serverEntry) => ({ command: 'bun', args: [serverEntry, ...args], useAlienCwd: true }),
     deno: (args) => ({
         command: 'deno',
-        args: ['run', '--allow-run', '--allow-net', '--allow-read', '--allow-write', '--allow-sys', '--allow-env', 'server.js', ...args],
+        args: ['run', '--allow-run', '--allow-net', '--allow-read', '--allow-write', '--allow-sys', '--allow-env', '--allow-ffi', 'server.js', ...args],
         useAlienCwd: false,
     }),
     'mobile-android': (args, serverEntry) => ({ command: process.execPath, args: [serverEntry, ...args], useAlienCwd: true }),

@@ -3,7 +3,7 @@
     "type": "module",
     "license": "AGPL-3.0",
     "scripts": {
-        "test": "npm run test:unit && npm run test:storage:local && npm run test:storage:sql && npm run test:e2e",
+        "test": "npm run test:native && npm run test:unit && npm run test:storage:local && npm run test:storage:sql && npm run test:e2e",
         "test:all": "npm test && npm run test:e2e:desktop && npm run test:e2e:desktop:packaged",
         "test:unit": "node harness/run.js --profile unit",
         "test:unit:serial": "NODE_OPTIONS=--max-old-space-size=8192 node harness/run.js --profile unit --framework jest -- --runInBand",

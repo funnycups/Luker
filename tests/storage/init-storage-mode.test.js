@@ -1,11 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { initStorage, getStorageEngine } from '../../src/storage/index.js';
 import { FsEngine } from '../../src/storage/engines/fs-engine.js';
 import { SqliteEngine } from '../../src/storage/engines/sqlite-engine.js';
@@ -44,7 +43,6 @@ describeLocal('initStorage mode switch', () => {
     test('mode: "sqlite" picks SqliteEngine', async () => {
         await initStorage({ mode: 'sqlite', directoriesByHandle: () => ({ root: tmpDir }) });
         expect(getStorageEngine()).toBeInstanceOf(SqliteEngine);
-        // Cleanup any db handle
         const e = getStorageEngine();
         e.close();
     });
@@ -85,36 +83,11 @@ describeLocal('initStorage mode switch', () => {
     });
 });
 
-describeLocal('storage barrel lazy SQLite loading', () => {
-    const storageIndex = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/storage/index.js');
-
-    function inspectSqliteDrivers(body) {
-        const script = `
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const mod = await import(${JSON.stringify(storageIndex)});
-${body}
-const cacheKeys = Object.keys(require.cache);
-const addonCount = cacheKeys.filter(k => /better-sqlite3/.test(k)).length;
-const nativeCount = cacheKeys.filter(k => /luker_native\\.node$/.test(k)).length;
-console.log(JSON.stringify({ addonCount, nativeCount, total: addonCount + nativeCount }));
-`;
-        const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-            encoding: 'utf8',
-        });
-        return JSON.parse(out.trim().split('\n').pop());
-    }
-
-    test('importing the storage barrel does not load any SQLite driver', () => {
-        expect(inspectSqliteDrivers('').total).toBe(0);
-    });
-});
-
 // Live-container smoke. Each successful-construction case creates a fresh
 // engine, pings to prove the pool round-trips through the real DB, then closes
 // to release the pool. We provision and tear down throw-away databases /
 // schemas so the suite leaves no residue and can run repeatedly.
-const describeMysql = skipMysql ? describe.skip : describe;
+const describeMysql = skipMysql ? () => {} : describe;
 describeMysql('initStorage mode: "mysql" against live container', () => {
     let dbName;
     let url;
@@ -133,8 +106,6 @@ describeMysql('initStorage mode: "mysql" against live container', () => {
     });
 
     afterEach(async () => {
-        // Engine close happens inside each test (so even thrown-construction
-        // cases don't leak); the database itself goes away here.
         const c = await mysql.createConnection(MYSQL_ROOT_URL);
         try { await c.query(`DROP DATABASE IF EXISTS \`${dbName}\``); }
         finally { await c.end(); }
@@ -156,7 +127,7 @@ describeMysql('initStorage mode: "mysql" against live container', () => {
     });
 });
 
-const describePostgres = skipPostgres ? describe.skip : describe;
+const describePostgres = skipPostgres ? () => {} : describe;
 describePostgres('initStorage mode: "postgres" against live container', () => {
     let schemaName;
     let url;

@@ -67,11 +67,23 @@ jobs:
             package-lock.json
             tests/package-lock.json
 
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+
       - name: Install root dependencies
         run: npm ci --ignore-scripts
 
       - name: Install test dependencies
         run: npm ci --ignore-scripts --prefix tests
+
+      - name: Build native-core addon
+        run: |
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build --config Release -j
 
       - name: Build SQLite native dependency
         run: npm run storage:install-sqlite
@@ -153,7 +165,7 @@ jobs:
             -DLUKER_NATIVE_BUILD_STATIC=OFF \
             -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
             -DLUKER_NATIVE_BUILD_TESTS=OFF
-          cmake --build native-core/build -j
+          cmake --build native-core/build --config Release -j
           node docker/build-lib.js
 
       - name: Run Electron desktop boot smoke test
@@ -249,11 +261,23 @@ jobs:
             package-lock.json
             tests/package-lock.json
 
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+
       - name: Install root dependencies
         run: npm ci --ignore-scripts
 
       - name: Install test dependencies
         run: npm ci --ignore-scripts --prefix tests
+
+      - name: Build native-core addon
+        run: |
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build --config Release -j
 
       - name: Build SQLite native dependency
         run: npm run storage:install-sqlite
@@ -359,10 +383,22 @@ jobs:
             package-lock.json
             tests/package-lock.json
 
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+
       - name: Install root and test dependencies
         run: |
           npm ci --ignore-scripts
           npm ci --ignore-scripts --prefix tests
+
+      - name: Build native-core addon
+        run: |
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build --config Release -j
 
       - name: Build SQLite native dependency
         run: npm run storage:install-sqlite
