@@ -51,6 +51,7 @@ LUKER_NATIVE_API napi_value luker_native_init(napi_env env, napi_value exports) 
     const bool image_ok = register_image_module(env, exports);
     const bool tokenizer_ok = register_tokenizer_module(env, exports);
     const bool git_ok = register_sync_git_module(env, exports);
+    const bool vector_ok = register_vector_module(env, exports);
 
     bool exception_pending = false;
     if (napi_is_exception_pending(env, &exception_pending) == napi_ok && exception_pending) {
@@ -64,6 +65,7 @@ LUKER_NATIVE_API napi_value luker_native_init(napi_env env, napi_value exports) 
     if (!napi::set_named(env, caps, "image", napi::make_bool(env, image_ok))) return nullptr;
     if (!napi::set_named(env, caps, "tokenizer", napi::make_bool(env, tokenizer_ok))) return nullptr;
     if (!napi::set_named(env, caps, "git", napi::make_bool(env, git_ok))) return nullptr;
+    if (!napi::set_named(env, caps, "vector", napi::make_bool(env, vector_ok))) return nullptr;
     if (!napi::set_named(env, exports, "capabilities", caps)) return nullptr;
 
     return exports;

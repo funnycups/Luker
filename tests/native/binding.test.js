@@ -68,6 +68,7 @@ describe('native-core compiled addon binding and prebuilt staging', () => {
             image: true,
             tokenizer: true,
             git: true,
+            vector: true,
         });
 
         expect(resolveNativeBinding({

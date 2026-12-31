@@ -56,6 +56,7 @@ Capabilities get_engine_capabilities() noexcept {
         image_engine_available(),
         tokenizer_engine_available(),
         git_engine_available(),
+        vector_engine_available(),
     };
 }
 

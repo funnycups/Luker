@@ -21,6 +21,8 @@ LUKER_TEST(capabilities_match_per_engine_probes) {
     LUKER_EXPECT_EQ(caps.image, luker::native::image_engine_available());
     LUKER_EXPECT_EQ(caps.tokenizer, luker::native::tokenizer_engine_available());
     LUKER_EXPECT_EQ(caps.git, luker::native::git_engine_available());
+    LUKER_EXPECT_EQ(caps.vector, luker::native::vector_engine_available());
+    LUKER_EXPECT_TRUE(caps.vector);
 }
 
 int main() {

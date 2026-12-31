@@ -108,14 +108,15 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(fs.readFileSync(indexFile, 'utf8')).toBe(originalContent);
     });
 
-    test('corrupted local index.json reports actionable error without deleting index', async () => {
+    test('corrupted local index.json and index.lvec report actionable errors without deleting files', async () => {
+        const app = makeApp();
         const collectionId = 'corrupt-local-col';
         const indexDir = path.join(dirs.vectors, 'openai', collectionId, 'text-embedding-3-small');
         fs.mkdirSync(indexDir, { recursive: true });
         const indexFile = path.join(indexDir, 'index.json');
         fs.writeFileSync(indexFile, '{not valid json', 'utf8');
 
-        const res = await request(makeApp())
+        const res = await request(app)
             .post('/api/vector/list')
             .send({
                 collectionId,
@@ -127,6 +128,81 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(res.body.error).toMatch(new RegExp(`Vector index corrupted at ${collectionId}:`));
         expect(fs.existsSync(indexFile)).toBe(true);
         expect(fs.readFileSync(indexFile, 'utf8')).toBe('{not valid json');
+
+        const lvecId = 'corrupt-lvec-col';
+        await request(app)
+            .post('/api/vector/insert')
+            .send({
+                collectionId: lvecId,
+                source: 'webllm',
+                items: [{ hash: 9, text: 'hello', index: 0 }],
+                embeddings: { hello: [1, 0, 0] },
+            })
+            .expect(200);
+        const lvecFile = path.join(dirs.vectors, 'webllm', lvecId, 'index.lvec');
+        const rawBytes = fs.readFileSync(lvecFile);
+        rawBytes[64] ^= 0x55;
+        fs.writeFileSync(lvecFile, rawBytes);
+
+        const lvecRes = await request(app)
+            .post('/api/vector/list')
+            .send({ collectionId: lvecId, source: 'webllm' })
+            .expect(500);
+        expect(lvecRes.body.error).toMatch(new RegExp(`Vector index corrupted at ${lvecId}:`));
+        expect(fs.existsSync(lvecFile)).toBe(true);
+    });
+
+    test('in-flight /insert does not resurrect a collection purged while embeddings were awaiting upstream', async () => {
+        let notifyEmbedArrived;
+        const embedArrived = new Promise((resolve) => {
+            notifyEmbedArrived = resolve;
+        });
+        let releaseEmbed;
+        const allowEmbedFinish = new Promise((resolve) => {
+            releaseEmbed = resolve;
+        });
+
+        const gatedEmbedServer = http.createServer(async (_req, res) => {
+            notifyEmbedArrived();
+            await allowEmbedFinish;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                data: [{ index: 0, embedding: [1, 0, 0, 0] }],
+            }));
+        });
+        const embedPort = await listen(gatedEmbedServer);
+
+        try {
+            const app = makeApp();
+            const collectionId = 'purge-during-insert';
+            const insertPromise = request(app)
+                .post('/api/vector/insert')
+                .send({
+                    collectionId,
+                    source: 'openai',
+                    model: 'text-embedding-3-small',
+                    reverse_proxy: `http://127.0.0.1:${embedPort}/v1`,
+                    proxy_password: 'secret',
+                    items: [{ hash: 88, text: 'stale-item', index: 0 }],
+                })
+                .then((r) => r);
+
+            await embedArrived;
+
+            await request(app)
+                .post('/api/vector/purge')
+                .send({ collectionId })
+                .expect(200);
+
+            releaseEmbed();
+            const insertRes = await insertPromise;
+            expect(insertRes.status).toBe(200);
+
+            const targetDir = path.join(dirs.vectors, 'openai', collectionId);
+            expect(fs.existsSync(targetDir)).toBe(false);
+        } finally {
+            await closeServer(gatedEmbedServer);
+        }
     });
 
     test('read-only mode blocks /insert, /delete, /purge, and /purge-all with HTTP 503', async () => {
@@ -170,7 +246,7 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(fs.existsSync(marker)).toBe(true);
     });
 
-    test('read-only queries and deletes on missing collections return empty results without creating directories or index.json on disk', async () => {
+    test('read-only queries and deletes on missing collections return empty results without creating directories or index.lvec on disk', async () => {
         const missingId = 'never-created-collection';
         const missingId2 = 'never-created-collection-2';
         const missingDir1 = path.join(dirs.vectors, 'webllm', missingId);
@@ -180,7 +256,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
 
         const app = makeApp();
 
-        // /query on missing collection -> empty hits, no directory created
         const queryRes = await request(app)
             .post('/api/vector/query')
             .send({
@@ -193,7 +268,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(queryRes.body).toEqual({ metadata: [], hashes: [] });
         expect(fs.existsSync(missingDir1)).toBe(false);
 
-        // /query with includeVectors: true on missing collection -> preserves queryVector, no directory created
         const queryWithVecRes = await request(app)
             .post('/api/vector/query')
             .send({
@@ -207,7 +281,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(queryWithVecRes.body).toEqual({ metadata: [], hashes: [], queryVector: [1, 0, 0] });
         expect(fs.existsSync(missingDir1)).toBe(false);
 
-        // /query-by-vector on missing collection -> empty hits, no directory created
         const byVecRes = await request(app)
             .post('/api/vector/query-by-vector')
             .send({
@@ -219,7 +292,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(byVecRes.body).toEqual({ metadata: [], hashes: [] });
         expect(fs.existsSync(missingDir1)).toBe(false);
 
-        // /query-multi on missing collections -> {}, no directories created
         const multiRes = await request(app)
             .post('/api/vector/query-multi')
             .send({
@@ -233,7 +305,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(fs.existsSync(missingDir1)).toBe(false);
         expect(fs.existsSync(missingDir2)).toBe(false);
 
-        // /list on missing collection -> [], no directory created
         const listRes = await request(app)
             .post('/api/vector/list')
             .send({
@@ -244,7 +315,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(listRes.body).toEqual([]);
         expect(fs.existsSync(missingDir1)).toBe(false);
 
-        // /delete on missing collection -> 200, no directory created
         await request(app)
             .post('/api/vector/delete')
             .send({
@@ -255,7 +325,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
             .expect(200);
         expect(fs.existsSync(missingDir1)).toBe(false);
 
-        // /insert creates the index on disk, and subsequent queries return matches
         await request(app)
             .post('/api/vector/insert')
             .send({
@@ -265,7 +334,8 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
                 embeddings: { hello: [1, 0, 0] },
             })
             .expect(200);
-        expect(fs.existsSync(path.join(missingDir1, 'index.json'))).toBe(true);
+        expect(fs.existsSync(path.join(missingDir1, 'index.lvec'))).toBe(true);
+        expect(fs.existsSync(path.join(missingDir1, 'index.json'))).toBe(false);
 
         const afterInsertQuery = await request(app)
             .post('/api/vector/query-by-vector')
@@ -277,7 +347,6 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
             .expect(200);
         expect(afterInsertQuery.body.hashes).toEqual([42]);
 
-        // /query-multi mixing existing and missing collection only queries the existing one without creating missingDir2
         const mixedMulti = await request(app)
             .post('/api/vector/query-multi')
             .send({
@@ -290,5 +359,67 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(mixedMulti.body[missingId]?.hashes).toEqual([42]);
         expect(mixedMulti.body[missingId2]).toBeUndefined();
         expect(fs.existsSync(missingDir2)).toBe(false);
+    });
+
+    test('read routes serve unmigrated legacy index.json purely in memory without modifying disk when storage is read-only', async () => {
+        const legacyId = 'ro-legacy-collection';
+        const legacyDir = path.join(dirs.vectors, 'webllm', legacyId);
+        fs.mkdirSync(legacyDir, { recursive: true });
+        const legacyIndexPath = path.join(legacyDir, 'index.json');
+        const legacyExtMetaPath = path.join(legacyDir, 'ext-meta.json');
+        fs.writeFileSync(legacyExtMetaPath, JSON.stringify({ hash: 77, text: 'chunk-b', index: 1 }), 'utf8');
+        fs.writeFileSync(legacyIndexPath, JSON.stringify({
+            version: 1,
+            items: [
+                { id: '1', vector: [1, 0, 0], norm: 1, metadata: { hash: 77, text: 'chunk-a', index: 0 } },
+                { id: '2', vector: [0, 1, 0], norm: 1, metadata: {}, metadataFile: 'ext-meta.json' },
+            ],
+        }), 'utf8');
+
+        setReadOnly(true);
+        const app = makeApp();
+
+        const listRes = await request(app)
+            .post('/api/vector/list')
+            .send({ collectionId: legacyId, source: 'webllm' })
+            .expect(200);
+        expect(listRes.body).toEqual([77, 77]);
+
+        const qRes = await request(app)
+            .post('/api/vector/query')
+            .send({
+                collectionId: legacyId,
+                source: 'webllm',
+                searchText: 'probe',
+                embeddings: { probe: [0, 1, 0] },
+                topK: 2,
+                threshold: 0.5,
+            })
+            .expect(200);
+        expect(qRes.body.hashes).toEqual([77]);
+        expect(qRes.body.metadata[0].text).toBe('chunk-b');
+
+        const qbvRes = await request(app)
+            .post('/api/vector/query-by-vector')
+            .send({ collectionId: legacyId, source: 'webllm', vector: [1, 0, 0], topK: 1, threshold: 0.5 })
+            .expect(200);
+        expect(qbvRes.body.metadata[0].text).toBe('chunk-a');
+
+        const multiRes = await request(app)
+            .post('/api/vector/query-multi')
+            .send({
+                collectionIds: [legacyId],
+                source: 'webllm',
+                searchText: 'probe',
+                embeddings: { probe: [1, 0, 0] },
+                topK: 2,
+                threshold: 0.5,
+            })
+            .expect(200);
+        expect(multiRes.body[legacyId]?.hashes).toEqual([77]);
+
+        expect(fs.existsSync(legacyIndexPath)).toBe(true);
+        expect(fs.existsSync(legacyExtMetaPath)).toBe(true);
+        expect(fs.existsSync(path.join(legacyDir, 'index.lvec'))).toBe(false);
     });
 });

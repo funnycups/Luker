@@ -158,10 +158,30 @@ describe('backend misc fixes', () => {
             });
         expect(listRes.status).toBe(200);
         const collectionDir = path.join(dirs.vectors, 'koboldcpp', 'kcpp-batch-test');
-        const indexJson = JSON.parse(fs.readFileSync(path.join(collectionDir, 'index.json'), 'utf8'));
-        expect(indexJson.items).toHaveLength(12);
-        const item10 = indexJson.items.find(it => it.metadata?.text === 'chunk-10');
-        const item11 = indexJson.items.find(it => it.metadata?.text === 'chunk-11');
+        expect(fs.existsSync(path.join(collectionDir, 'index.lvec'))).toBe(true);
+        expect(fs.existsSync(path.join(collectionDir, 'index.json'))).toBe(false);
+
+        const hashesRes = await request(app)
+            .post('/api/vector/list')
+            .send({ collectionId: 'kcpp-batch-test', source: 'koboldcpp' })
+            .expect(200);
+        expect(hashesRes.body).toHaveLength(12);
+
+        const queryRes = await request(app)
+            .post('/api/vector/query')
+            .send({
+                collectionId: 'kcpp-batch-test',
+                source: 'koboldcpp',
+                searchText: 'chunk-11',
+                embeddings,
+                topK: 20,
+                threshold: -1,
+                includeVectors: true,
+            })
+            .expect(200);
+        expect(queryRes.body.metadata).toHaveLength(12);
+        const item10 = queryRes.body.metadata.find(it => it.text === 'chunk-10');
+        const item11 = queryRes.body.metadata.find(it => it.text === 'chunk-11');
         expect(item10.vector).toEqual([10, 1, 2]);
         expect(item11.vector).toEqual([11, 1, 2]);
     });

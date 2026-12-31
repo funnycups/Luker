@@ -12,5 +12,6 @@ bool register_json_module(napi_env env, napi_value root_exports);
 bool register_image_module(napi_env env, napi_value root_exports);
 bool register_tokenizer_module(napi_env env, napi_value root_exports);
 bool register_sync_git_module(napi_env env, napi_value root_exports);
+bool register_vector_module(napi_env env, napi_value root_exports);
 
 }  // namespace luker::native

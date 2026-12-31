@@ -247,7 +247,7 @@ export function getNativeBinding() {
 
 /**
  * Returns true when the named native engine capability is active.
- * @param {'sqlite' | 'json' | 'image' | 'tokenizer' | 'git'} capability
+ * @param {'sqlite' | 'json' | 'image' | 'tokenizer' | 'git' | 'vector'} capability
  * @returns {boolean}
  */
 export function hasNativeCapability(capability) {

@@ -80,6 +80,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/src/json/module.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/image/module.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizer/module.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/sync_git/module.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/vector/module.cmake")
 
 # ---------------------------------------------------------------------------
 # Pure C++20 engine library (strictly decoupled from Node-API / V8)
@@ -281,7 +282,7 @@ if(LUKER_NATIVE_BUILD_TESTS)
 
     # Allow each engine module to define its own standalone CTest target in
     # native-core/src/<mod>/tests.cmake without modifying this file.
-    foreach(mod sqlite json image tokenizer sync_git)
+    foreach(mod sqlite json image tokenizer sync_git vector)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${mod}/tests.cmake")
             include("${CMAKE_CURRENT_SOURCE_DIR}/src/${mod}/tests.cmake")
             if(TARGET "luker_native_${mod}_test")

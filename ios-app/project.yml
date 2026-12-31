@@ -195,6 +195,7 @@ targets:
           - "$(SRCROOT)/../native-core/third_party/image/libwebp/src"
           - "$(SRCROOT)/../native-core/src/json"
           - "$(SRCROOT)/../native-core/src/tokenizer"
+          - "$(SRCROOT)/../native-core/src/vector"
     sources:
       - path: ../native-core/src
         excludes:

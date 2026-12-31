@@ -1,7 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
 
-import vectra from 'vectra';
 import express from 'express';
 import rawFetch from '../net/fetch.js';
 import { guardAbortedFetch } from '../net/abort.js';
@@ -9,6 +8,13 @@ import { guardAbortedFetch } from '../net/abort.js';
 const fetch = guardAbortedFetch(rawFetch);
 import sanitize from 'sanitize-filename';
 import { sanitizeFileName } from '../util.js';
+
+import {
+    LocalVectorIndex,
+    VectorIndexCorruptError,
+    queryMultiLocalIndexes,
+    withDirectoryTreeLock,
+} from '../vectors/local-index.js';
 
 import { getNomicAIBatchVector, getNomicAIVector } from '../vectors/nomicai-vectors.js';
 import { getOpenAIVector, getOpenAIBatchVector } from '../vectors/openai-vectors.js';
@@ -81,6 +87,65 @@ const SOURCES = [
     'siliconflow',
     'workers_ai',
 ];
+
+/** @type {Map<string, number>} */
+const userPurgeAllEpochs = new Map();
+/** @type {Map<string, number>} */
+const collectionPurgeEpochs = new Map();
+
+function readPurgeStamp(userRoot, collectionFolder) {
+    const rootKey = path.resolve(userRoot);
+    const colKey = `${rootKey}\0${collectionFolder}`;
+    return {
+        allEpoch: userPurgeAllEpochs.get(rootKey) ?? 0,
+        colEpoch: collectionPurgeEpochs.get(colKey) ?? 0,
+    };
+}
+
+function bumpPurgeAllEpoch(userRoot) {
+    const rootKey = path.resolve(userRoot);
+    userPurgeAllEpochs.set(rootKey, (userPurgeAllEpochs.get(rootKey) ?? 0) + 1);
+}
+
+function bumpCollectionPurgeEpoch(userRoot, collectionFolder) {
+    const rootKey = path.resolve(userRoot);
+    const colKey = `${rootKey}\0${collectionFolder}`;
+    collectionPurgeEpochs.set(colKey, (collectionPurgeEpochs.get(colKey) ?? 0) + 1);
+}
+
+function makeInvalidVectorRequestError(message) {
+    return Object.assign(new Error(message), { code: 'LVEC_INVALID_ARG', status: 400 });
+}
+
+function parseSource(raw, fallback = 'transformers') {
+    if (raw === undefined || raw === null) {
+        return fallback;
+    }
+    const trimmed = String(raw).trim();
+    return trimmed || fallback;
+}
+
+function parseTopK(raw, defaultValue = 10) {
+    if (raw === undefined || raw === null || raw === '') {
+        return defaultValue;
+    }
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    if (typeof raw === 'boolean' || !Number.isFinite(num) || num < 0) {
+        throw makeInvalidVectorRequestError('topK must be a non-negative finite number');
+    }
+    return Math.floor(num);
+}
+
+function parseThreshold(raw, defaultValue = 0.0) {
+    if (raw === undefined || raw === null || raw === '') {
+        return defaultValue;
+    }
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    if (typeof raw === 'boolean' || Number.isNaN(num)) {
+        throw makeInvalidVectorRequestError('threshold must be a number');
+    }
+    return num;
+}
 
 /**
  * Gets the vector for the given text from the given source.
@@ -237,31 +302,36 @@ function getModelScope(sourceSettings) {
     return (sourceSettings?.model || '');
 }
 
-/**
- * Gets the index for the vector collection
- * @param {import('../users.js').UserDirectoryList} directories - User directories
- * @param {string} collectionId - The collection ID
- * @param {string} source - The source of the vector
- * @param {object} sourceSettings - The model for the source
- * @param {{ createIfMissing?: boolean }} [options]
- * @returns {Promise<vectra.LocalIndex | null>} - The index for the collection, or null when missing and createIfMissing is false
- */
-async function getIndex(directories, collectionId, source, sourceSettings, { createIfMissing = false } = {}) {
+function resolveCollectionFolder(directories, collectionId, source, sourceSettings) {
     const model = getModelScope(sourceSettings);
     const sourceFolder = sanitizeFileName(source);
     const collectionFolder = sanitizeFileName(collectionId);
     if (!sourceFolder || !collectionFolder) {
-        throw new Error('Vector source or collection ID is empty after sanitizing');
+        throw makeInvalidVectorRequestError('Vector source or collection ID is empty after sanitizing');
     }
-    const pathToFile = path.join(directories.vectors, sourceFolder, collectionFolder, sanitize(model));
-    const store = new vectra.LocalIndex(pathToFile);
+    return path.join(directories.vectors, sourceFolder, collectionFolder, sanitize(model));
+}
+
+/**
+ * Gets the index for the vector collection.
+ * @param {import('../users.js').UserDirectoryList} directories - User directories
+ * @param {string} collectionId - The collection ID
+ * @param {string} source - The source of the vector
+ * @param {object} sourceSettings - The model for the source
+ * @param {{ createIfMissing?: boolean, handle?: string | null }} [options]
+ * @returns {Promise<LocalVectorIndex | null>} - The index for the collection, or null when missing and createIfMissing is false
+ */
+async function getIndex(directories, collectionId, source, sourceSettings, { createIfMissing = false, handle = null } = {}) {
+    const folderPath = resolveCollectionFolder(directories, collectionId, source, sourceSettings);
+    const store = new LocalVectorIndex(folderPath, {
+        wrapMigrationWrite: (fn) => runGatedWrite({ userRoot: directories.root, handle }, fn),
+    });
 
     if (!await store.isIndexCreated()) {
         if (!createIfMissing) {
             return null;
         }
-        // Creating an empty index writes synced data; only this step takes a gate slot.
-        await runGatedWrite({ userRoot: directories.root }, () => store.createIndex(), { dirty: false });
+        await runGatedWrite({ userRoot: directories.root, handle }, () => store.createIndex(), { dirty: false });
     }
 
     return store;
@@ -277,24 +347,47 @@ async function getIndex(directories, collectionId, source, sourceSettings, { cre
  * @param {import('express').Request} [request] - Inspector-carrying request
  */
 async function insertVectorItems(directories, collectionId, source, sourceSettings, items, request = null) {
-    // Embeddings are fetched first without a gate slot; the index update then
-    // runs under one slot and never waits on the network.
+    if (items.length === 0) {
+        return { insertedCount: 0, vectorDim: null };
+    }
+    // Validate folder resolution and snapshot the purge epoch before awaiting
+    // upstream embeddings; if `/purge` or `/purge-all` runs while embeddings are
+    // in flight, the stale insert is dropped instead of resurrecting the purged folder.
+    resolveCollectionFolder(directories, collectionId, source, sourceSettings);
+    const collectionFolder = sanitizeFileName(collectionId);
+    const stampBefore = readPurgeStamp(directories.root, collectionFolder);
+
     const vectors = await getBatchVector(source, sourceSettings, items.map(x => x.text), false, directories, request);
-    await runGatedWrite({ userRoot: directories.root, handle: request?.user?.profile?.handle ?? null }, async () => {
-        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: true });
-        await store.beginUpdate();
-        for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            await store.upsertItem({ vector: vectors[i], metadata: { hash: item.hash, text: item.text, index: item.index, ...(item.metadata || {}) } });
+    if (!Array.isArray(vectors) || vectors.length !== items.length) {
+        throw new Error(`Embedding source "${source}" returned ${Array.isArray(vectors) ? vectors.length : 0} vectors for ${items.length} items`);
+    }
+
+    const firstVec = vectors[0];
+    const vectorDim = (Array.isArray(firstVec) || ArrayBuffer.isView(firstVec)) ? firstVec.length : null;
+    const handle = request?.user?.profile?.handle ?? null;
+    let insertedCount = 0;
+
+    await runGatedWrite({ userRoot: directories.root, handle }, async () => {
+        const stampNow = readPurgeStamp(directories.root, collectionFolder);
+        if (stampNow.allEpoch !== stampBefore.allEpoch || stampNow.colEpoch !== stampBefore.colEpoch) {
+            return;
         }
-        await store.endUpdate();
+        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: true, handle });
+        await store.upsertItems(items.map((item, i) => ({
+            vector: vectors[i],
+            metadata: {
+                ...(item.metadata || {}),
+                hash: item.hash,
+                text: item.text,
+                index: item.index,
+            },
+        })));
+        insertedCount = items.length;
     });
 
-    // Return first vector dim so the router can surface `vectorDim` on the
-    // inspector entry without a second pass over the vectors array.
     return {
-        insertedCount: items.length,
-        vectorDim: Array.isArray(vectors[0]) ? vectors[0].length : null,
+        insertedCount,
+        vectorDim,
     };
 }
 
@@ -312,10 +405,7 @@ async function getSavedHashes(directories, collectionId, source, sourceSettings)
         return [];
     }
 
-    const items = await store.listItems();
-    const hashes = items.map(x => Number(x.metadata.hash));
-
-    return hashes;
+    return await store.listHashes();
 }
 
 /**
@@ -329,19 +419,11 @@ async function getSavedHashes(directories, collectionId, source, sourceSettings)
  */
 async function deleteVectorItems(directories, collectionId, source, sourceSettings, hashes, handle = null) {
     await runGatedWrite({ userRoot: directories.root, handle }, async () => {
-        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
+        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false, handle });
         if (!store) {
             return;
         }
-        const items = await store.listItemsByMetadata({ hash: { '$in': hashes } });
-
-        await store.beginUpdate();
-
-        for (const item of items) {
-            await store.deleteItem(item.id);
-        }
-
-        await store.endUpdate();
+        await store.deleteByHashes(hashes);
     });
 }
 
@@ -356,7 +438,7 @@ async function deleteVectorItems(directories, collectionId, source, sourceSettin
  * @param {number} threshold - The threshold for the search
  * @param {boolean} [includeVectors]
  * @param {import('express').Request} [request] - Inspector-carrying request
- * @returns {Promise<{hashes: number[], metadata: object[]}>} - The metadata of the items that match the search text
+ * @returns {Promise<{hashes: number[], metadata: object[], queryVector?: number[]}>}
  */
 async function queryCollection(directories, collectionId, source, sourceSettings, searchText, topK, threshold, includeVectors = false, request = null) {
     const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
@@ -369,8 +451,7 @@ async function queryCollection(directories, collectionId, source, sourceSettings
         return response;
     }
 
-    const result = await store.queryItems(vector, topK);
-    const filtered = result.filter(x => x.score >= threshold);
+    const filtered = await store.queryItems(vector, topK, { threshold, includeVectors });
     const metadata = filtered.map(x => {
         const entry = { ...x.item.metadata, score: x.score };
         if (includeVectors && Array.isArray(x.item.vector)) {
@@ -400,36 +481,32 @@ async function queryCollection(directories, collectionId, source, sourceSettings
  * @returns {Promise<Record<string, { hashes: number[], metadata: object[] }>>} - The top K results from each collection
  */
 async function multiQueryCollection(directories, collectionIds, source, sourceSettings, searchText, topK, threshold, request = null) {
+    const collections = collectionIds.map((collectionId) => ({
+        collectionId,
+        folderPath: resolveCollectionFolder(directories, collectionId, source, sourceSettings),
+    }));
     const vector = await getVector(source, sourceSettings, searchText, true, directories, request);
-    const results = [];
-
-    for (const collectionId of collectionIds) {
-        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
-        if (!store) {
-            continue;
-        }
-        const result = await store.queryItems(vector, topK);
-        results.push(...result.map(result => ({ collectionId, result })));
-    }
-
-    // Sort results by descending similarity, apply threshold, and take top K
-    const sortedResults = results
-        .sort((a, b) => b.result.score - a.result.score)
-        .filter(x => x.result.score >= threshold)
-        .slice(0, topK);
+    const sortedResults = await queryMultiLocalIndexes(collections, vector, {
+        topK,
+        threshold,
+        wrapMigrationWrite: (fn) => runGatedWrite({
+            userRoot: directories.root,
+            handle: request?.user?.profile?.handle ?? null,
+        }, fn),
+    });
 
     /**
      * Group the results by collection ID
      * @type {Record<string, { hashes: number[], metadata: object[] }>}
      */
     const groupedResults = {};
-    for (const result of sortedResults) {
-        if (!groupedResults[result.collectionId]) {
-            groupedResults[result.collectionId] = { hashes: [], metadata: [] };
+    for (const hit of sortedResults) {
+        if (!groupedResults[hit.collectionId]) {
+            groupedResults[hit.collectionId] = { hashes: [], metadata: [] };
         }
 
-        groupedResults[result.collectionId].hashes.push(Number(result.result.item.metadata.hash));
-        groupedResults[result.collectionId].metadata.push({ ...result.result.item.metadata, score: result.result.score });
+        groupedResults[hit.collectionId].hashes.push(Number(hit.metadata.hash));
+        groupedResults[hit.collectionId].metadata.push({ ...hit.metadata, score: hit.score });
     }
 
     return groupedResults;
@@ -460,14 +537,21 @@ function handleVectorEndpointError(req, res, next, error) {
             ...(error.upstreamStatus !== undefined ? { upstreamStatus: error.upstreamStatus } : {}),
         });
     }
-    if (error?.status === 400) {
-        return res.status(400).json({ error: error.message || 'Bad request' });
+    if (error?.status === 400 || error?.code === 'LVEC_INVALID_ARG') {
+        return res.status(400).json({
+            error: error.message || 'Bad request',
+            ...(error?.code ? { code: error.code } : {}),
+        });
     }
-    if (error instanceof SyntaxError) {
+    if (error instanceof SyntaxError || error instanceof VectorIndexCorruptError) {
         const collectionId = String(req.body?.collectionId || (Array.isArray(req.body?.collectionIds) ? req.body.collectionIds.join(',') : '') || 'unknown');
         const message = `Vector index corrupted at ${collectionId}: ${error.message}`;
         console.error(message);
         return res.status(500).json({ error: message });
+    }
+    if (error?.code === 'LVEC_DIM_MISMATCH') {
+        console.error(redactError(error));
+        return res.status(500).json({ error: error.message, code: error.code });
     }
 
     console.error(redactError(error));
@@ -501,19 +585,19 @@ function resolveVectorSourceSettings(source, req) {
 export const router = express.Router();
 
 router.post('/query', async (req, res, next) => {
-    const source = String(req.body.source) || 'transformers';
+    const source = parseSource(req.body?.source, 'transformers');
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('query', req.body));
     try {
-        if (!req.body.collectionId || !req.body.searchText) {
+        if (!req.body?.collectionId || !req.body?.searchText) {
             if (inspect) failEmbeddingInspection(req, 'Missing collectionId or searchText', 400);
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
         const searchText = String(req.body.searchText);
-        const topK = Number(req.body.topK) || 10;
-        const threshold = Number(req.body.threshold) || 0.0;
+        const topK = parseTopK(req.body.topK, 10);
+        const threshold = parseThreshold(req.body.threshold, 0.0);
         const sourceSettings = resolveVectorSourceSettings(source, req);
         const includeVectors = Boolean(req.body.includeVectors);
 
@@ -542,31 +626,44 @@ router.post('/query', async (req, res, next) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : (error?.status || 500));
+        const status = error instanceof SecretResolutionError
+            ? error.status
+            : ((error?.status === 400 || error?.code === 'LVEC_INVALID_ARG') ? 400 : (error?.status || 500));
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), status);
         return handleVectorEndpointError(req, res, next, error);
     }
 });
 
 router.post('/query-by-vector', async (req, res, next) => {
     try {
-        if (!req.body.collectionId || !Array.isArray(req.body.vector) || req.body.vector.length === 0) {
+        if (!req.body?.collectionId || !Array.isArray(req.body?.vector) || req.body.vector.length === 0) {
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
-        const vector = req.body.vector.map(x => Number(x) || 0);
-        const topK = Number(req.body.topK) || 10;
-        const threshold = Number(req.body.threshold) || 0.0;
-        const source = String(req.body.source) || 'transformers';
+        const vector = new Float32Array(req.body.vector.length);
+        for (let i = 0; i < req.body.vector.length; i++) {
+            const elem = req.body.vector[i];
+            if (typeof elem !== 'number' || !Number.isFinite(elem)) {
+                throw makeInvalidVectorRequestError(`Query vector contains non-finite value at index ${i}`);
+            }
+            const f = Math.fround(elem);
+            if (!Number.isFinite(f)) {
+                throw makeInvalidVectorRequestError(`Query vector value overflows float32 at index ${i}`);
+            }
+            vector[i] = f;
+        }
+        const topK = parseTopK(req.body.topK, 10);
+        const threshold = parseThreshold(req.body.threshold, 0.0);
+        const source = parseSource(req.body.source, 'transformers');
         const sourceSettings = getSourceSettings(source, req);
         const includeVectors = Boolean(req.body.includeVectors);
 
         const store = await getIndex(req.user.directories, collectionId, source, sourceSettings, { createIfMissing: false });
-        if (!store) {
+        if (!store || topK === 0) {
             return res.json({ metadata: [], hashes: [] });
         }
-        const result = await store.queryItems(vector, topK);
-        const filtered = result.filter(x => x.score >= threshold);
+        const filtered = await store.queryItems(vector, topK, { threshold, includeVectors });
         const metadata = filtered.map(x => {
             const entry = { ...x.item.metadata, score: x.score };
             if (includeVectors && Array.isArray(x.item.vector)) {
@@ -582,28 +679,23 @@ router.post('/query-by-vector', async (req, res, next) => {
 });
 
 router.post('/query-multi', async (req, res, next) => {
-    const source = String(req.body.source) || 'transformers';
+    const source = parseSource(req.body?.source, 'transformers');
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('query-multi', req.body));
     try {
-        if (!Array.isArray(req.body.collectionIds) || !req.body.searchText) {
+        if (!Array.isArray(req.body?.collectionIds) || !req.body?.searchText) {
             if (inspect) failEmbeddingInspection(req, 'Missing collectionIds or searchText', 400);
             return res.sendStatus(400);
         }
 
         const collectionIds = req.body.collectionIds.map(x => String(x));
         const searchText = String(req.body.searchText);
-        const topK = Number(req.body.topK) || 10;
-        const threshold = Number(req.body.threshold) || 0.0;
+        const topK = parseTopK(req.body.topK, 10);
+        const threshold = parseThreshold(req.body.threshold, 0.0);
         const sourceSettings = resolveVectorSourceSettings(source, req);
 
         const results = await multiQueryCollection(req.user.directories, collectionIds, source, sourceSettings, searchText, topK, threshold, inspect ? req : null);
         if (inspect) {
-            // multiQueryCollection returns { [collectionId]: { hashes, metadata } };
-            // flatten across collections into a single hits list so the UI
-            // renders the full set behind foldable <details> without paging
-            // through per-collection buckets. No truncation — everything the
-            // upstream returned gets stored verbatim.
             const flatHits = [];
             let totalHits = 0;
             for (const [cid, group] of Object.entries(results || {})) {
@@ -629,7 +721,10 @@ router.post('/query-multi', async (req, res, next) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : (error?.status || 500));
+        const status = error instanceof SecretResolutionError
+            ? error.status
+            : ((error?.status === 400 || error?.code === 'LVEC_INVALID_ARG') ? 400 : (error?.status || 500));
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), status);
         return handleVectorEndpointError(req, res, next, error);
     }
 });
@@ -639,15 +734,15 @@ router.post('/rerank', async (req, res) => {
     // no local-only source path exists, so inspection is unconditional.
     startEmbeddingInspection(req, extractEmbeddingMeta('rerank', req.body));
     try {
-        if (!req.body.query || !Array.isArray(req.body.documents)) {
+        if (!req.body?.query || !Array.isArray(req.body?.documents)) {
             failEmbeddingInspection(req, 'Missing query or documents', 400);
             return res.sendStatus(400);
         }
 
         const query = String(req.body.query);
         const documents = req.body.documents;
-        const topK = Number(req.body.topK) || 5;
-        const source = String(req.body.source) || 'cohere';
+        const topK = parseTopK(req.body.topK, 5);
+        const source = parseSource(req.body.source, 'cohere');
         const credentials = getCommonCredentials(req);
         if (source !== 'custom' && !credentials.reverseProxy) {
             credentials.secretId = parseRequestedSecretId(req);
@@ -679,7 +774,7 @@ router.post('/rerank', async (req, res) => {
             failEmbeddingInspection(req, error.message, error.status);
             return res.status(error.status).json({ error: error.message });
         }
-        if (error?.status === 400) {
+        if (error?.status === 400 || error?.code === 'LVEC_INVALID_ARG') {
             failEmbeddingInspection(req, error.message, 400);
             return res.status(400).json({ error: error.message });
         }
@@ -792,7 +887,7 @@ router.post('/models', async (req, res) => {
 
 router.post('/test', async (req, res) => {
     try {
-        const source = String(req.body.source || '').trim();
+        const source = String(req.body?.source || '').trim();
         if (!source) {
             return res.sendStatus(400);
         }
@@ -839,23 +934,38 @@ router.post('/test', async (req, res) => {
 });
 
 router.post('/insert', async (req, res, next) => {
-    const source = String(req.body.source) || 'transformers';
+    const source = parseSource(req.body?.source, 'transformers');
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('insert', req.body));
     try {
         assertWritable();
-        if (!Array.isArray(req.body.items) || !req.body.collectionId) {
+        if (!Array.isArray(req.body?.items) || !req.body?.collectionId) {
             if (inspect) failEmbeddingInspection(req, 'Missing items or collectionId', 400);
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
-        const items = req.body.items.map(x => ({
-            hash: x.hash,
-            text: x.text,
-            index: x.index,
-            ...(x.metadata && typeof x.metadata === 'object' && !Array.isArray(x.metadata) ? { metadata: x.metadata } : {}),
-        }));
+        const items = req.body.items.map((x, idx) => {
+            if (!x || typeof x !== 'object') {
+                throw makeInvalidVectorRequestError(`Vector item at index ${idx} must be an object`);
+            }
+            if (x.hash === undefined || x.hash === null || x.hash === '' || typeof x.hash === 'boolean') {
+                throw makeInvalidVectorRequestError(`Vector item at index ${idx} is missing a finite numeric hash`);
+            }
+            const hash = typeof x.hash === 'number' ? x.hash : Number(x.hash);
+            if (!Number.isFinite(hash)) {
+                throw makeInvalidVectorRequestError(`Vector item at index ${idx} has non-finite hash`);
+            }
+            if (typeof x.text !== 'string') {
+                throw makeInvalidVectorRequestError(`Vector item at index ${idx} must have a string text field`);
+            }
+            return {
+                hash: Object.is(hash, -0) ? 0 : hash,
+                text: x.text,
+                index: x.index,
+                ...(x.metadata && typeof x.metadata === 'object' && !Array.isArray(x.metadata) ? { metadata: x.metadata } : {}),
+            };
+        });
         const sourceSettings = resolveVectorSourceSettings(source, req);
 
         const insertResult = await insertVectorItems(req.user.directories, collectionId, source, sourceSettings, items, inspect ? req : null);
@@ -871,19 +981,24 @@ router.post('/insert', async (req, res, next) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), isForwardedStorageError(error) ? 503 : (error instanceof SecretResolutionError ? error.status : (error?.status || 500)));
+        const status = isForwardedStorageError(error)
+            ? 503
+            : (error instanceof SecretResolutionError
+                ? error.status
+                : ((error?.status === 400 || error?.code === 'LVEC_INVALID_ARG') ? 400 : (error?.status || 500)));
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), status);
         return handleVectorEndpointError(req, res, next, error);
     }
 });
 
 router.post('/list', async (req, res, next) => {
     try {
-        if (!req.body.collectionId) {
+        if (!req.body?.collectionId) {
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
-        const source = String(req.body.source) || 'transformers';
+        const source = parseSource(req.body.source, 'transformers');
         const sourceSettings = getSourceSettings(source, req);
 
         const hashes = await getSavedHashes(req.user.directories, collectionId, source, sourceSettings);
@@ -896,13 +1011,22 @@ router.post('/list', async (req, res, next) => {
 router.post('/delete', async (req, res, next) => {
     try {
         assertWritable();
-        if (!Array.isArray(req.body.hashes) || !req.body.collectionId) {
+        if (!Array.isArray(req.body?.hashes) || !req.body?.collectionId) {
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
-        const hashes = req.body.hashes.map(x => Number(x));
-        const source = String(req.body.source) || 'transformers';
+        const hashes = req.body.hashes.map((x, idx) => {
+            if (x === undefined || x === null || x === '' || typeof x === 'boolean') {
+                throw makeInvalidVectorRequestError(`Delete hash at index ${idx} must be a finite number`);
+            }
+            const num = typeof x === 'number' ? x : Number(x);
+            if (!Number.isFinite(num)) {
+                throw makeInvalidVectorRequestError(`Delete hash at index ${idx} must be a finite number`);
+            }
+            return Object.is(num, -0) ? 0 : num;
+        });
+        const source = parseSource(req.body.source, 'transformers');
         const sourceSettings = getSourceSettings(source, req);
 
         await deleteVectorItems(req.user.directories, collectionId, source, sourceSettings, hashes, req.user?.profile?.handle ?? null);
@@ -916,14 +1040,17 @@ router.post('/purge-all', async (req, res, next) => {
     try {
         assertWritable();
         await runGatedWrite({ userRoot: req.user.directories.root, handle: req.user?.profile?.handle ?? null }, async () => {
-            for (const source of SOURCES) {
-                const sourcePath = path.join(req.user.directories.vectors, sanitize(source));
-                if (!fs.existsSync(sourcePath)) {
-                    continue;
+            bumpPurgeAllEpoch(req.user.directories.root);
+            await withDirectoryTreeLock(req.user.directories.vectors, async () => {
+                for (const source of SOURCES) {
+                    const sourcePath = path.join(req.user.directories.vectors, sanitize(source));
+                    if (!fs.existsSync(sourcePath)) {
+                        continue;
+                    }
+                    await fs.promises.rm(sourcePath, { recursive: true, force: true });
+                    console.info(`Deleted vector source store at ${sourcePath}`);
                 }
-                await fs.promises.rm(sourcePath, { recursive: true });
-                console.info(`Deleted vector source store at ${sourcePath}`);
-            }
+            });
         });
 
         return res.sendStatus(200);
@@ -939,19 +1066,22 @@ router.post('/purge-all', async (req, res, next) => {
 router.post('/purge', async (req, res, next) => {
     try {
         assertWritable();
-        const collectionFolder = sanitizeFileName(String(req.body.collectionId ?? ''));
+        const collectionFolder = sanitizeFileName(String(req.body?.collectionId ?? ''));
         if (!collectionFolder) {
             return res.sendStatus(400);
         }
 
         await runGatedWrite({ userRoot: req.user.directories.root, handle: req.user?.profile?.handle ?? null }, async () => {
+            bumpCollectionPurgeEpoch(req.user.directories.root, collectionFolder);
             for (const source of SOURCES) {
                 const sourcePath = path.join(req.user.directories.vectors, sanitize(source), collectionFolder);
-                if (!fs.existsSync(sourcePath)) {
-                    continue;
-                }
-                await fs.promises.rm(sourcePath, { recursive: true });
-                console.info(`Deleted vector index at ${sourcePath}`);
+                await withDirectoryTreeLock(sourcePath, async () => {
+                    if (!fs.existsSync(sourcePath)) {
+                        return;
+                    }
+                    await fs.promises.rm(sourcePath, { recursive: true, force: true });
+                    console.info(`Deleted vector index at ${sourcePath}`);
+                });
             }
         });
 

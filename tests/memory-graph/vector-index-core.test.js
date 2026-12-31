@@ -434,7 +434,7 @@ describe('diffAgainstRemote', () => {
         // its diff from nodeToHash and would output pending=0. diffAgainstRemote
         // ignores nodeToHash entirely and reflects what the server actually holds.
         const desired = buildDesiredIndexEntries(makeStore(), profile);
-        const remote = new Set(); // vectra empty despite bookkeeping claiming otherwise
+        const remote = new Set(); // vector store empty despite bookkeeping claiming otherwise
         const plan = diffAgainstRemote(desired, remote);
         expect(plan.toInsert.map(e => e.nodeId).sort()).toEqual(['n1', 'n2']);
         expect(plan.toDelete).toEqual([]);

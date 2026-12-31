@@ -13,6 +13,7 @@ struct Capabilities {
     bool image = false;
     bool tokenizer = false;
     bool git = false;
+    bool vector = false;
 };
 
 struct CoreMetadata {
@@ -30,5 +31,6 @@ bool json_engine_available() noexcept;
 bool image_engine_available() noexcept;
 bool tokenizer_engine_available() noexcept;
 bool git_engine_available() noexcept;
+bool vector_engine_available() noexcept;
 
 }  // namespace luker::native
