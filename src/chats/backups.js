@@ -10,6 +10,7 @@ import {
     createDrainingThrottle,
     generateTimestamp,
     getConfigValue,
+    getTimestampedBackupPattern,
     removeOldBackups,
     tryWriteFileSync,
 } from '../util.js';
@@ -64,9 +65,10 @@ function getLatestChatBackupPath(directory, prefix) {
         if (err?.code === 'ENOENT') return null;
         throw err;
     }
+    const pattern = getTimestampedBackupPattern(prefix, '.jsonl');
     let latest = null;
     for (const name of entries) {
-        if (name.startsWith(prefix) && name.endsWith('.jsonl') && (latest === null || name > latest)) {
+        if (pattern.test(name) && (latest === null || name > latest)) {
             latest = name;
         }
     }
@@ -115,7 +117,7 @@ function writeChatBackupPayload(directory, name, data, backupPrefix = CHAT_BACKU
         const backupFile = path.join(directory, `${filePrefix}${generateTimestamp()}.jsonl`);
 
         tryWriteFileSync(backupFile, data);
-        removeOldBackups(directory, filePrefix);
+        removeOldBackups(directory, filePrefix, null, '.jsonl');
         const maxTotalChatBackups = getMaxTotalChatBackups();
         if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
             return;

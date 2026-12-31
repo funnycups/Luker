@@ -102,6 +102,36 @@ describe('settings domain service', () => {
         expect(JSON.parse(raw)).toEqual({ user_name: 'FreshUser' });
     });
 
+    testWithResources('a similarly named manual snapshot does not suppress the first automatic backup', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
+        const owner = ownerOf(h);
+        const settings = { user_name: 'Alice' };
+        const prefix = settingsEndpoint.getSettingsBackupFilePrefix(h.handle);
+        fs.mkdirSync(h.dirs.backups, { recursive: true });
+        fs.writeFileSync(path.join(h.dirs.backups, prefix + 'manual.json'), JSON.stringify(settings, null, 4));
+
+        await saveSettings(owner, settings);
+        await flushSettingsBackups(h.dirs.root);
+
+        expect(await listSettingsSnapshots(owner)).toHaveLength(2);
+    });
+
+    testWithResources('automatic retention does not delete a separately named settings snapshot', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
+        const owner = ownerOf(h);
+        const prefix = settingsEndpoint.getSettingsBackupFilePrefix(h.handle);
+        const manual = prefix + 'manual_20000101-000000.json';
+        fs.mkdirSync(h.dirs.backups, { recursive: true });
+        fs.writeFileSync(path.join(h.dirs.backups, manual), '{}');
+        jest.replaceProperty(process, 'env', { ...process.env, SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS: '1' });
+
+        await saveSettings(owner, { user_name: 'New' });
+        await flushSettingsBackups(h.dirs.root);
+
+        expect(await loadSettingsSnapshot(owner, manual)).toBe('{}');
+        expect(await listSettingsSnapshots(owner)).toHaveLength(2);
+    });
+
     testWithResources('large autosave compares exact bytes across Unicode chunk boundaries', async (scope) => {
         const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
         const owner = ownerOf(h);

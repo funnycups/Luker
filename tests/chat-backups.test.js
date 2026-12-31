@@ -312,6 +312,31 @@ describe('live backup config via env + saveChat', () => {
         expect(fs.readFileSync(path.join(backupsDir, files[0]), 'utf8')).toContain('"after-reenable"');
     });
 
+    test('the per-character limit does not prune another character with a shared prefix', async () => {
+        setBackupConfig({ numberOfBackups: 1 });
+        const sibling = 'chat_alice_smith_20000101-000000.jsonl';
+        const old = 'chat_alice_20000101-000000.jsonl';
+        fs.writeFileSync(path.join(backupsDir, sibling), 'sibling');
+        fs.writeFileSync(path.join(backupsDir, old), 'old');
+
+        await saveChat(owner, { charDir: 'Alice', name: 'one' }, { chatData: makeChat('new') });
+
+        expect(fs.readdirSync(backupsDir)).toContain(sibling);
+        expect(fs.readdirSync(backupsDir)).not.toContain(old);
+        expect(fs.readdirSync(backupsDir)).toHaveLength(2);
+    });
+
+    test('a byte-identical backup of another character cannot suppress the first backup', async () => {
+        setBackupConfig();
+        const [header, message] = makeChat('same');
+        const sibling = 'chat_alice_smith_20000101-000000.jsonl';
+        fs.writeFileSync(path.join(backupsDir, sibling), [header, message].map(row => JSON.stringify(row)).join('\n'));
+
+        await scheduleChatBackup({ handle, backupName: 'Alice', backupDirectory: backupsDir, header, body: [message] });
+
+        expect(fs.readdirSync(backupsDir)).toContainEqual(expect.stringMatching(/^chat_alice_\d{8}-\d{6}\.jsonl$/));
+    });
+
     test('lowering backups.chat.maxTotalBackups trims total chat backups on next save', async () => {
         setBackupConfig({ enabled: true, maxTotalBackups: -1, numberOfBackups: 50, throttleInterval: 0 });
         await saveChat(owner, { charDir: 'CharOne', name: 'one' }, {

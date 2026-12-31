@@ -91,6 +91,7 @@ export {
 
 export {
     ensureDirectory,
+    getTimestampedBackupPattern,
     removeOldBackups,
     getImages,
     safeReadFileSync,
