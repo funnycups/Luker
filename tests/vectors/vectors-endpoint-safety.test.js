@@ -422,4 +422,61 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
         expect(fs.existsSync(legacyExtMetaPath)).toBe(true);
         expect(fs.existsSync(path.join(legacyDir, 'index.lvec'))).toBe(false);
     });
+
+    test('/api/vector/insert with >10 items on koboldcpp stores exactly item-count vectors without batch multiplication', async () => {
+        const items = Array.from({ length: 12 }, (_, i) => ({
+            hash: i + 1,
+            text: `chunk-${i}`,
+        }));
+        const embeddings = Object.fromEntries(items.map((item, i) => [item.text, [i, 1, 2]]));
+        const app = makeApp();
+
+        const insertRes = await request(app)
+            .post('/api/vector/insert')
+            .send({
+                collectionId: 'kcpp-batch-test',
+                source: 'koboldcpp',
+                items,
+                embeddings,
+            });
+        expect(insertRes.status).toBe(200);
+
+        const listRes = await request(app)
+            .post('/api/vector/query-multi')
+            .send({
+                collectionIds: ['kcpp-batch-test'],
+                source: 'koboldcpp',
+                searchText: 'chunk-11',
+                embeddings,
+                topK: 20,
+            });
+        expect(listRes.status).toBe(200);
+        const collectionDir = path.join(dirs.vectors, 'koboldcpp', 'kcpp-batch-test');
+        expect(fs.existsSync(path.join(collectionDir, 'index.lvec'))).toBe(true);
+        expect(fs.existsSync(path.join(collectionDir, 'index.json'))).toBe(false);
+
+        const hashesRes = await request(app)
+            .post('/api/vector/list')
+            .send({ collectionId: 'kcpp-batch-test', source: 'koboldcpp' })
+            .expect(200);
+        expect(hashesRes.body).toHaveLength(12);
+
+        const queryRes = await request(app)
+            .post('/api/vector/query')
+            .send({
+                collectionId: 'kcpp-batch-test',
+                source: 'koboldcpp',
+                searchText: 'chunk-11',
+                embeddings,
+                topK: 20,
+                threshold: -1,
+                includeVectors: true,
+            })
+            .expect(200);
+        expect(queryRes.body.metadata).toHaveLength(12);
+        const item10 = queryRes.body.metadata.find(it => it.text === 'chunk-10');
+        const item11 = queryRes.body.metadata.find(it => it.text === 'chunk-11');
+        expect(item10.vector).toEqual([10, 1, 2]);
+        expect(item11.vector).toEqual([11, 1, 2]);
+    });
 });

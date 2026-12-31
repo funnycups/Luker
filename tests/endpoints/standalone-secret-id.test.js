@@ -60,7 +60,7 @@ const { router: koboldRouter } = await import('../../src/endpoints/backends/kobo
 const { SECRET_KEYS, SecretManager } = await import('../../src/secrets/manager.js');
 const { TEXTGEN_TYPES } = await import('../../src/constants.js');
 const { initStorage } = await import('../../src/storage/index.js');
-const { default: initPrivateRequestFilter, getUntrustedRequestAgent } = await import('../../src/private-request-filter.js');
+await import('../../src/private-request-filter.js');
 
 function listen(server) {
     return new Promise((resolve, reject) => {
@@ -792,7 +792,7 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits[0].headers.authorization).toBe('Bearer kcpp-alt');
         });
 
-        test('POST /api/backends/kobold/status rejects invalid/missing secret_id with 400 and accepts valid non-active secret_id', async () => {
+        test('POST /api/backends/kobold/status forwards resolved Authorization headers to all three probes and rejects invalid/missing secret_id with 400', async () => {
             const { idB } = writeTwoSecrets(SECRET_KEYS.KOBOLDCPP, 'kcpp-active', 'kcpp-alt');
 
             const missingRes = await request(makeApp())
@@ -818,6 +818,26 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(blankRes.status).toBe(400);
             expect(upstreamHits).toHaveLength(0);
 
+            const activeRes = await request(makeApp())
+                .post('/api/backends/kobold/status')
+                .send({
+                    api_server: upstreamBaseUrl,
+                    api_type: TEXTGEN_TYPES.KOBOLDCPP,
+                });
+
+            expect(activeRes.status).toBe(200);
+            expect(upstreamHits).toHaveLength(3);
+            expect(upstreamHits.map(hit => hit.url).sort()).toEqual([
+                '/extra/version',
+                '/v1/info/version',
+                '/v1/model',
+            ]);
+            for (const hit of upstreamHits) {
+                expect(hit.headers.authorization).toBe('Bearer kcpp-active');
+            }
+
+            upstreamHits = [];
+
             const okRes = await request(makeApp())
                 .post('/api/backends/kobold/status')
                 .send({
@@ -827,7 +847,10 @@ describe('Standalone endpoints strict secret_id resolution', () => {
                 });
 
             expect(okRes.status).toBe(200);
-            expect(upstreamHits.length).toBeGreaterThan(0);
+            expect(upstreamHits).toHaveLength(3);
+            for (const hit of upstreamHits) {
+                expect(hit.headers.authorization).toBe('Bearer kcpp-alt');
+            }
         });
 
         test('POST /api/backends/kobold/transcribe-audio honors non-active secret_id, rejects nonexistent id with 400, and cleans up temp upload', async () => {

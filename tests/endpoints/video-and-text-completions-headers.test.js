@@ -429,4 +429,17 @@ describe('video generation socket preservation and custom endpoint routing + tex
         }, { directories });
         expect(badSecretRes.status).toBe(400);
     });
+
+    test('text-completions /props omits chat_template_hash instead of throwing 500 when chat_template is missing', async () => {
+        fetchMock.mockResolvedValueOnce(jsonRes({ default_generation_settings: { n_ctx: 4096 } }));
+
+        const res = await invokeExpressRouter(textCompletionsRouter, 'POST', '/props', {
+            api_server: 'http://llamacpp.internal:8080',
+            api_type: 'llamacpp',
+        }, { directories });
+
+        expect(res.status).toBe(200);
+        expect(res.json.default_generation_settings).toEqual({ n_ctx: 4096 });
+        expect(res.json.chat_template_hash).toBeUndefined();
+    });
 });
