@@ -23,8 +23,36 @@ import { resolveUserFromApiToken } from './api-tokens.js';
 import { sanitizeLocalRedirectPath } from './device-auth.js';
 
 const DUMMY_BASIC_AUTH_SALT = getPasswordSalt();
+const PROXY_FORWARDING_HEADERS = [
+    'x-forwarded-for',
+    'x-real-ip',
+    'cf-connecting-ip',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'forwarded',
+];
 
-function timingSafeStringEqual(a, b) {
+export function hasProxyForwardingHeaders(request) {
+    const headers = request?.headers;
+    if (!headers || typeof headers !== 'object') {
+        return false;
+    }
+    for (const [key, value] of Object.entries(headers)) {
+        if (!PROXY_FORWARDING_HEADERS.includes(key.toLowerCase())) {
+            continue;
+        }
+        if (Array.isArray(value)) {
+            if (value.some(item => String(item ?? '').trim().length > 0)) {
+                return true;
+            }
+        } else if (typeof value === 'string' && value.trim().length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+export function timingSafeStringEqual(a, b) {
     const hashA = crypto.createHash('sha256').update(String(a ?? ''), 'utf8').digest();
     const hashB = crypto.createHash('sha256').update(String(b ?? ''), 'utf8').digest();
     return crypto.timingSafeEqual(hashA, hashB);
@@ -145,6 +173,10 @@ export function createAuthMiddleware(userConfig) {
         if (userHandles.length === 1) {
             const user = await storage.getItem(toKey(userHandles[0]));
             if (user && !user.password) {
+                if (hasProxyForwardingHeaders(request)) {
+                    console.warn(color.yellow('Refusing passwordless single-user auto-login for proxied request. Set a password for the account before exposing Luker through a reverse proxy.'));
+                    return false;
+                }
                 setSessionUser(request.session, user);
                 return true;
             }

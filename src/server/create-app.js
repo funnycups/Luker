@@ -154,7 +154,7 @@ export async function createServerApp({
         app.use(cors(corsOptions));
     }
 
-    if (cliArgs.listen && cliArgs.basicAuthMode) {
+    if (cliArgs.basicAuthMode) {
         app.use(basicAuthMiddleware);
     }
 

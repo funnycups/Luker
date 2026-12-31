@@ -200,17 +200,21 @@ async function performLogin(handle, password) {
 
         if (!response.ok) {
             const errorData = await response.json();
-            return displayError(errorData.error || 'An error occurred');
+            displayError(errorData.error || 'An error occurred');
+            return { ok: false, code: errorData.code || null };
         }
 
         const data = await response.json();
 
         if (data.handle) {
             redirectToHome();
+            return { ok: true, code: null };
         }
+        return { ok: false, code: null };
     } catch (error) {
         console.error('Error logging in:', error);
         displayError(String(error));
+        return { ok: false, code: null };
     }
 }
 
@@ -234,8 +238,26 @@ async function onUserSelected(user) {
         return displayError('This account signs in with GitHub or Discord. Use the buttons below.');
     }
 
+    const bindRecoveryHandlers = () => {
+        $('#recoverPassword').off('click').on('click', async () => {
+            await sendRecoveryPart1(user.handle);
+        });
+
+        $('#sendRecovery').off('click').on('click', async () => {
+            const code = String($('#recoveryCode').val());
+            const newPassword = String($('#newPassword').val());
+            await sendRecoveryPart2(user.handle, code, newPassword);
+        });
+    };
+
     if (!user.password) {
-        return performLogin(user.handle, '');
+        const result = await performLogin(user.handle, '');
+        if (!result?.ok && result?.code === 'proxy_password_required') {
+            bindRecoveryHandlers();
+            $('#passwordRecoveryBlock').hide();
+            $('#passwordEntryBlock').show();
+        }
+        return;
     }
 
     $('#passwordRecoveryBlock').hide();
@@ -245,15 +267,7 @@ async function onUserSelected(user) {
         await performLogin(user.handle, password);
     });
 
-    $('#recoverPassword').off('click').on('click', async () => {
-        await sendRecoveryPart1(user.handle);
-    });
-
-    $('#sendRecovery').off('click').on('click', async () => {
-        const code = String($('#recoveryCode').val());
-        const newPassword = String($('#newPassword').val());
-        await sendRecoveryPart2(user.handle, code, newPassword);
-    });
+    bindRecoveryHandlers();
 
     displayError('');
 }
@@ -283,11 +297,11 @@ function resolveSafeLocalRedirect(raw) {
         return null;
     }
     try {
-        const resolved = new URL(trimmed, window.location.origin);
-        if (resolved.origin !== window.location.origin) {
+        const parsed = new URL(trimmed, 'http://luker.local');
+        if (parsed.origin !== 'http://luker.local' || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
             return null;
         }
-        return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
     } catch {
         return null;
     }

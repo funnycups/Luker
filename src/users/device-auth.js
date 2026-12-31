@@ -78,7 +78,7 @@ export function sanitizeLocalRedirectPath(raw) {
     }
     try {
         const parsed = new URL(trimmed, 'http://luker.local');
-        if (parsed.origin !== 'http://luker.local') {
+        if (parsed.origin !== 'http://luker.local' || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
             return null;
         }
         return `${parsed.pathname}${parsed.search}${parsed.hash}`;

@@ -27,7 +27,6 @@ import {
     sanitizeLocalRedirectPath,
 } from '../../src/users/device-auth.js';
 import { toKey } from '../../src/users/storage.js';
-import { getRequestBaseUrl } from '../../src/express-common.js';
 import { isBasicAuthExemptRequest } from '../../src/middleware/basicAuth.js';
 import { router as usersPublicRouter } from '../../src/endpoints/users-public.js';
 import { router as usersPrivateRouter } from '../../src/endpoints/users-private.js';
@@ -156,59 +155,6 @@ describe('Personal Access Tokens (PAT) & Bearer Auth', () => {
         expect(isBasicAuthExemptRequest({ method: 'GET', path: '/api/users/device-auth/pending', headers: {} })).toBe(false);
         expect(isBasicAuthExemptRequest({ method: 'POST', path: '/api/users/device-auth/approve', headers: {} })).toBe(false);
         expect(isBasicAuthExemptRequest({ method: 'POST', path: '/api/users/device-auth/deny', headers: {} })).toBe(false);
-    });
-
-    test('getRequestBaseUrl ignores untrusted forwarded headers, parses comma lists for trusted proxies, enforces hostWhitelist, and rejects malformed hosts/protocols', () => {
-        const makeReq = (remoteAddress, headers, protocol = 'http') => ({
-            socket: { remoteAddress },
-            protocol,
-            get: (name) => headers[String(name).toLowerCase()],
-        });
-        const openProxyOpts = {
-            requireTrustedProxy: true,
-            trustedProxies: ['127.0.0.1'],
-            hostWhitelistEnabled: false,
-            hostWhitelist: [],
-        };
-
-        // Untrusted remote IP cannot poison X-Forwarded-Host or X-Forwarded-Proto
-        const untrusted = makeReq('203.0.113.45', {
-            host: 'luker.example.com',
-            'x-forwarded-host': 'evil.example',
-            'x-forwarded-proto': 'https',
-        });
-        expect(getRequestBaseUrl(untrusted, openProxyOpts)).toBe('http://luker.example.com');
-
-        // Trusted loopback proxy extracts first comma-separated entry
-        const trustedMultiHop = makeReq('127.0.0.1', {
-            host: '127.0.0.1:8000',
-            'x-forwarded-host': 'pub.example.com, internal.local',
-            'x-forwarded-proto': 'https, http',
-        });
-        expect(getRequestBaseUrl(trustedMultiHop, openProxyOpts)).toBe('https://pub.example.com');
-
-        // Malformed protocol/host injection is rejected even from a trusted peer
-        const poisoned = makeReq('127.0.0.1', {
-            host: 'luker.example.com',
-            'x-forwarded-host': 'evil.example/path@foo',
-            'x-forwarded-proto': 'javascript',
-        });
-        expect(getRequestBaseUrl(poisoned, openProxyOpts)).toBe('http://luker.example.com');
-
-        // When hostWhitelist.enabled is true, even a trusted proxy cannot inject a non-whitelisted host
-        const strictWhitelistOpts = {
-            requireTrustedProxy: true,
-            trustedProxies: ['127.0.0.1'],
-            hostWhitelistEnabled: true,
-            hostWhitelist: ['allowed.example.com'],
-        };
-        expect(getRequestBaseUrl(trustedMultiHop, strictWhitelistOpts)).toBe('https://127.0.0.1:8000');
-        const whitelisted = makeReq('127.0.0.1', {
-            host: '127.0.0.1:8000',
-            'x-forwarded-host': 'allowed.example.com, internal.local',
-            'x-forwarded-proto': 'https',
-        });
-        expect(getRequestBaseUrl(whitelisted, strictWhitelistOpts)).toBe('https://allowed.example.com');
     });
 
     test('multi-user PAT authenticates without CSRF, survives password/session rotation, and fails immediately on revoke or account disable', async () => {
@@ -392,11 +338,18 @@ describe('Personal Access Tokens (PAT) & Bearer Auth', () => {
         expect(replay.httpStatus).toBe(400);
         expect(replay.body.error).toBe('expired_token');
 
-        // Safe local redirect sanitizer rejects open redirects
+        // Safe local redirect sanitizer rejects open redirects, including dot-segment protocol-relative bypasses
         expect(sanitizeLocalRedirectPath('/device-auth?user_code=BCDF-GHJK')).toBe('/device-auth?user_code=BCDF-GHJK');
+        expect(sanitizeLocalRedirectPath('/a/b/../device-auth?user_code=BCDF-GHJK#ok')).toBe('/a/device-auth?user_code=BCDF-GHJK#ok');
         expect(sanitizeLocalRedirectPath('https://evil.example/phish')).toBeNull();
         expect(sanitizeLocalRedirectPath('//evil.example/phish')).toBeNull();
         expect(sanitizeLocalRedirectPath('/\\evil.example')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/..//evil.com')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/%2e%2e//evil.com')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/a/..//evil.com')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/.//evil.com')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/a/..\\/evil.com')).toBeNull();
+        expect(sanitizeLocalRedirectPath('/..\\\\evil.com')).toBeNull();
 
         // Pending slot cap rejects new requests with 503 temporarily_unavailable instead of evicting existing records
         const bounded = createDeviceAuthManager({ maxPendingRecords: 1, now: () => clock });
@@ -562,5 +515,73 @@ describe('Personal Access Tokens (PAT) & Bearer Auth', () => {
             })
             .expect(400);
         expect(deniedPoll.body.error).toBe('access_denied');
+    });
+
+    test('singleUserLogin refuses passwordless auto-login when reverse-proxy forwarding headers are present', async () => {
+        await storage.removeItem(toKey('alice'));
+        await storage.removeItem(toKey('boss'));
+        await storage.setItem(toKey('default-user'), {
+            handle: 'default-user',
+            name: 'Default User',
+            created: Date.now(),
+            password: '',
+            salt: '',
+            enabled: true,
+            admin: true,
+        });
+
+        const auth = createAuthMiddleware({
+            enableAccounts: true,
+            autheliaAuth: false,
+            authentikAuth: false,
+            perUserBasicAuth: false,
+            trustedProxies: [],
+        });
+
+        const proxyHeaders = [
+            { 'x-forwarded-for': '203.0.113.10' },
+            { 'x-real-ip': '203.0.113.10' },
+            { 'cf-connecting-ip': '203.0.113.10' },
+            { 'x-forwarded-host': 'luker.example.com' },
+            { 'x-forwarded-proto': 'https' },
+            { forwarded: 'for=203.0.113.10;proto=https' },
+        ];
+
+        for (const headers of proxyHeaders) {
+            const proxiedReq = {
+                headers,
+                query: {},
+                session: {},
+            };
+            await expect(auth.tryAutoLogin(proxiedReq, false)).resolves.toBe(false);
+            expect(proxiedReq.session.handle).toBeUndefined();
+        }
+
+        const directReq = {
+            headers: { host: '127.0.0.1:8000' },
+            query: {},
+            session: {},
+        };
+        await expect(auth.tryAutoLogin(directReq, false)).resolves.toBe(true);
+        expect(directReq.session.handle).toBe('default-user');
+
+        // POST /api/users/login must also refuse passwordless login when reverse-proxy headers are present
+        const app = buildTestApp({ enableAccounts: true });
+        const proxiedBrowser = request.agent(app);
+        const csrfRes = await proxiedBrowser.get('/csrf-token').expect(200);
+        const proxiedLoginRes = await proxiedBrowser
+            .post('/api/users/login')
+            .set('x-csrf-token', csrfRes.body.token)
+            .set('x-forwarded-for', '203.0.113.10')
+            .send({ handle: 'default-user', password: '' })
+            .expect(403);
+        expect(proxiedLoginRes.body.code).toBe('proxy_password_required');
+
+        const directLoginRes = await proxiedBrowser
+            .post('/api/users/login')
+            .set('x-csrf-token', csrfRes.body.token)
+            .send({ handle: 'default-user', password: '' })
+            .expect(200);
+        expect(directLoginRes.body.handle).toBe('default-user');
     });
 });

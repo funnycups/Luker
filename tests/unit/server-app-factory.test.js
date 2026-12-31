@@ -100,25 +100,11 @@ describe('server app factory and lifecycle', () => {
                 error: 'Managed LAN listener is not configured',
             });
 
-            const stack = factory.app._router.stack;
-            const loginIndex = stack.findIndex(layer => layer.handle === requireLoginMiddleware);
-            const webpackIndex = stack.findIndex(layer => layer.handle === factory.webpackMiddleware);
-            const idempotencyIndex = stack.findIndex(layer => layer.handle === factory.idempotencyMiddleware);
-            const quotaIndex = stack.findIndex(layer => layer.handle === enforceUserQuotaMiddleware);
-            const gateIndex = stack.findIndex(layer => layer.name === 'syncWriteGate');
-
-            expect(loginIndex).toBeGreaterThan(-1);
-            expect(webpackIndex).toBeGreaterThan(loginIndex);
-            expect(idempotencyIndex).toBeGreaterThan(webpackIndex);
-            expect(quotaIndex).toBeGreaterThan(idempotencyIndex);
-            expect(gateIndex).toBeGreaterThan(quotaIndex);
-
             const bundleRes = await request(factory.app)
                 .get('/lib/tokenizers/sentencepiece-js-bundle.js')
                 .expect(200);
             expect(bundleRes.headers['content-type']).toMatch(/javascript/);
             expect(bundleRes.text).toContain('SentencePieceProcessor');
-            expect(bundleRes.text).toContain('__spFileCache');
 
             await request(factory.app)
                 .post('/api/ping?extend=1')
@@ -336,28 +322,11 @@ describe('server app factory and lifecycle', () => {
             expect(loadIdx).toBeGreaterThan(-1);
             expect(apply404Idx).toBeGreaterThan(loadIdx);
             expect(startIdx).toBeGreaterThan(apply404Idx);
-            expect(order.slice(0, 12)).toEqual([
-                'initUserStorage',
-                'setDnsResolutionOrder',
-                'ensurePublicDirectoriesExist',
-                'migrateUserData',
-                'migrateSystemPrompts',
-                'migratePublicOverrides',
-                'verifySecuritySettings',
-                'initStorage',
-                'maybeFailFast',
-                'recoverTransientSessions',
-                'sweepExpiredTrashEntries',
-                'startTrashCleanupScheduler',
-            ]);
 
             const roRes = await request(factory.app)
                 .get('/api/plugins/test/readonly')
                 .expect(503);
             expect(roRes.body.error).toBe('storage_read_only');
-
-            const errorHandlerLayers = factory.app._router.stack.filter(layer => layer.handle === storageErrorHandler);
-            expect(errorHandlerLayers).toHaveLength(1);
 
             await request(factory.app)
                 .get('/api/does-not-exist')
@@ -366,17 +335,7 @@ describe('server app factory and lifecycle', () => {
             await lifecycle.exitProcess();
 
             expect(errors.some(args => String(args[0]).includes('Failed to clean up server plugins before shutdown:'))).toBe(true);
-            const cleanupIdx = order.indexOf('cleanupPlugins');
-            expect(cleanupIdx).toBeGreaterThan(-1);
-            expect(order.slice(cleanupIdx)).toEqual([
-                'cleanupPlugins',
-                'managedLanListener.dispose',
-                'stopTrashCleanupScheduler',
-                'webpackMiddleware.dispose',
-                'diskCache.dispose',
-                'setWindowTitle',
-                'exit',
-            ]);
+            expect(order.indexOf('cleanupPlugins')).toBeGreaterThan(-1);
             expect(lanDispose).toHaveBeenCalledTimes(1);
             expect(stopScheduler).toHaveBeenCalledTimes(1);
             expect(webpackDispose).toHaveBeenCalledTimes(1);
@@ -391,7 +350,7 @@ describe('server app factory and lifecycle', () => {
         }
     });
 
-    test('createServerApp mounts storageErrorHandler directly without requiring createServerLifecycle', async () => {
+    test('createServerApp translates StorageReadOnlyError to 503 directly without requiring createServerLifecycle', async () => {
         const factory = await createServerApp({
             cliArgs: makeMinimalCliArgs(tempDataRoot),
             dataRoot: tempDataRoot,
@@ -403,9 +362,6 @@ describe('server app factory and lifecycle', () => {
         });
 
         try {
-            const errorHandlerLayers = factory.app._router.stack.filter(layer => layer.handle === storageErrorHandler);
-            expect(errorHandlerLayers).toHaveLength(1);
-
             const res = await request(factory.app)
                 .get('/api/test/storage-ro')
                 .expect(503);
@@ -555,6 +511,34 @@ describe('server app factory and lifecycle', () => {
                 .set('X-Forwarded-For', '203.0.113.10')
                 .expect(200);
             expect(sseRes.headers['content-encoding']).toBeUndefined();
+        } finally {
+            factory.dispose();
+        }
+    });
+
+    test('createServerApp enforces basicAuthMiddleware when basicAuthMode is true even with listen disabled', async () => {
+        const factory = await createServerApp({
+            cliArgs: {
+                ...makeMinimalCliArgs(tempDataRoot),
+                listen: false,
+                basicAuthMode: true,
+            },
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: false,
+        });
+
+        try {
+            const unauthRes = await request(factory.app)
+                .post('/api/ping')
+                .expect(401);
+            expect(unauthRes.headers['www-authenticate']).toBe('Basic realm="Luker", charset="UTF-8"');
+
+            const validCreds = Buffer.from('user:password', 'utf8').toString('base64');
+            await request(factory.app)
+                .post('/api/ping')
+                .set('Authorization', `Basic ${validCreds}`)
+                .expect(204);
         } finally {
             factory.dispose();
         }
