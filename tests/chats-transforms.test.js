@@ -397,6 +397,19 @@ describe('src/chats/transforms.js', () => {
 });
 
 describe('src/chats/importers.js', () => {
+    test.each([
+        [{ chatname: 'Hero' }, ['Hero', 'Alice']],
+        [{ chatname: null, chatopponent: 'Guide||$||meta' }, ['User', 'Guide']],
+        [{ chatname: '  ', chatopponent: '||$||meta' }, ['User', 'Alice']],
+    ])('Kobold Lite uses import names only for missing speakers in %j', (savedsettings, expected) => {
+        const [chat] = parseCharacterJsonImport('User', 'Alice', {
+            savedsettings,
+            prompt: '{{[INPUT]}} opening',
+            actions: ['{{[OUTPUT]}} response'],
+        });
+        expect(chat.body.map(message => message.name)).toEqual(expected);
+    });
+
     test('parseCharacterJsonImport handles Ooba, Agnai, CAI, KoboldLite, and Risu formats', () => {
         const ooba = parseCharacterJsonImport('User', 'Alice', {
             data_visible: [['hi user', 'hi char'], ['', 'follow up']],

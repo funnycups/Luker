@@ -64,11 +64,13 @@ function importCAIChat(userName, characterName, jsonData) {
     });
 }
 
-function importKoboldLiteChat(_userName, _characterName, data) {
+function importKoboldLiteChat(defaultUserName, defaultCharacterName, data) {
     const inputToken = '{{[INPUT]}}';
     const outputToken = '{{[OUTPUT]}}';
-    const userName = String(data.savedsettings?.chatname);
-    const characterName = String(data.savedsettings?.chatopponent).split('||$||')[0];
+    const savedUser = String(data.savedsettings?.chatname ?? '');
+    const userName = savedUser.trim() ? savedUser : defaultUserName;
+    const savedCharacter = String(data.savedsettings?.chatopponent ?? '').split('||$||')[0];
+    const characterName = savedCharacter.trim() ? savedCharacter : defaultCharacterName;
 
     function processKoboldMessage(msg) {
         const raw = String(msg ?? '');
