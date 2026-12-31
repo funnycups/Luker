@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import fs from 'node:fs';
 import process from 'node:process';
 import http from 'node:http';
@@ -21,12 +22,45 @@ const GUARDED_GIT_ENV_KEYS = new Set([
 ]);
 const NPM_PROXY_CONFIG_ENV_RE = /^npm_config_(?:(?:https?_)?proxy|all_proxy|no_?proxy)$/;
 
-// Every cached agent owns a socket pool, so the same proxy URL reuses one
-// agent across requests instead of building a new pool each time.
-/** @type {Map<string, ProxyAgent>} */
-const requestProxyAgents = new Map();
-/** @type {Map<string, import('node:http').Agent & { getResolver: () => Promise<(url: string, host?: string) => Promise<string>> }>} */
-const pacProxyAgents = new Map();
+/**
+ * WeakRef-backed cache that reuses live Agent instances while they remain
+ * referenced by active requests or socket handles, and automatically prunes
+ * map entries upon garbage collection without violently destroying in-flight sockets.
+ * @template {object} T
+ * @returns {{ get: (key: string) => T | undefined, set: (key: string, agent: T) => void }}
+ */
+function createWeakAgentCache() {
+    /** @type {Map<string, WeakRef<T>>} */
+    const map = new Map();
+    const registry = new globalThis.FinalizationRegistry(({ key, ref }) => {
+        if (map.get(key) === ref) {
+            map.delete(key);
+        }
+    });
+    return {
+        get(key) {
+            const ref = map.get(key);
+            if (!ref) {
+                return undefined;
+            }
+            const live = ref.deref();
+            if (!live) {
+                map.delete(key);
+                return undefined;
+            }
+            return live;
+        },
+        set(key, agent) {
+            const ref = new globalThis.WeakRef(agent);
+            map.set(key, ref);
+            registry.register(agent, { key, ref });
+        },
+    };
+}
+
+const requestProxyAgents = createWeakAgentCache();
+/** @type {{ url: string, agent: import('node:http').Agent & { getResolver: () => Promise<(url: string, host?: string) => Promise<string>>, cache?: any } } | null} */
+let activePacProxyEntry = null;
 let requestProxyKeepAlive = false;
 let globalProxyUrl = '';
 /** @type {(() => string) | null} */
@@ -49,6 +83,10 @@ const retainedSnapshotAgents = new Map();
 const snapshotAgentSets = new WeakMap();
 /** @type {WeakMap<ProxyAgent, Map<import('node:http').Agent, ProxyAgent>>} */
 const untrustedProxyAgentWrappers = new WeakMap();
+/** @type {WeakSet<ProxyAgent>} */
+const globalUntrustedProxyWrappers = new WeakSet();
+/** @type {WeakMap<object, WeakMap<object, ReturnType<typeof createWeakAgentCache>>>} */
+const requestUntrustedProxyWrappers = new WeakMap();
 
 function extractOriginRequestPath(rawPath) {
     const pathStr = typeof rawPath === 'string' ? rawPath : '/';
@@ -235,10 +273,22 @@ export function hasSystemProxyResolver() {
 }
 
 /**
- * Supported proxy URL protocols derived directly from `proxy-agent`.
+ * Supported proxy URL protocols derived directly from `proxy-agent`
+ * (used for server configuration and host/OS system proxies, including `pac+*`).
  * @type {readonly string[]}
  */
 export const SUPPORTED_PROXY_PROTOCOLS = Object.freeze(Object.keys(proxies));
+
+/**
+ * Concrete proxy URL protocols permitted for per-request `network_proxy`
+ * overrides. Excludes `pac+*` schemes so request bodies cannot supply PAC
+ * script URIs.
+ * @type {readonly string[]}
+ */
+export const SUPPORTED_REQUEST_PROXY_PROTOCOLS = Object.freeze(
+    SUPPORTED_PROXY_PROTOCOLS.filter((proto) => !proto.startsWith('pac+')),
+);
+const SUPPORTED_REQUEST_PROXY_PROTOCOL_SET = new Set(SUPPORTED_REQUEST_PROXY_PROTOCOLS);
 
 function isValidExplicitPort(port) {
     if (port === '') {
@@ -333,6 +383,53 @@ export function validateSupportedProxyUrl(rawUrl) {
         return '';
     }
     return trimmed;
+}
+
+/**
+ * Validates that a string is a supported concrete proxy URL permitted for
+ * per-request `network_proxy` overrides (rejecting `pac+*` schemes) and returns
+ * the trimmed URL, or `''` if invalid or disallowed.
+ * @param {unknown} rawUrl
+ * @returns {string}
+ */
+export function validateRequestProxyUrl(rawUrl) {
+    const validated = validateSupportedProxyUrl(rawUrl);
+    if (!validated) {
+        return '';
+    }
+    const protocol = new URL(validated).protocol.replace(/:$/, '').toLowerCase();
+    return SUPPORTED_REQUEST_PROXY_PROTOCOL_SET.has(protocol) ? validated : '';
+}
+
+function createProxyValidationError(message) {
+    return Object.assign(new Error(message), { status: 400 });
+}
+
+function parseRequestProxyUrlOrThrow(url) {
+    const raw = String(url ?? '').trim();
+    if (!raw) {
+        return '';
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(raw);
+    } catch {
+        throw createProxyValidationError(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
+    }
+
+    const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
+    if (!SUPPORTED_REQUEST_PROXY_PROTOCOL_SET.has(protocol)) {
+        if (protocol.startsWith('pac+')) {
+            throw createProxyValidationError(`Unsupported proxy protocol: ${parsed.protocol} (PAC proxies are not allowed for per-request network_proxy)`);
+        }
+        throw createProxyValidationError(`Unsupported proxy protocol: ${parsed.protocol}`);
+    }
+    if (!validateRequestProxyUrl(raw)) {
+        throw createProxyValidationError(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
+    }
+
+    return raw;
 }
 
 /**
@@ -827,7 +924,7 @@ async function resolvePacProxyForUrl(pacProxyUrl, targetUrl) {
         throw new Error(`Unsupported PAC proxy protocol: ${parsedPac.protocol}`);
     }
 
-    let pacAgent = pacProxyAgents.get(validatedPacUrl);
+    let pacAgent = activePacProxyEntry?.url === validatedPacUrl ? activePacProxyEntry.agent : null;
     if (!pacAgent) {
         const PacProxyAgentCtor = await proxyEntry[1]();
         // Route PAC script fetches (including 3xx redirect hops) through the
@@ -837,7 +934,7 @@ async function resolvePacProxyForUrl(pacProxyUrl, targetUrl) {
             keepAlive: false,
             agent: new UnderlyingDirectPacAgent({ keepAlive: false }),
         });
-        pacProxyAgents.set(validatedPacUrl, pacAgent);
+        activePacProxyEntry = { url: validatedPacUrl, agent: pacAgent };
     }
 
     const findProxyForURL = await pacAgent.getResolver();
@@ -1105,10 +1202,7 @@ export function restoreRequestProxyState(snapshot) {
         destroyUntrustedWrappersForGlobalAgent(installedGlobalProxyAgent);
         try { installedGlobalProxyAgent.destroy?.(); } catch { /* ignore */ }
     }
-    for (const agent of pacProxyAgents.values()) {
-        try { agent.destroy?.(); } catch { /* ignore */ }
-    }
-    pacProxyAgents.clear();
+    activePacProxyEntry = null;
 
     http.globalAgent = snapshot.httpAgent;
     https.globalAgent = snapshot.httpsAgent;
@@ -1134,31 +1228,17 @@ function resolveUnderlyingDirectAgent(secure) {
 }
 
 /**
- * Create an agent bound to one proxy URL. Returns undefined when no URL is
- * configured. Explicit agents override the global agents installed by
+ * Create an agent bound to one concrete per-request proxy URL (`http:`, `https:`,
+ * `socks*`). Returns undefined when no URL is configured and rejects `pac+*`
+ * URLs. Explicit agents override the global agents installed by
  * initRequestProxy, which is what makes a per-profile proxy take precedence.
  * @param {unknown} url
  * @returns {ProxyAgent | undefined}
  */
 export function createRequestProxyAgent(url) {
-    const raw = String(url ?? '').trim();
+    const raw = parseRequestProxyUrlOrThrow(url);
     if (!raw) {
         return undefined;
-    }
-
-    let parsed;
-    try {
-        parsed = new URL(raw);
-    } catch {
-        throw new Error(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
-    }
-
-    const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
-    if (!Object.hasOwn(proxies, protocol)) {
-        throw new Error(`Unsupported proxy protocol: ${parsed.protocol}`);
-    }
-    if (!validateSupportedProxyUrl(raw)) {
-        throw new Error(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
     }
 
     const cacheKey = `${requestProxyKeepAlive ? 'ka' : 'noka'}:${raw}`;
@@ -1167,23 +1247,10 @@ export function createRequestProxyAgent(url) {
         return cached;
     }
 
-    const isPac = /^pac\+/i.test(raw);
     const agent = new NormalizedProxyAgent({
-        ...(isPac ? {
-            httpAgent: resolveUnderlyingDirectAgent(false),
-            httpsAgent: resolveUnderlyingDirectAgent(true),
-        } : {}),
-        getProxyForUrl: isPac
-            ? (reqUrl) => evaluateProxyUrlForTarget(raw, reqUrl)
-            : () => raw,
+        getProxyForUrl: () => raw,
         keepAlive: requestProxyKeepAlive,
     });
-    if (isPac) {
-        Object.defineProperties(agent, {
-            httpAgent: { get: () => resolveUnderlyingDirectAgent(false), configurable: true },
-            httpsAgent: { get: () => resolveUnderlyingDirectAgent(true), configurable: true },
-        });
-    }
     requestProxyAgents.set(cacheKey, agent);
     return agent;
 }
@@ -1201,12 +1268,128 @@ export function createProxyBoundFetch(fetchImpl, agent) {
     return (url, options = {}) => fetchImpl(url, { ...options, agent });
 }
 
+function hasPrivateAddressPolicy(agent) {
+    return Boolean(agent && typeof /** @type {any} */ (agent).isAddressAllowed === 'function');
+}
+
+async function shouldEnforceDirectUntrustedPolicy(reqUrl, policyAgent) {
+    if (!hasPrivateAddressPolicy(policyAgent)) {
+        return false;
+    }
+    const urlResult = parseUrlAllowingIpv6Zone(reqUrl);
+    if (!urlResult) {
+        return true;
+    }
+    const { host, addrPart, ip } = parseNormalizedHost(urlResult.parsed.hostname, { fromUrl: true });
+    if (!host) {
+        return true;
+    }
+    if (isLoopbackHost(host)) {
+        return true;
+    }
+    const typedPolicy = /** @type {{ isAddressAllowed: (address: string) => boolean, logBlocked?: boolean }} */ (policyAgent);
+    if (ip) {
+        return !typedPolicy.isAddressAllowed(addrPart);
+    }
+
+    // For hostname targets on untrusted external fetches, inspect local DNS
+    // resolution before handing the request to a proxy so wildcard DNS domains
+    // (such as 127.0.0.1.nip.io) cannot tunnel into private/loopback services
+    // through a local proxy, while unresolved external domains remain eligible
+    // for remote proxy resolution.
+    let records = [];
+    try {
+        records = await dns.promises.lookup(host, { all: true });
+    } catch {
+        return false;
+    }
+    const blocked = Array.isArray(records)
+        ? records.find((entry) => entry?.address && !typedPolicy.isAddressAllowed(entry.address))
+        : null;
+    if (blocked) {
+        const message = `Blocked request to private IP address: ${blocked.address} (${host}). To allow it, add the address or its range to privateAddressWhitelist.allowedRanges in config.yaml.`;
+        if (typedPolicy.logBlocked) {
+            console.error(color.red('[Private Request Filter]'), message);
+        }
+        throw new Error(message);
+    }
+    return false;
+}
+
+/**
+ * Wraps an untrusted-request agent (from `getUntrustedRequestAgent()`, or
+ * `undefined` when global filtering/delegation applies) with a validated
+ * per-request `network_proxy`. Targets that are loopback, blocked private IP
+ * literals, or hostnames resolving to blocked private IPs are intercepted by
+ * the active `PrivateRequestAgent` policy (including across 3xx redirects).
+ * @template {import('node:http').Agent | undefined} T
+ * @param {T} untrustedAgent
+ * @param {unknown} rawProxyUrl
+ * @returns {T | ProxyAgent}
+ */
+export function wrapUntrustedAgentWithRequestProxy(untrustedAgent, rawProxyUrl) {
+    const raw = parseRequestProxyUrlOrThrow(rawProxyUrl);
+    if (!raw) {
+        return untrustedAgent;
+    }
+
+    let directHttpAgent;
+    let directHttpsAgent;
+    if (untrustedAgent && globalUntrustedProxyWrappers.has(/** @type {any} */ (untrustedAgent))) {
+        directHttpAgent = /** @type {any} */ (untrustedAgent).httpAgent;
+        directHttpsAgent = /** @type {any} */ (untrustedAgent).httpsAgent;
+    } else if (untrustedAgent) {
+        directHttpAgent = untrustedAgent;
+        directHttpsAgent = untrustedAgent;
+    } else {
+        directHttpAgent = resolveUnderlyingDirectAgent(false);
+        directHttpsAgent = resolveUnderlyingDirectAgent(true);
+    }
+
+    let byHttps = requestUntrustedProxyWrappers.get(directHttpAgent);
+    if (!byHttps) {
+        byHttps = new WeakMap();
+        requestUntrustedProxyWrappers.set(directHttpAgent, byHttps);
+    }
+    let cache = byHttps.get(directHttpsAgent);
+    if (!cache) {
+        cache = createWeakAgentCache();
+        byHttps.set(directHttpsAgent, cache);
+    }
+
+    const cacheKey = `${requestProxyKeepAlive ? 'ka' : 'noka'}:${raw}`;
+    const cached = cache.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+
+    const wrapped = new NormalizedProxyAgent({
+        httpAgent: directHttpAgent,
+        httpsAgent: directHttpsAgent,
+        keepAlive: requestProxyKeepAlive,
+        getProxyForUrl: async (reqUrl) => {
+            if (!isProxiableTargetUrl(reqUrl)) {
+                return '';
+            }
+            const parsedTarget = parseUrlAllowingIpv6Zone(reqUrl);
+            const isSecure = parsedTarget?.parsed.protocol === 'https:' || parsedTarget?.parsed.protocol === 'wss:';
+            const policyAgent = isSecure ? directHttpsAgent : directHttpAgent;
+            if (await shouldEnforceDirectUntrustedPolicy(reqUrl, policyAgent)) {
+                return '';
+            }
+            return raw;
+        },
+    });
+    cache.set(cacheKey, wrapped);
+    return wrapped;
+}
+
 /**
  * Wraps a direct untrusted-request agent (`strictAgent` or Docker
  * `configuredOnlyAgent`) so each outbound request consults the active global
  * or dynamic system proxy resolver at request time, falling back to
- * `directAgent` whenever no proxy applies (`DIRECT`, bypass/loopback rules, or
- * OS system proxy disabled at runtime).
+ * `directAgent` whenever no proxy applies (`DIRECT`, bypass/loopback rules,
+ * private-IP policy rejection, or OS system proxy disabled at runtime).
  * @template {import('node:http').Agent} T
  * @param {T} directAgent
  * @returns {T | ProxyAgent}
@@ -1227,8 +1410,17 @@ export function wrapUntrustedAgentWithGlobalProxy(directAgent) {
             httpAgent: directAgent,
             httpsAgent: directAgent,
             keepAlive: requestProxyKeepAlive,
-            getProxyForUrl: (reqUrl, req) => globalProxyAgent.getProxyForUrl(reqUrl, req),
+            getProxyForUrl: async (reqUrl, req) => {
+                if (!isProxiableTargetUrl(reqUrl)) {
+                    return '';
+                }
+                if (await shouldEnforceDirectUntrustedPolicy(reqUrl, directAgent)) {
+                    return '';
+                }
+                return globalProxyAgent.getProxyForUrl(reqUrl, req);
+            },
         });
+        globalUntrustedProxyWrappers.add(wrapped);
         wrappers.set(directAgent, wrapped);
     }
     return wrapped;
@@ -1306,10 +1498,7 @@ export default function initRequestProxy({
     globalProxyUrl = '';
     globalProxyUrlResolver = null;
     activeGlobalProxyResolver = null;
-    for (const agent of pacProxyAgents.values()) {
-        try { agent.destroy?.(); } catch { /* ignore */ }
-    }
-    pacProxyAgents.clear();
+    activePacProxyEntry = null;
 
     try {
         if (enabled) {

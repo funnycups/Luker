@@ -16,6 +16,7 @@ import initRequestProxy, {
     captureRequestProxyState,
     createRequestProxyAgent,
     createProxyBoundFetch,
+    evaluateProxyUrlForTarget,
     getGlobalProxyInfo,
     isLoopbackHost,
     parseChromiumProxyDirective,
@@ -25,6 +26,7 @@ import initRequestProxy, {
     restoreRequestProxyState,
     setSystemProxyResolver,
     shouldBypassProxy,
+    validateRequestProxyUrl,
     validateSupportedProxyUrl,
 } from '../src/request-proxy.js';
 import initPrivateRequestFilter from '../src/private-request-filter.js';
@@ -43,17 +45,59 @@ describe('createRequestProxyAgent', () => {
         expect(() => createRequestProxyAgent('not a url')).toThrow(/Invalid proxy URL/);
     });
 
-    test('rejects unsupported proxy protocols', () => {
+    test('rejects unsupported proxy protocols and all pac+* schemes for per-request proxies', () => {
         expect(() => createRequestProxyAgent('ftp://127.0.0.1:21')).toThrow(/Unsupported proxy protocol/);
+
+        const pacUrls = [
+            `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent('function FindProxyForURL() { return "DIRECT"; }')}`,
+            'pac+file:///etc/passwd',
+            'pac+http://127.0.0.1:8080/proxy.pac',
+            'pac+https://proxy.example/proxy.pac',
+            'pac+ftp://proxy.example/proxy.pac',
+            'PAC+HTTP://user:secret-pass@127.0.0.1:8080/proxy.pac',
+        ];
+        for (const pacUrl of pacUrls) {
+            expect(validateRequestProxyUrl(pacUrl)).toBe('');
+            let caught;
+            try {
+                createRequestProxyAgent(pacUrl);
+            } catch (err) {
+                caught = err;
+            }
+            expect(caught).toBeInstanceOf(Error);
+            expect(caught.status).toBe(400);
+            expect(caught.message).toMatch(/Unsupported proxy protocol/);
+            expect(caught.message).not.toContain('secret-pass');
+            expect(caught.message).not.toContain('FindProxyForURL');
+        }
+
+        for (const concreteUrl of [
+            'http://127.0.0.1:18080',
+            'https://proxy.example:8443',
+            'socks://127.0.0.1:1080',
+            'socks4://127.0.0.1:1080',
+            'socks4a://127.0.0.1:1080',
+            'socks5://127.0.0.1:1080',
+            'socks5h://127.0.0.1:1080',
+        ]) {
+            expect(validateRequestProxyUrl(concreteUrl)).toBe(concreteUrl);
+        }
     });
 
-    test('creates a ProxyAgent and reuses it for the same URL', () => {
+    test('creates a ProxyAgent and reuses it for the same URL without destroying live agents', () => {
         const url = 'http://127.0.0.1:18080';
         const first = createRequestProxyAgent(url);
         const second = createRequestProxyAgent(url);
+        const destroySpy = jest.spyOn(first, 'destroy');
 
         expect(first).toBeInstanceOf(ProxyAgent);
         expect(second).toBe(first);
+
+        const distinct = createRequestProxyAgent('http://127.0.0.1:18089');
+        expect(distinct).toBeInstanceOf(ProxyAgent);
+        expect(distinct).not.toBe(first);
+        expect(createRequestProxyAgent(url)).toBe(first);
+        expect(destroySpy).not.toHaveBeenCalled();
     });
 });
 
@@ -672,7 +716,7 @@ describe('initRequestProxy system proxy integration', () => {
         expect(caught.message).toContain('http://***:***@127.0.0.1:99999');
     });
 
-    test('survives repeated calls to cached 302-redirected PAC scripts, preserves snapshotted global ProxyAgent, clears stale no_proxy, and enforces PrivateRequestAgent on profile PAC DIRECT', async () => {
+    test('survives repeated calls to cached 302-redirected PAC scripts, preserves snapshotted global ProxyAgent, clears stale no_proxy, and rejects profile PAC proxies', async () => {
         // 1. Snapshot while a live global ProxyAgent is active, then overwrite via initRequestProxy, then restore
         const proxyHits1 = [];
         const proxy1 = http.createServer((req, res) => {
@@ -703,13 +747,6 @@ describe('initRequestProxy system proxy integration', () => {
         });
         await new Promise((resolve) => pacServer.listen(0, '127.0.0.1', resolve));
         const pacUrl = `pac+http://127.0.0.1:${pacServer.address().port}/cached-start.pac`;
-
-        const privateTarget = http.createServer((_req, res) => {
-            res.writeHead(200);
-            res.end('should-be-blocked');
-        });
-        await new Promise((resolve) => privateTarget.listen(0, '127.0.0.1', resolve));
-        const privatePort = privateTarget.address().port;
 
         try {
             process.env.no_proxy = 'stale.ambient.example';
@@ -747,23 +784,9 @@ describe('initRequestProxy system proxy integration', () => {
             });
             expect(restoredBody).toBe('via-proxy-1');
 
-            // Profile PAC agent returning DIRECT must still honor PrivateRequestAgent
-            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
-            initPrivateRequestFilter({
-                mode: true,
-                listen: false,
-                privateAddressWhitelist: [],
-                logBlocked: false,
-                logAllowed: false,
-                allowUnresolvedHosts: false,
-                enableKeepAlive: false,
-                requestProxyEnabled: false,
-            });
+            // Per-request profile proxies reject PAC URIs outright; only global/system proxies may use PAC.
             const profilePacDataUri = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent('function FindProxyForURL() { return "DIRECT"; }')}`;
-            const profilePacAgent = createRequestProxyAgent(profilePacDataUri);
-            await expect(new Promise((resolve, reject) => {
-                http.get(`http://127.0.0.1:${privatePort}/secret`, { agent: profilePacAgent }, resolve).on('error', reject);
-            })).rejects.toThrow(/Blocked request to private IP address/);
+            expect(() => createRequestProxyAgent(profilePacDataUri)).toThrow(/Unsupported proxy protocol/);
         } finally {
             initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
             initPrivateRequestFilter({
@@ -774,7 +797,38 @@ describe('initRequestProxy system proxy integration', () => {
             });
             await new Promise((resolve) => proxy1.close(resolve));
             await new Promise((resolve) => pacServer.close(resolve));
-            await new Promise((resolve) => privateTarget.close(resolve));
+        }
+    });
+
+    test('caches the active PAC proxy resolver for repeated evaluations and switches cleanly when the PAC URL changes', async () => {
+        /** @type {Map<string, number>} */
+        const hitCounts = new Map();
+        const pacServer = http.createServer((req, res) => {
+            const reqPath = req.url || '/';
+            hitCounts.set(reqPath, (hitCounts.get(reqPath) || 0) + 1);
+            const port = reqPath === '/rule-a.pac' ? 17890 : 17891;
+            res.writeHead(200, {
+                'Content-Type': 'application/x-ns-proxy-autoconfig',
+                'Cache-Control': 'public, max-age=60',
+            });
+            res.end(`function FindProxyForURL() { return "PROXY 127.0.0.1:${port}"; }`);
+        });
+        await new Promise((resolve) => pacServer.listen(0, '127.0.0.1', resolve));
+        const pacPort = pacServer.address().port;
+
+        try {
+            const pacA = `pac+http://127.0.0.1:${pacPort}/rule-a.pac`;
+            const pacB = `pac+http://127.0.0.1:${pacPort}/rule-b.pac`;
+
+            expect(await evaluateProxyUrlForTarget(pacA, 'https://example.com/1')).toBe('http://127.0.0.1:17890');
+            expect(await evaluateProxyUrlForTarget(pacA, 'https://example.com/2')).toBe('http://127.0.0.1:17890');
+            expect(hitCounts.get('/rule-a.pac')).toBe(1);
+
+            expect(await evaluateProxyUrlForTarget(pacB, 'https://example.com/3')).toBe('http://127.0.0.1:17891');
+            expect(await evaluateProxyUrlForTarget(pacB, 'https://example.com/4')).toBe('http://127.0.0.1:17891');
+            expect(hitCounts.get('/rule-b.pac')).toBe(1);
+        } finally {
+            await new Promise((resolve) => pacServer.close(resolve));
         }
     });
 
@@ -970,7 +1024,7 @@ describe('initRequestProxy system proxy integration', () => {
                 },
             ]);
 
-            // When PrivateRequestAgent is active with an empty whitelist, HTTP PAC script fetches must be blocked
+            // When PrivateRequestAgent is active with an empty whitelist, server-configured HTTP PAC script fetches must be blocked
             initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
             initPrivateRequestFilter({
                 mode: true,
@@ -980,12 +1034,19 @@ describe('initRequestProxy system proxy integration', () => {
                 logAllowed: false,
                 allowUnresolvedHosts: false,
                 enableKeepAlive: false,
-                requestProxyEnabled: false,
+                requestProxyEnabled: true,
+            });
+            initRequestProxy({
+                enabled: true,
+                url: `pac+http://127.0.0.1:${privatePacPort}/secret.pac`,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: true,
+                quiet: true,
             });
 
-            const blockedPacAgent = createRequestProxyAgent(`pac+http://127.0.0.1:${privatePacPort}/secret.pac`);
             await expect(new Promise((resolve, reject) => {
-                http.get('http://public.invalid/test', { agent: blockedPacAgent }, resolve).on('error', reject);
+                http.get('http://public.invalid/test', resolve).on('error', reject);
             })).rejects.toThrow(/Blocked request to private IP address/);
             expect(privatePacHits).toBe(0);
         } finally {

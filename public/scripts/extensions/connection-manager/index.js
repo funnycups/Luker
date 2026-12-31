@@ -1691,7 +1691,7 @@ export async function init() {
                     const detail = String(error?.message || '');
                     console.warn('[connection-manager] Invalid network proxy:', detail);
                     toastr.error(detail.startsWith('Unsupported proxy protocol')
-                        ? t`Unsupported network proxy protocol. Use HTTP, HTTPS, SOCKS, or PAC.`
+                        ? t`Unsupported network proxy protocol. Use HTTP, HTTPS, or SOCKS.`
                         : t`Invalid network proxy URL.`);
                     return false;
                 }
@@ -2167,7 +2167,7 @@ export async function init() {
                 const detail = String(error?.message || '');
                 console.warn('[connection-manager] Invalid network proxy:', detail);
                 toastr.error(detail.startsWith('Unsupported proxy protocol')
-                    ? t`Unsupported network proxy protocol. Use HTTP, HTTPS, SOCKS, or PAC.`
+                    ? t`Unsupported network proxy protocol. Use HTTP, HTTPS, or SOCKS.`
                     : t`Invalid network proxy URL.`);
                 syncProfileEditorControls({ forceSyncInputs: true });
                 return;

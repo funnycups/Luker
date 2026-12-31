@@ -909,6 +909,9 @@ pollinations.post('/models', async (request, response) => {
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
+        if (error?.status === 400) {
+            return response.status(400).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1009,6 +1012,9 @@ electronhub.post('/sizes', async (request, response) => {
 
         return response.send({ sizes });
     } catch (error) {
+        if (error?.status === 400) {
+            return response.status(400).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1271,6 +1277,9 @@ customOpenai.post('/models', async (request, response) => {
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
+        if (error?.status === 400) {
+            return response.status(400).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1415,6 +1424,9 @@ zai.post('/generate-video', async (request, response) => {
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
+        if (error?.status === 400) {
+            return response.status(400).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     } finally {
@@ -1511,6 +1523,9 @@ workersai.post('/models', async (request, response) => {
     } catch (error) {
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        if (error?.status === 400) {
+            return response.status(400).json({ error: error.message });
         }
         console.error(error);
         return response.sendStatus(500);

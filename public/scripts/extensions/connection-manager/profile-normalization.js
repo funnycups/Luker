@@ -573,11 +573,6 @@ const SUPPORTED_PROXY_PROTOCOLS = new Set([
     'socks4a:',
     'socks5:',
     'socks5h:',
-    'pac+data:',
-    'pac+file:',
-    'pac+ftp:',
-    'pac+http:',
-    'pac+https:',
 ]);
 
 /**

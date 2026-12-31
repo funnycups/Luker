@@ -4,15 +4,10 @@
 // validating the URL before it is persisted. Lives outside index.js so core
 // request paths can import it without pulling in the connection-manager UI.
 import { resolveProfile } from './max-retries.js';
-export { normalizeNetworkProxyUrl } from './profile-normalization.js';
+import { getProfileNetworkProxy } from './profile-lookup.js';
 
-/**
- * @param {any} profile
- * @returns {string}
- */
-export function getProfileNetworkProxy(profile) {
-    return String(profile?.['network-proxy'] ?? '').trim();
-}
+export { normalizeNetworkProxyUrl } from './profile-normalization.js';
+export { getNetworkProxyFromSettings, getProfileNetworkProxy } from './profile-lookup.js';
 
 /**
  * Resolve the network proxy by profile name, or from the selected profile

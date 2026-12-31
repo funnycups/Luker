@@ -670,7 +670,7 @@ function parseChatAdvancedSpec(rawAdvanced, { isChatCompletion = true } = {}) {
                 return {
                     ok: false,
                     error: detail.startsWith('Unsupported proxy protocol')
-                        ? 'Unsupported network proxy protocol. Use HTTP, HTTPS, SOCKS, or PAC.'
+                        ? 'Unsupported network proxy protocol. Use HTTP, HTTPS, or SOCKS.'
                         : 'Invalid network proxy URL.',
                 };
             }

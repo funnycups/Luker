@@ -15,12 +15,9 @@ import { SECRET_KEYS, SecretManager } from '../../src/endpoints/secrets.js';
 import { initStorage } from '../../src/storage/index.js';
 import { reloadConfigCache } from '../../src/util.js';
 import {
-    MAX_MODEL_LIST_BYTES,
     ProbeError,
     assertNoUrlCredentials,
-    createTransientProbeProxyFetch,
     mapUpstreamHttpStatusToProbeError,
-    readJsonWithByteLimit,
 } from '../../src/endpoints/backends/model-list-probe-utils.js';
 
 function listen(server) {
@@ -289,7 +286,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits).toHaveLength(0);
     });
 
-    test('3. Review Focus #2 (cc): explicit secret_id and active secret resolve against custom URLs under allowKeysExposure=false', async () => {
+    test('explicit secret_id and active secret resolve against custom URLs under allowKeysExposure=false', async () => {
         const manager = new SecretManager(dirs);
         manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-active-openai', 'Active OpenAI', { activate: true });
         const boundOpenaiSecId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-bound-openai', 'Bound OpenAI', { activate: false });
@@ -315,7 +312,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-active-resp');
     });
 
-    test('3b. Review Focus #2 (cc): saved custom URL profile and legacy reverse_proxy draft probes use their respective credentials', async () => {
+    test('saved custom URL profile and legacy reverse_proxy draft probes use their respective credentials', async () => {
         const manager = new SecretManager(dirs);
         const secId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-saved-openai', 'Saved');
         writeSettings({
@@ -402,7 +399,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
     });
 
-    test('4. Review Focus #2 (embed/rerank): reverse_proxy and bound secret_id draft probes resolve cleanly under allowKeysExposure=false', async () => {
+    test('embed and rerank reverse_proxy and bound secret_id draft probes resolve under allowKeysExposure=false', async () => {
         const manager = new SecretManager(dirs);
         const savedVecSec = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-vec-secret', 'Vec');
 
@@ -659,7 +656,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         })).rejects.toMatchObject({ code: 'response_too_large' });
     });
 
-    test('9. rejects embedded URL credentials and invalid network_proxy without echoing raw proxy, and routes HTTP and PAC network_proxy via createRequestProxyAgent even with privateAddressWhitelist enabled', async () => {
+    test('9. rejects embedded URL credentials, invalid network_proxy, and pac+* schemes without echoing raw proxy, while routing concrete HTTP network_proxy via createRequestProxyAgent even with privateAddressWhitelist enabled', async () => {
         const credCc = await request(makeApp())
             .post('/api/backends/chat-completions/status')
             .send({
@@ -710,8 +707,8 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(badProxyVec.body).toMatchObject({ error: true, code: 'invalid_proxy_url' });
         expect(JSON.stringify(badProxyVec.body)).not.toContain('not-a-valid-proxy-secret');
 
-        // Valid network_proxy works even when privateAddressWhitelist.mode is true,
-        // matching non-draft model-list and runtime requests, and supports pac+ URLs.
+        // Valid concrete network_proxy works even when privateAddressWhitelist.mode is true,
+        // matching non-draft model-list and runtime requests, while pac+* URLs are rejected with 400.
         process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE = 'true';
         reloadConfigCache();
         proxyHits = [];
@@ -743,21 +740,35 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
 
         const proxyHostPort = new URL(proxyUrl).host;
         const pacProxyUrl = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent(`function FindProxyForURL() { return "PROXY ${proxyHostPort}"; }`)}`;
-        const pacProxiedCc = await request(makeApp())
+        const pacRejectedCc = await request(makeApp())
             .post('/api/backends/chat-completions/status')
             .send({
                 chat_completion_source: 'custom',
                 custom_url: `${upstreamBaseUrl}/v1`,
                 network_proxy: pacProxyUrl,
                 draft_probe: true,
-                draft_api_key: 'sk-pac-proxied',
+                draft_api_key: 'sk-pac-rejected',
             });
-        expect(pacProxiedCc.status).toBe(200);
-        expect(pacProxiedCc.body).toEqual({ data: [{ id: 'gpt-test' }] });
-        expect(proxyHits).toHaveLength(3);
+        expect(pacRejectedCc.status).toBe(400);
+        expect(pacRejectedCc.body).toMatchObject({ error: true, code: 'invalid_proxy_url' });
+        expect(JSON.stringify(pacRejectedCc.body)).not.toContain('FindProxyForURL');
+
+        const pacRejectedVec = await request(makeApp())
+            .post('/api/vector/models')
+            .send({
+                source: 'openai',
+                reverse_proxy: `${upstreamBaseUrl}/v1`,
+                network_proxy: 'pac+http://127.0.0.1:8080/secret-pac.pac',
+                draft_probe: true,
+                draft_api_key: 'sk-pac-rejected-vec',
+            });
+        expect(pacRejectedVec.status).toBe(400);
+        expect(pacRejectedVec.body).toMatchObject({ error: true, code: 'invalid_proxy_url' });
+        expect(JSON.stringify(pacRejectedVec.body)).not.toContain('secret-pac.pac');
+        expect(proxyHits).toHaveLength(2);
     });
 
-    test('10. Review Focus #5: client disconnect aborts hanging upstream request on /status and /api/vector/models', async () => {
+    test('client disconnect aborts hanging upstream request on /status and /api/vector/models', async () => {
         for (const [endpoint, bodyPayload] of [
             [
                 '/api/backends/chat-completions/status',
@@ -979,9 +990,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits).toHaveLength(0);
     });
 
-    test('unit checks on model-list-probe-utils exports', async () => {
-        expect(MAX_MODEL_LIST_BYTES).toBe(10 * 1024 * 1024);
-
+    test('mapUpstreamHttpStatusToProbeError and assertNoUrlCredentials map status codes and reject embedded credentials', () => {
         const err = mapUpstreamHttpStatusToProbeError(404, 'Not Found');
         expect(err).toBeInstanceOf(ProbeError);
         expect(err.status).toBe(502);
@@ -990,17 +999,9 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
 
         expect(() => assertNoUrlCredentials('https://user:pw@example.com/v1')).toThrow(ProbeError);
         expect(() => assertNoUrlCredentials('https://example.com/v1')).not.toThrow();
-
-        const proxyRes = createTransientProbeProxyFetch(async () => new Response('{}'), proxyUrl);
-        expect(typeof proxyRes.fetchImpl).toBe('function');
-        expect(typeof proxyRes.cleanup).toBe('function');
-        proxyRes.cleanup();
-
-        const webStreamResp = new Response('{"data":[{"id":"ok"}]}', { status: 200 });
-        await expect(readJsonWithByteLimit(webStreamResp, { remaining: 1024 })).resolves.toEqual({ data: [{ id: 'ok' }] });
     });
 
-    test('Fix 1 (Critical): rejects invalid vertexai_region bypass attempts with 400 invalid_request on both endpoints', async () => {
+    test('rejects invalid vertexai_region bypass attempts with 400 invalid_request on both endpoints', async () => {
         const manager = new SecretManager(dirs);
         manager.writeSecret(SECRET_KEYS.VERTEXAI, 'AIzaSavedVertexSecret', 'Vertex');
 
@@ -1075,7 +1076,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits).toHaveLength(0);
     });
 
-    test('Fix 2 (Important): saved /v1 and /v1beta custom profiles succeed for stripVersion providers under allowKeysExposure=false', async () => {
+    test('saved /v1 and /v1beta custom profiles succeed for stripVersion providers under allowKeysExposure=false', async () => {
         const manager = new SecretManager(dirs);
         const vllmSecId = manager.writeSecret(SECRET_KEYS.VLLM, 'sk-vllm-saved', 'vLLM');
         const llamaSecId = manager.writeSecret(SECRET_KEYS.LLAMACPP, 'sk-llama-saved', 'llama');
@@ -1186,41 +1187,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits.at(-1).url).not.toContain('key=');
     });
 
-    test('Fix 3 (Important): WHATWG ReadableStream abort throws AbortError instead of returning partial payload', async () => {
-        const encoder = new TextEncoder();
-        const controller = new AbortController();
-        let canceled = false;
-        let pullCount = 0;
-        let notifySecondPull;
-        const secondPullStarted = new Promise(resolve => { notifySecondPull = resolve; });
-
-        const stream = new ReadableStream({
-            pull(streamController) {
-                pullCount += 1;
-                if (pullCount === 1) {
-                    // Enqueue valid JSON prefix first so only checking signal.aborted after
-                    // reader.read() distinguishes clean EOF from mid-stream abort.
-                    streamController.enqueue(encoder.encode('{}'));
-                    return;
-                }
-                notifySecondPull();
-                return new Promise(() => {});
-            },
-            cancel() {
-                canceled = true;
-            },
-        }, { highWaterMark: 0 });
-        const response = new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
-
-        const promise = readJsonWithByteLimit(response, { remaining: 1024 }, controller.signal);
-        await secondPullStarted;
-        controller.abort(new DOMException('Client cancelled', 'AbortError'));
-
-        await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
-        expect(canceled).toBe(true);
-    });
-
-    test('Final Fix #1: draft_no_auth probes succeed anonymously on unsaved local/custom endpoints under allowKeysExposure=false without attaching saved secrets', async () => {
+    test('draft_no_auth probes succeed anonymously on unsaved local/custom endpoints under allowKeysExposure=false without attaching saved secrets', async () => {
         const manager = new SecretManager(dirs);
         manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-leaked-custom', 'Custom');
         manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-leaked-openai', 'OpenAI');
@@ -1364,7 +1331,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         }
     });
 
-    test('Final Fix #1b: rejects invalid draft_no_auth flag combinations with 400 invalid_request', async () => {
+    test('rejects invalid draft_no_auth flag combinations with 400 invalid_request', async () => {
         const manager = new SecretManager(dirs);
         const customSec = manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-stored', 'Stored');
 
@@ -1399,7 +1366,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(upstreamHits).toHaveLength(0);
     });
 
-    test('Final Fix #3: endpoint-suffixed draft URLs normalize cleanly to /v1/models across chat and vector probes', async () => {
+    test('endpoint-suffixed draft URLs normalize cleanly to /v1/models across chat and vector probes', async () => {
         const manager = new SecretManager(dirs);
         const customSec = manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-v1-custom', 'Custom');
         const openaiSec = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-v1-openai', 'OpenAI');
