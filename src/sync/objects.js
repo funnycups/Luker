@@ -2,10 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import git from 'isomorphic-git';
 import writeFileAtomic from 'write-file-atomic';
 import { atomicFs } from './pipeline/atomic-fs.js';
+
+// downstream-limit(storage): POSIX PATH_MAX ceiling for a single Git tree entry header (<mode> <name>\0<20-byte-oid>)
+const MAX_TREE_ENTRY_BYTES = 64 * 1024;
+// downstream-limit(protocol): Git commit header `tree <40-hex>` / `parent <40-hex>` line fits well within 128 bytes
+const COMMIT_REF_LINE_PROBE_BYTES = 128;
 
 /**
  * Read a single git object from the local ODB in a form suitable for the wire.
@@ -78,41 +84,27 @@ async function writeWireObject({ dir, gitdir, oid, type, body }) {
 /**
  * Streaming variant of `writeObjectFromWire` for the HTTP receive path.
  *
- * The Express request body is piped to a tmp file under
- * `<gitdir>/objects/incoming/` so the request bytes are NEVER held in
- * process RAM as a single buffer — back-pressure flows through the pipe
- * and the kernel pages the file in and out as `git.writeObject` reads it.
- * This is the safety net that replaces the old `MAX_OBJECT_BYTES` cap: a
- * hostile or buggy peer streaming gigabytes still cannot grow the
- * responder's heap past what isomorphic-git itself needs to hash and
- * write the object once.
+ * The Express request body is piped to a temporary file under
+ * `<gitdir>/objects/incoming/`, then streamed in a single pass through
+ * `sha1` + `zlib.createDeflate()` with the Git loose object header
+ * (`<type> <size>\0`) into a sibling compressed temp file and atomically
+ * renamed into `<gitdir>/objects/<oid[0..1]>/<oid[2..39]>`.
  *
- * Why a tmp file at all (vs `request.pipe(into-writeObject)`):
- * isomorphic-git's `git.writeObject` has no streaming API — it consumes a
- * single `object: Buffer`. The tmp file is the smallest available
- * abstraction that lets us accept the body without buffering it in RAM
- * during transfer; the buffer materializes exactly once, inside
- * `writeObject`'s sha1+deflate path, which is where it would have lived
- * regardless of how the bytes arrived.
+ * The object body is NEVER read into process RAM as a single Buffer, keeping
+ * responder memory O(1) even for multi-gigabyte blobs.
  *
- * On success the tmp file is unlinked (the object is already persisted to
- * the ODB by `writeObject`'s atomic rename). On any failure path
- * (pipeline error, oid mismatch, writeObject throw) the tmp file is also
- * unlinked, so a failed receive leaves no orphans under `incoming/`.
- *
- * `incoming/` is created lazily via `mkdir({recursive:true})` — older
- * shadow repos initialized before this code shipped won't have the
- * directory pre-created, and creating it on every call is cheap (a single
- * stat-and-noop after the first hit).
+ * On success (or when the content-addressed object already exists in the ODB)
+ * both temp files are cleaned up. On any failure (pipeline error, oid mismatch,
+ * lock refusal) both temp files are unlinked in `finally`, leaving no orphans
+ * under `incoming/`.
  *
  * Senders write children first, but a sender running an older build sends
- * parents first, so an object whose closure is not complete locally is
- * marked suspect before it is written (see `markSuspectIfIncomplete`).
+ * parents first, so a commit or tree whose closure is not complete locally is
+ * marked suspect before its loose object is moved into the ODB.
  *
- * `withLock` wraps the two sections that create files in the repository:
- * opening the tmp file and moving the received object into the store.
- * The transfer between them runs outside it, so a caller can hold a lock
- * over both sections without holding it while the sender streams.
+ * `withLock` wraps the short repository-mutating sections (creating temp files
+ * and moving the verified loose object into place); both streaming I/O passes
+ * run outside the lock.
  *
  * @param {{
  *   dir: string,
@@ -125,26 +117,87 @@ async function writeWireObject({ dir, gitdir, oid, type, body }) {
  */
 export async function writeObjectFromWireStream({ dir, gitdir, oid, type, stream, withLock = fn => fn() }) {
     const incomingDir = path.join(gitdir, 'objects', 'incoming');
-    const tmpPath = path.join(incomingDir, crypto.randomBytes(16).toString('hex'));
-    let output = null;
+    const token = crypto.randomBytes(16).toString('hex');
+    const tmpPath = path.join(incomingDir, token);
+    const compressedTmpPath = path.join(incomingDir, `${token}.zlib`);
+    /** @type {fs.WriteStream | null} */
+    let rawOutput = null;
+    /** @type {fs.promises.FileHandle | null} */
+    let compressedHandle = null;
+    /** @type {fs.WriteStream | null} */
+    let compressedOutput = null;
     try {
-        const handle = await withLock(async () => {
+        const rawHandle = await withLock(async () => {
             await fs.promises.mkdir(incomingDir, { recursive: true });
             return fs.promises.open(tmpPath, 'w');
         });
-        output = handle.createWriteStream();
-        await pipeline(stream, output);
-        await withLock(async () => {
-            const body = await fs.promises.readFile(tmpPath);
-            if (wireObjectOid(type, body) !== oid) {
-                throw new Error(`Object oid mismatch on receive: expected ${oid}, got ${wireObjectOid(type, body)}`);
+        rawOutput = rawHandle.createWriteStream();
+        await pipeline(stream, rawOutput);
+
+        const size = await withLock(async () => {
+            const stat = await fs.promises.stat(tmpPath);
+            compressedHandle = await fs.promises.open(compressedTmpPath, 'w');
+            return stat.size;
+        });
+
+        const header = Buffer.from(`${type} ${size}\0`, 'utf8');
+        const hash = crypto.createHash('sha1');
+        hash.update(header);
+
+        compressedOutput = compressedHandle.createWriteStream();
+        compressedHandle = null;
+
+        async function* generateWrappedObject() {
+            yield header;
+            for await (const chunk of fs.createReadStream(tmpPath)) {
+                hash.update(chunk);
+                yield chunk;
             }
-            await markSuspectIfIncomplete({ dir, gitdir, oid, type, body });
-            await writeWireObject({ dir, gitdir, oid, type, body });
+        }
+
+        await pipeline(
+            Readable.from(generateWrappedObject()),
+            zlib.createDeflate(),
+            compressedOutput,
+        );
+
+        const actualOid = hash.digest('hex');
+        if (actualOid !== oid) {
+            throw new Error(`Object oid mismatch on receive: expected ${oid}, got ${actualOid}`);
+        }
+
+        await withLock(async () => {
+            if (type === 'commit' || type === 'tree') {
+                const childOids = await childOidsOfWireFile(type, tmpPath);
+                await markSuspectIfChildIncomplete({ dir, gitdir, oid, childOids });
+            }
+            const targetPath = looseObjectPath(gitdir, oid);
+            await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+            let alreadyExists = false;
+            try {
+                await fs.promises.access(targetPath);
+                alreadyExists = true;
+            } catch (accessErr) {
+                if (accessErr?.code !== 'ENOENT') throw accessErr;
+            }
+            if (!alreadyExists) {
+                try {
+                    await fs.promises.rename(compressedTmpPath, targetPath);
+                } catch (renameErr) {
+                    if ((renameErr?.code === 'EEXIST' || renameErr?.code === 'EPERM') && fs.existsSync(targetPath)) {
+                        // Content-addressed object already landed concurrently.
+                    } else {
+                        throw renameErr;
+                    }
+                }
+            }
         });
     } finally {
-        if (output && !output.closed) output.destroy();
+        if (rawOutput && !rawOutput.closed) rawOutput.destroy();
+        if (compressedOutput && !compressedOutput.closed) compressedOutput.destroy();
+        if (compressedHandle) await compressedHandle.close().catch(() => {});
         await fs.promises.rm(tmpPath, { force: true });
+        await fs.promises.rm(compressedTmpPath, { force: true });
     }
 }
 
@@ -446,19 +499,133 @@ async function objectExists({ dir, gitdir, oid }) {
 }
 
 /**
+ * Streams a received commit or tree body from disk in O(1) memory and extracts
+ * the child oids it references (matching `childOidsOfWireObject`).
+ *
+ * @param {string} type
+ * @param {string} filePath
+ * @returns {Promise<string[]>}
+ */
+async function childOidsOfWireFile(type, filePath) {
+    if (type === 'commit') {
+        /** @type {string[]} */
+        const children = [];
+        const lineProbe = Buffer.alloc(COMMIT_REF_LINE_PROBE_BYTES);
+        let lineProbeLen = 0;
+        let lineByteLen = 0;
+        let prevWasNewline = false;
+        let done = false;
+
+        const flushLine = () => {
+            if (lineByteLen === 0 || lineByteLen > lineProbe.length) {
+                return;
+            }
+            const line = lineProbe.subarray(0, lineProbeLen).toString('utf8');
+            if (line.startsWith('tree ')) {
+                children.push(line.slice('tree '.length).trim());
+            } else if (line.startsWith('parent ')) {
+                children.push(line.slice('parent '.length).trim());
+            }
+        };
+
+        const readStream = fs.createReadStream(filePath);
+        try {
+            for await (const chunk of readStream) {
+                for (let i = 0; i < chunk.length; i++) {
+                    const byte = chunk[i];
+                    if (byte === 0x0A) {
+                        if (lineByteLen === 0 && prevWasNewline) {
+                            done = true;
+                            break;
+                        }
+                        flushLine();
+                        prevWasNewline = true;
+                        lineByteLen = 0;
+                        lineProbeLen = 0;
+                    } else {
+                        prevWasNewline = false;
+                        if (lineProbeLen < lineProbe.length) {
+                            lineProbe[lineProbeLen++] = byte;
+                        }
+                        lineByteLen += 1;
+                    }
+                }
+                if (done) {
+                    break;
+                }
+            }
+            if (!done && lineByteLen > 0) {
+                flushLine();
+            }
+        } finally {
+            readStream.destroy();
+        }
+        return children;
+    }
+
+    if (type === 'tree') {
+        /** @type {string[]} */
+        const children = [];
+        let remainder = Buffer.alloc(0);
+        const readStream = fs.createReadStream(filePath);
+        try {
+            for await (const chunk of readStream) {
+                const buf = remainder.length > 0 ? Buffer.concat([remainder, chunk]) : chunk;
+                let offset = 0;
+                while (offset < buf.length) {
+                    const space = buf.indexOf(0x20, offset);
+                    const nul = buf.indexOf(0, offset);
+                    if (space === offset || (nul !== -1 && (space === -1 || space > nul))) {
+                        throw new Error('malformed tree object');
+                    }
+                    if (space === -1 || nul === -1 || nul + 21 > buf.length) {
+                        if (buf.length - offset > MAX_TREE_ENTRY_BYTES) {
+                            throw new Error('malformed tree object');
+                        }
+                        break;
+                    }
+                    const mode = buf.subarray(offset, space).toString('utf8');
+                    const childOid = buf.subarray(nul + 1, nul + 21).toString('hex');
+                    if (mode !== '160000') {
+                        children.push(childOid);
+                    }
+                    offset = nul + 21;
+                }
+                remainder = offset < buf.length ? Buffer.from(buf.subarray(offset)) : Buffer.alloc(0);
+            }
+            if (remainder.length > 0) {
+                throw new Error('malformed tree object');
+            }
+        } finally {
+            readStream.destroy();
+        }
+        return children;
+    }
+
+    return [];
+}
+
+/**
  * Mark `oid` suspect before it is written when one of its children is
  * missing or suspect. The mark is written first so no reader ever sees
  * the object present and unmarked while its closure is incomplete.
  *
- * @param {{ dir: string, gitdir: string, oid: string, type: string, body: Buffer }} args
+ * @param {{ dir: string, gitdir: string, oid: string, childOids: string[] }} args
  */
-async function markSuspectIfIncomplete({ dir, gitdir, oid, type, body }) {
-    for (const child of childOidsOfWireObject(type, body)) {
+async function markSuspectIfChildIncomplete({ dir, gitdir, oid, childOids }) {
+    for (const child of childOids) {
         if (!(await objectExists({ dir, gitdir, oid: child })) || isSuspect(gitdir, child)) {
             await markSuspect(gitdir, oid);
             return;
         }
     }
+}
+
+/**
+ * @param {{ dir: string, gitdir: string, oid: string, type: string, body: Buffer }} args
+ */
+async function markSuspectIfIncomplete({ dir, gitdir, oid, type, body }) {
+    await markSuspectIfChildIncomplete({ dir, gitdir, oid, childOids: childOidsOfWireObject(type, body) });
 }
 
 /**

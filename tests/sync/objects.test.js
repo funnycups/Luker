@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,6 +221,68 @@ describe('object wire transfer', () => {
         // Tmp file under incoming/ MUST be gone — the function's try/finally
         // is the only thing keeping a hostile peer streaming gigabytes and
         // disconnecting from filling the receiver's disk.
+        const incoming = path.join(b.gitDir, 'objects', 'incoming');
+        const leftover = fs.existsSync(incoming) ? fs.readdirSync(incoming) : [];
+        expect(leftover).toEqual([]);
+    });
+
+    test('writeObjectFromWireStream streams a multi-MB blob into a valid loose git object without fs.promises.readFile and is idempotent', async () => {
+        const b = await ensureShadowRepo({ userRoot: bRoot, peerId: 'p' });
+        const chunkCount = 32;
+        const chunkSize = 512 * 1024; // 16 MiB total
+        const totalSize = chunkCount * chunkSize;
+        const chunk = Buffer.alloc(chunkSize, 0x5A);
+
+        const hash = crypto.createHash('sha1');
+        hash.update(`blob ${totalSize}\0`);
+        for (let i = 0; i < chunkCount; i++) hash.update(chunk);
+        const expectedOid = hash.digest('hex');
+
+        const makeChunkStream = () => Readable.from((async function* () {
+            for (let i = 0; i < chunkCount; i++) yield chunk;
+        })());
+
+        await writeObjectFromWireStream({
+            dir: b.workdir,
+            gitdir: b.gitDir,
+            oid: expectedOid,
+            type: 'blob',
+            stream: makeChunkStream(),
+        });
+        // Idempotent re-receive of an already-present oid must succeed and leave no temps.
+        await writeObjectFromWireStream({
+            dir: b.workdir,
+            gitdir: b.gitDir,
+            oid: expectedOid,
+            type: 'blob',
+            stream: makeChunkStream(),
+        });
+
+        const round = await git.readObject({ fs, dir: b.workdir, gitdir: b.gitDir, oid: expectedOid, format: 'content' });
+        expect(round.type).toBe('blob');
+        expect(round.object.length).toBe(totalSize);
+        expect(round.object[0]).toBe(0x5A);
+        expect(round.object[totalSize - 1]).toBe(0x5A);
+
+        const incoming = path.join(b.gitDir, 'objects', 'incoming');
+        const leftover = fs.existsSync(incoming) ? fs.readdirSync(incoming) : [];
+        expect(leftover).toEqual([]);
+    });
+
+    test('writeObjectFromWireStream rejects malformed tree objects streamed from disk and cleans up temp files', async () => {
+        const b = await ensureShadowRepo({ userRoot: bRoot, peerId: 'p' });
+        const malformedTree = Buffer.from('100644\0' + 'a'.repeat(20));
+        const malformedOid = crypto.createHash('sha1').update(`tree ${malformedTree.length}\0`).update(malformedTree).digest('hex');
+
+        await expect(writeObjectFromWireStream({
+            dir: b.workdir,
+            gitdir: b.gitDir,
+            oid: malformedOid,
+            type: 'tree',
+            stream: Readable.from([malformedTree]),
+        })).rejects.toThrow(/malformed tree object/);
+
+        expect(await hasObjectLocally({ dir: b.workdir, gitdir: b.gitDir, oid: malformedOid })).toBe(false);
         const incoming = path.join(b.gitDir, 'objects', 'incoming');
         const leftover = fs.existsSync(incoming) ? fs.readdirSync(incoming) : [];
         expect(leftover).toEqual([]);
