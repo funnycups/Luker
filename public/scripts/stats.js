@@ -144,6 +144,19 @@ async function userStatsHandler() {
 }
 
 /**
+ * Rebuilt stats use the character directory name. Prefer existing avatar keys on older saves.
+ * @param {string} avatar Character avatar filename
+ * @returns {string} Key for this character's counters
+ */
+function getCharacterStatsKey(avatar) {
+    const name = String(avatar).replace(/\.png$/i, '');
+    if (!Object.hasOwn(charStats, avatar) && Object.hasOwn(charStats, name) && charStats[name] && typeof charStats[name] === 'object') {
+        return name;
+    }
+    return avatar;
+}
+
+/**
  * Handles the character stats by getting them from the server and generating the HTML report.
  *
  * @param {Object} characters - Object containing character data.
@@ -153,7 +166,8 @@ async function characterStatsHandler(characters, this_chid) {
     // Get stats from server
     await getStats();
     // Get character stats
-    let myStats = charStats[characters[this_chid].avatar];
+    const key = getCharacterStatsKey(characters[this_chid].avatar);
+    let myStats = charStats[key];
     if (myStats === undefined) {
         myStats = {
             total_gen_time: 0,
@@ -165,7 +179,7 @@ async function characterStatsHandler(characters, this_chid) {
             date_last_chat: 0,
             date_first_chat: new Date('9999-12-31T23:59:59.999Z').getTime(),
         };
-        charStats[characters[this_chid].avatar] = myStats;
+        charStats[key] = myStats;
         updateStats();
     }
     // Create HTML with stats
@@ -274,18 +288,21 @@ async function statMesProcess(line, type, characters, this_chid, oldMessage) {
     }
     await getStats();
 
-    let stat = charStats[characters[this_chid].avatar];
+    const key = getCharacterStatsKey(characters[this_chid].avatar);
+    let stat = charStats[key];
 
     if (!stat) {
         stat = {
             total_gen_time: 0,
             user_word_count: 0,
+            non_user_word_count: 0,
             non_user_msg_count: 0,
             user_msg_count: 0,
             total_swipe_count: 0,
             date_first_chat: Date.now(),
             date_last_chat: Date.now(),
         };
+        charStats[key] = stat;
     }
 
     stat.total_gen_time += calculateGenTime(
