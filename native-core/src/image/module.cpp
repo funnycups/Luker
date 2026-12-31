@@ -2,7 +2,9 @@
 #include "luker_native/modules.hpp"
 #include "luker_native/napi_helpers.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>

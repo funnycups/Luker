@@ -2,6 +2,7 @@
 #include "luker_native/modules.hpp"
 #include "luker_native/napi_helpers.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
