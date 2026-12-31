@@ -846,7 +846,8 @@ HfNormalizerKind parse_normalizer(simdjson::dom::element norm) {
 bool get_bool_field(simdjson::dom::element obj, const char* key, bool fallback) {
     bool v = fallback;
     if (obj.type() == simdjson::dom::element_type::OBJECT) {
-        (void)obj[key].get_bool().get(v);
+        const auto err = obj[key].get_bool().get(v);
+        (void)err;
     }
     return v;
 }
@@ -935,7 +936,8 @@ void parse_pre_tokenizer(simdjson::dom::element pt, HfPreTokenizerKind* out_kind
             st.use_regex = get_bool_field(item, "use_regex", true);
         } else if (item_type == "Split") {
             std::string_view behavior = "Isolated";
-            (void)item["behavior"].get_string().get(behavior);
+            const auto behavior_err = item["behavior"].get_string().get(behavior);
+            (void)behavior_err;
             if (behavior != "Isolated" || get_bool_field(item, "invert", false)) {
                 throw UnsupportedTokenizerError("Unsupported HF Split pre_tokenizer behavior");
             }
