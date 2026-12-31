@@ -14,6 +14,22 @@ import {
 } from '../state/chat-session-store.js';
 import { animation_duration } from '../state/ui-shell-store.js';
 
+/** @type {HTMLTemplateElement | null} */
+let inertHtmlTemplate = null;
+
+function extractHtmlTextContent(value) {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        throw new Error('extractHtmlTextContent requires a browser document');
+    }
+    if (!inertHtmlTemplate || inertHtmlTemplate.ownerDocument !== document) {
+        inertHtmlTemplate = document.createElement('template');
+    }
+    inertHtmlTemplate.innerHTML = String(value ?? '');
+    const text = inertHtmlTemplate.content.textContent || '';
+    inertHtmlTemplate.innerHTML = '';
+    return text;
+}
+
 /**
  * Escapes regex metacharacters for literal search matching.
  * @param {string} value Raw query text
@@ -78,7 +94,7 @@ export function createCurrentChatToolsController(host) {
     let currentChatToolsInsertAfter;
     let currentChatToolsList;
 
-    /** @type {number[]} */
+    /** @type {Array<{ messageId: number, previewText: string }>} */
     let currentChatToolsMatches = [];
     let currentChatToolsMatchIndex = -1;
     let currentChatToolsLastQuery = '';
@@ -177,7 +193,7 @@ export function createCurrentChatToolsController(host) {
             }
         };
 
-        for (const messageId of currentChatToolsMatches) {
+        for (const { messageId } of currentChatToolsMatches) {
             const message = chatElement.find(`.mes[mesid="${messageId}"]`).first();
             if (!message.length) continue;
             message.find('.mes_text, .mes_reasoning').each((_, element) => highlightElement(element));
@@ -187,7 +203,7 @@ export function createCurrentChatToolsController(host) {
     function applyCurrentChatToolsMatchHighlights() {
         const chatElement = host.getChatElement();
         chatElement.children('.mes.chat_tools_match_found').removeClass('chat_tools_match_found');
-        for (const messageId of currentChatToolsMatches) {
+        for (const { messageId } of currentChatToolsMatches) {
             chatElement.find(`.mes[mesid="${messageId}"]`).addClass('chat_tools_match_found');
         }
     }
@@ -215,12 +231,14 @@ export function createCurrentChatToolsController(host) {
         if (currentChatToolsMatchIndex < 0 || currentChatToolsMatchIndex >= currentChatToolsMatches.length) {
             return null;
         }
-        const messageId = currentChatToolsMatches[currentChatToolsMatchIndex];
+        const messageId = currentChatToolsMatches[currentChatToolsMatchIndex]?.messageId;
         return Number.isInteger(messageId) ? messageId : null;
     }
 
     function getCurrentChatToolsVisibleMessageIds() {
-        return currentChatToolsMatches.filter(messageId => Number.isInteger(messageId));
+        return currentChatToolsMatches
+            .map(match => match?.messageId)
+            .filter(messageId => Number.isInteger(messageId));
     }
 
     function sanitizeCurrentChatToolsSelections() {
@@ -271,9 +289,7 @@ export function createCurrentChatToolsController(host) {
             return '';
         }
 
-        const previewNode = document.createElement('div');
-        previewNode.innerHTML = raw;
-        const text = previewNode.textContent || previewNode.innerText || raw;
+        const text = extractHtmlTextContent(raw) || raw;
         return text.replace(/\s+/g, ' ').trim();
     }
 
@@ -378,24 +394,30 @@ export function createCurrentChatToolsController(host) {
         toggleCurrentChatToolsButton(currentChatToolsInsertAfter, !canMutate || !canInsert);
     }
 
-    function getCurrentChatToolsSearchableText(message) {
-        // Approximate the DOM-based extraction that used to inspect
-        // .name_text / .mes_text / .mes_reasoning: parse each field as HTML
-        // and take textContent so tags/attributes don't leak into matches.
+    function extractCurrentChatMessageFields(message, { includeSearchable = false } = {}) {
+        const rawBody = String(message?.extra?.display_text ?? message?.mes ?? '');
+        const bodyText = rawBody ? extractHtmlTextContent(rawBody) : '';
+        const previewText = rawBody ? (bodyText || rawBody).replace(/\s+/g, ' ').trim() : '';
+        if (!includeSearchable) {
+            return { previewText, searchableText: '' };
+        }
+
+        const rawName = String(message?.name ?? '');
+        const rawReasoning = String(message?.extra?.reasoning ?? '');
         const parts = [
-            String(message?.name ?? ''),
-            String(message?.extra?.display_text ?? message?.mes ?? ''),
-            String(message?.extra?.reasoning ?? ''),
+            rawName ? extractHtmlTextContent(rawName) : '',
+            bodyText,
+            rawReasoning ? extractHtmlTextContent(rawReasoning) : '',
         ].filter(Boolean);
-        if (!parts.length) return '';
-        const container = document.createElement('div');
-        container.innerHTML = parts.join('\n');
-        return (container.textContent || '').toLocaleLowerCase();
+        return {
+            previewText,
+            searchableText: parts.length > 0 ? parts.join('\n').toLocaleLowerCase() : '',
+        };
     }
 
     function collectCurrentChatMatches(query) {
         const normalizedQuery = String(query ?? '').trim().toLocaleLowerCase();
-        /** @type {number[]} */
+        /** @type {Array<{ messageId: number, previewText: string }>} */
         const found = [];
 
         for (let messageId = 0; messageId < chat.length; messageId++) {
@@ -403,12 +425,14 @@ export function createCurrentChatToolsController(host) {
             if (!message) continue;
 
             if (!normalizedQuery) {
-                found.push(messageId);
+                const { previewText } = extractCurrentChatMessageFields(message, { includeSearchable: false });
+                found.push({ messageId, previewText });
                 continue;
             }
 
-            if (getCurrentChatToolsSearchableText(message).includes(normalizedQuery)) {
-                found.push(messageId);
+            const { previewText, searchableText } = extractCurrentChatMessageFields(message, { includeSearchable: true });
+            if (searchableText.includes(normalizedQuery)) {
+                found.push({ messageId, previewText });
             }
         }
 
@@ -424,7 +448,8 @@ export function createCurrentChatToolsController(host) {
 
         const activeMessageId = getCurrentChatToolsMessageId();
         const currentQuery = String(currentChatToolsQuery.val() ?? '').trim();
-        for (const messageId of currentChatToolsMatches) {
+        for (const match of currentChatToolsMatches) {
+            const messageId = match?.messageId;
             if (!Number.isInteger(messageId)) {
                 continue;
             }
@@ -454,7 +479,9 @@ export function createCurrentChatToolsController(host) {
                 meta.append($('<span class="text_muted"></span>').text(t`Hidden from AI`));
             }
 
-            const previewText = getCurrentChatToolsMessagePreview(message);
+            const previewText = typeof match.previewText === 'string'
+                ? match.previewText
+                : getCurrentChatToolsMessagePreview(message);
             const preview = $('<div class="current_chat_tools_list_preview"></div>');
             const previewDisplayText = previewText || t`(empty)`;
             appendCurrentChatToolsHighlightedText(preview, previewDisplayText, currentQuery);
@@ -521,7 +548,7 @@ export function createCurrentChatToolsController(host) {
             currentChatToolsLastQuery = query;
 
             if (previousActiveId !== null) {
-                const index = currentChatToolsMatches.findIndex(id => id === previousActiveId);
+                const index = currentChatToolsMatches.findIndex(match => match.messageId === previousActiveId);
                 currentChatToolsMatchIndex = index >= 0 ? index : 0;
             }
         }
@@ -874,7 +901,7 @@ export function createCurrentChatToolsController(host) {
                 return;
             }
 
-            const index = currentChatToolsMatches.findIndex(id => id === messageId);
+            const index = currentChatToolsMatches.findIndex(match => match.messageId === messageId);
             if (index >= 0) {
                 currentChatToolsInsertAt.val(String(messageId));
                 await setCurrentChatToolsActiveMatch(index, { scroll: true, flash: true });

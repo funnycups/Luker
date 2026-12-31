@@ -11,6 +11,7 @@ import {
     stepProgressiveBatch,
 } from '../../public/scripts/lib/chat-render-scheduler.js';
 import { wrapQuotedText } from '../../public/scripts/lib/message-quote-wrap.js';
+import { encodeStyleTags } from '../../public/scripts/lib/style-tag-encoding.js';
 import {
     ensureMessageMediaIsArray,
 } from '../../public/scripts/messages/media-pipeline.js';
@@ -447,3 +448,23 @@ describe('wrapQuotedText pure helper', () => {
     });
 });
 
+describe('encodeStyleTags linear scanner', () => {
+    test('encodes plain, attributed, and quoted->-containing <style> tags without premature truncation', () => {
+        expect(encodeStyleTags('Before <style>.a { color: red; }</style> After'))
+            .toBe(`Before <custom-style>${encodeURIComponent('.a { color: red; }')}</custom-style> After`);
+
+        expect(encodeStyleTags('<style data-x="a > b">.a{}</style>'))
+            .toBe(`<custom-style>${encodeURIComponent('.a{}')}</custom-style>`);
+
+        expect(encodeStyleTags('<STYLE media=\'(width > 600px)\' data-title="it\'s > fine">\n.a > .b { content: "</ps>"; }\n</STYLE >'))
+            .toBe(`<custom-style>${encodeURIComponent('\n.a > .b { content: "</ps>"; }\n')}</custom-style>`);
+
+        expect(encodeStyleTags('<style/data-x="1>2">p{margin:0}</style> and <style>h1{}</style>'))
+            .toBe(`<custom-style>${encodeURIComponent('p{margin:0}')}</custom-style> and <custom-style>${encodeURIComponent('h1{}')}</custom-style>`);
+
+        // Non-style tags starting with "style" and unclosed <style> tags remain untouched.
+        expect(encodeStyleTags('<stylesheet>.a{}</stylesheet>')).toBe('<stylesheet>.a{}</stylesheet>');
+        expect(encodeStyleTags('<style-box data-x="a > b">.a{}</style-box>')).toBe('<style-box data-x="a > b">.a{}</style-box>');
+        expect(encodeStyleTags('<style data-x="unclosed > .a{}</style>')).toBe('<style data-x="unclosed > .a{}</style>');
+    });
+});

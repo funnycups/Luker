@@ -72,6 +72,9 @@ import { MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTI
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { attachImageZoomPan } from './lib/image-zoom-pan.js';
 import { createZoomResetBadge } from './lib/image-lightbox.js';
+import { encodeStyleTags } from './lib/style-tag-encoding.js';
+
+export { encodeStyleTags };
 
 /**
  * @typedef {Object} FileAttachment
@@ -756,19 +759,6 @@ export async function appendFileContent(message, messageText, { inlineNativeFile
         return mergedFileTexts + messageText;
     }
     return messageText;
-}
-
-/**
- * Replaces style tags in the message text with custom tags with encoded content.
- * @param {string} text
- * @returns {string} Encoded message text
- * @copyright https://github.com/kwaroran/risuAI
- */
-export function encodeStyleTags(text) {
-    const styleRegex = /<style>(.+?)<\/style>/gims;
-    return text.replaceAll(styleRegex, (_, match) => {
-        return `<custom-style>${encodeURIComponent(match)}</custom-style>`;
-    });
 }
 
 /**

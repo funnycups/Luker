@@ -1156,11 +1156,13 @@ function isValidImageUrl(url) {
  */
 function getGroupAvatar(group) {
     if (!group) {
-        return $(`<div class="avatar"><img src="${default_avatar}"></div>`);
+        return $('<div class="avatar"></div>').append($('<img>').attr('src', default_avatar));
     }
     // if isDataURL or if it's a valid local file url
     if (isValidImageUrl(group.avatar_url)) {
-        return $(`<div class="avatar" title="[Group] ${group.name}"><img src="${group.avatar_url}"></div>`);
+        return $('<div class="avatar"></div>')
+            .attr('title', `[Group] ${group.name}`)
+            .append($('<img>').attr('src', group.avatar_url));
     }
 
     const memberAvatars = [];

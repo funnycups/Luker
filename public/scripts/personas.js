@@ -2304,7 +2304,7 @@ async function lockPersona(type = 'chat') {
                     const characterName = String(name2 || getCharacterByAvatar(newConnection.id)?.name || t`this character`).trim();
                     const bindResult = await Popup.show.text(
                         t`Keep Global Persona?`,
-                        t`This persona is currently in the global persona list. After binding it to character ${characterName}, should it stay in the global persona list as well?`,
+                        t`This persona is currently in the global persona list. After binding it to character ${escapeHtml(characterName)}, should it stay in the global persona list as well?`,
                         {
                             okButton: false,
                             cancelButton: false,
@@ -2370,10 +2370,10 @@ async function lockPersona(type = 'chat') {
                     if (power_user.persona_show_notifications) {
                         let additional = '';
                         if (unlinkedNames.length) {
-                            additional += `<br /><br />${t`Unlinked existing persona${unlinkedNames.length > 1 ? 's' : ''}: ${unlinkedNames.join(', ')}`}`;
+                            additional += `<br /><br />${t`Unlinked existing persona${unlinkedNames.length > 1 ? 's' : ''}: ${unlinkedNames.map(escapeHtml).join(', ')}`}`;
                         }
                         if (additional || !isPersonaPanelOpen()) {
-                            toastr.success(t`User persona ${name1} is locked to character ${name2}${additional}`, t`Persona Locked`, { escapeHtml: false });
+                            toastr.success(t`User persona ${escapeHtml(name1)} is locked to character ${escapeHtml(name2)}${additional}`, t`Persona Locked`, { escapeHtml: false });
                         }
                     }
                 }
