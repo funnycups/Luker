@@ -102,4 +102,55 @@ inline bool read_utf8(napi_env env, napi_value value, std::string* out) {
     return true;
 }
 
+inline void adjust_external_memory(napi_env env, int64_t delta_bytes) noexcept {
+    if (env != nullptr && delta_bytes != 0) {
+        int64_t adjusted = 0;
+        napi_adjust_external_memory(env, delta_bytes, &adjusted);
+    }
+}
+
+inline bool wrap_typed(
+    napi_env env,
+    napi_value js_object,
+    void* native_object,
+    napi_finalize finalize_cb,
+    const napi_type_tag& tag,
+    int64_t external_bytes = 0) {
+    if (!check_status(env, napi_type_tag_object(env, js_object, &tag), "napi_type_tag_object")) {
+        return false;
+    }
+    if (!check_status(env, napi_wrap(env, js_object, native_object, finalize_cb, nullptr, nullptr), "napi_wrap")) {
+        return false;
+    }
+    adjust_external_memory(env, external_bytes);
+    return true;
+}
+
+template <typename T>
+inline T* unwrap_typed(
+    napi_env env,
+    napi_value js_object,
+    const napi_type_tag& tag,
+    const char* expected_type_name) {
+    if (js_object == nullptr) {
+        throw_type_error(env, nullptr, std::string("Illegal invocation: expected ") + expected_type_name + " instance");
+        return nullptr;
+    }
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, js_object, &vt) != napi_ok || (vt != napi_object && vt != napi_function)) {
+        throw_type_error(env, nullptr, std::string("Illegal invocation: expected ") + expected_type_name + " instance");
+        return nullptr;
+    }
+    bool matches = false;
+    if (napi_check_object_type_tag(env, js_object, &tag, &matches) != napi_ok || !matches) {
+        throw_type_error(env, nullptr, std::string("Illegal invocation: expected ") + expected_type_name + " instance");
+        return nullptr;
+    }
+    void* raw = nullptr;
+    if (!check_status(env, napi_unwrap(env, js_object, &raw), "napi_unwrap")) {
+        return nullptr;
+    }
+    return static_cast<T*>(raw);
+}
+
 }  // namespace luker::native::napi

@@ -1,4 +1,5 @@
 #include "hash_zlib.hpp"
+#include "luker_native/platform_fs.hpp"
 
 #include <zlib.h>
 
@@ -457,7 +458,7 @@ std::string sha256_hex(std::span<const uint8_t> data) {
 }
 
 std::string sha256_file(const std::string& file_path) {
-    std::FILE* fp = std::fopen(file_path.c_str(), "rb");
+    std::FILE* fp = platform::fopen_utf8(file_path, "rb");
     if (fp == nullptr) {
         const int err = errno;
         const char* code = err == ENOENT ? "ENOENT" : (err == EACCES ? "EACCES" : "EIO");

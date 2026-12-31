@@ -180,12 +180,14 @@ targets:
           - SQLITE_USE_URI=0
           - HAVE_USLEEP=1
           - WEBP_EXTERN=extern
+          - Z_PREFIX=1
           - "$(inherited)"
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/../native-core/include"
           - "$(SRCROOT)/../native-core/third_party/node-api-headers/include"
           - "$(SRCROOT)/../native-core/third_party/sqlite"
           - "$(SRCROOT)/../native-core/third_party/simdjson"
+          - "$(SRCROOT)/../native-core/third_party/zlib"
           - "$(SRCROOT)/../native-core/third_party/image"
           - "$(SRCROOT)/../native-core/third_party/image/libwebp"
           - "$(SRCROOT)/../native-core/third_party/image/libwebp/src"
@@ -198,6 +200,13 @@ targets:
           - "**/*.md"
           - "**/*_test.cpp"
           - "**/tests/**"
+      - path: ../native-core/third_party/zlib
+        excludes:
+          - "**/*.h"
+          - "**/README.md"
+          - "**/LICENSE"
+        compilerFlags:
+          - "-w"
       - path: ../native-core/third_party/sqlite/sqlite3.c
         compilerFlags:
           - "-w"

@@ -1,12 +1,10 @@
 #include "s3_verify_engine.hpp"
 #include "git_odb.hpp"
 #include "hash_zlib.hpp"
-
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "luker_native/platform_fs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -27,47 +25,76 @@ namespace {
 }
 
 std::string normalize_abs_path(const std::string& raw) {
-    fs::path p(raw);
-    if (p.is_relative()) {
+    fs::path p = platform::utf8_to_fs_path(raw);
+    std::error_code ec;
+    fs::path abs_p = fs::absolute(p, ec);
+    if (!ec) {
+        p = std::move(abs_p);
+    } else if (p.is_relative()) {
         p = fs::current_path() / p;
     }
     p = p.lexically_normal();
-    std::string s = p.string();
+    std::string s = platform::fs_path_to_generic_utf8(p);
+#if defined(_WIN32)
+    if (s.size() >= 2 && s[1] == ':' && s[0] >= 'a' && s[0] <= 'z') {
+        s[0] = static_cast<char>(s[0] - 'a' + 'A');
+    }
+#endif
     while (s.size() > 1 && s.back() == '/') {
+        if (s.size() == 3 && s[1] == ':') break;
         s.pop_back();
     }
     return s;
 }
 
+bool paths_equal(std::string_view a, std::string_view b) noexcept {
+#if defined(_WIN32)
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+#else
+    return a == b;
+#endif
+}
+
 bool is_within_or_equal(const std::string& parent, const std::string& child) {
-    if (child == parent) return true;
+    if (paths_equal(child, parent)) return true;
     if (parent == "/") return !child.empty() && child[0] == '/';
+    if (!parent.empty() && parent.back() == '/') {
+        return child.size() > parent.size()
+            && paths_equal(std::string_view(child).substr(0, parent.size()), parent);
+    }
     return child.size() > parent.size()
-        && child.compare(0, parent.size(), parent) == 0
+        && paths_equal(std::string_view(child).substr(0, parent.size()), parent)
         && child[parent.size()] == '/';
 }
 
-std::string format_stat_signature(const struct stat& st) {
-#if defined(__APPLE__)
-    const int64_t mtime_ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000LL
-        + static_cast<int64_t>(st.st_mtimespec.tv_nsec);
-    const int64_t ctime_ns = static_cast<int64_t>(st.st_ctimespec.tv_sec) * 1000000000LL
-        + static_cast<int64_t>(st.st_ctimespec.tv_nsec);
-#else
-    const int64_t mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000LL
-        + static_cast<int64_t>(st.st_mtim.tv_nsec);
-    const int64_t ctime_ns = static_cast<int64_t>(st.st_ctim.tv_sec) * 1000000000LL
-        + static_cast<int64_t>(st.st_ctim.tv_nsec);
+std::string cache_key_for_git_dir(const std::string& raw_git_dir) {
+    std::string key = normalize_abs_path(raw_git_dir);
+#if defined(_WIN32)
+    for (char& ch : key) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
 #endif
+    return key;
+}
+
+std::string format_stat_signature(const platform::FileStatInfo& st) {
     std::string sig;
     sig.reserve(64);
-    sig += std::to_string(static_cast<int64_t>(st.st_size));
+    sig += std::to_string(st.size);
     sig.push_back('\0');
-    sig += std::to_string(mtime_ns);
+    sig += std::to_string(st.mtime_ns);
     sig.push_back('\0');
-    sig += std::to_string(ctime_ns);
+    sig += std::to_string(st.ctime_ns);
     sig.push_back('\0');
-    sig += std::to_string(static_cast<uint64_t>(st.st_ino));
+    sig += std::to_string(st.inode);
     return sig;
 }
 
@@ -81,30 +108,30 @@ bool is_valid_pack_filename(std::string_view name) noexcept {
 
 std::vector<uint8_t> read_safe_bytes(const S3ShadowPaths& paths, const std::string& file_path) {
     assert_s3_safe_path(paths, file_path);
-    struct stat st{};
-    if (lstat(file_path.c_str(), &st) != 0) {
-        const int err = errno;
+    platform::FileStatInfo st{};
+    int err = 0;
+    if (!platform::lstat_utf8(file_path, &st, &err)) {
         throw SyncGitError(err == ENOENT ? "ENOENT" : "EIO",
                            "Failed to lstat " + file_path + ": " + std::strerror(err));
     }
-    if (!S_ISREG(st.st_mode)) fail_pack();
+    if (!st.is_regular) fail_pack();
 
-    std::FILE* fp = std::fopen(file_path.c_str(), "rb");
+    std::FILE* fp = platform::fopen_utf8(file_path, "rb");
     if (fp == nullptr) {
-        const int err = errno;
-        throw SyncGitError("EIO", "Failed to open " + file_path + ": " + std::strerror(err));
+        const int open_err = errno;
+        throw SyncGitError("EIO", "Failed to open " + file_path + ": " + std::strerror(open_err));
     }
     std::vector<uint8_t> out;
-    if (st.st_size > 0) out.reserve(static_cast<size_t>(st.st_size));
+    if (st.size > 0) out.reserve(static_cast<size_t>(st.size));
     std::array<uint8_t, 65536> buf{};
     while (true) {
         const size_t n = std::fread(buf.data(), 1, buf.size(), fp);
         if (n > 0) out.insert(out.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
         if (n < buf.size()) {
             if (std::ferror(fp)) {
-                const int err = errno;
+                const int read_err = errno;
                 std::fclose(fp);
-                throw SyncGitError("EIO", "Failed reading " + file_path + ": " + std::strerror(err));
+                throw SyncGitError("EIO", "Failed reading " + file_path + ": " + std::strerror(read_err));
             }
             break;
         }
@@ -120,23 +147,24 @@ struct LooseWithStat {
 
 std::optional<LooseWithStat> read_safe_loose_object(const S3ShadowPaths& paths, std::string_view oid) {
     if (!is_valid_oid_hex(oid)) fail_pack();
-    const std::string file =
-        (fs::path(paths.git_dir) / "objects" / std::string(oid.substr(0, 2)) / std::string(oid.substr(2))).string();
+    const std::string file = platform::fs_path_to_utf8(
+        platform::utf8_to_fs_path(paths.git_dir) / "objects" / std::string(oid.substr(0, 2)) / std::string(oid.substr(2)));
     assert_s3_safe_path(paths, file);
 
-    struct stat st{};
-    if (lstat(file.c_str(), &st) != 0) {
-        if (errno == ENOENT) return std::nullopt;
-        throw SyncGitError("EIO", "Failed to lstat loose object " + file + ": " + std::strerror(errno));
+    platform::FileStatInfo st{};
+    int err = 0;
+    if (!platform::lstat_utf8(file, &st, &err)) {
+        if (err == ENOENT) return std::nullopt;
+        throw SyncGitError("EIO", "Failed to lstat loose object " + file + ": " + std::strerror(err));
     }
-    if (!S_ISREG(st.st_mode)) fail_pack();
+    if (!st.is_regular) fail_pack();
 
-    std::FILE* fp = std::fopen(file.c_str(), "rb");
+    std::FILE* fp = platform::fopen_utf8(file, "rb");
     if (fp == nullptr) {
         throw SyncGitError("EIO", "Failed to open loose object " + file + ": " + std::strerror(errno));
     }
     std::vector<uint8_t> compressed;
-    if (st.st_size > 0) compressed.reserve(static_cast<size_t>(st.st_size));
+    if (st.size > 0) compressed.reserve(static_cast<size_t>(st.size));
     std::array<uint8_t, 65536> buf{};
     while (true) {
         const size_t n = std::fread(buf.data(), 1, buf.size(), fp);
@@ -156,38 +184,10 @@ std::optional<LooseWithStat> read_safe_loose_object(const S3ShadowPaths& paths, 
 }
 
 void write_file_atomic_mode600(const std::string& target_path, std::span<const uint8_t> data) {
-    static std::atomic<uint64_t> seq{0};
-    const uint64_t id = seq.fetch_add(1, std::memory_order_relaxed);
-    const std::string tmp = target_path + ".tmp-" + std::to_string(getpid()) + "-" + std::to_string(id);
-
-    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    if (fd < 0) {
-        throw SyncGitError("EIO", "Failed to create temporary file " + tmp + ": " + std::strerror(errno));
+    std::string err;
+    if (!platform::write_file_atomic_utf8(target_path, data, true, &err)) {
+        throw SyncGitError("EIO", err);
     }
-    size_t written = 0;
-    while (written < data.size()) {
-        const ssize_t n = write(fd, data.data() + written, data.size() - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            const int err = errno;
-            close(fd);
-            unlink(tmp.c_str());
-            throw SyncGitError("EIO", "Failed writing temporary file " + tmp + ": " + std::strerror(err));
-        }
-        written += static_cast<size_t>(n);
-    }
-    (void)fchmod(fd, 0600);
-    if (close(fd) != 0) {
-        const int err = errno;
-        unlink(tmp.c_str());
-        throw SyncGitError("EIO", "Failed closing temporary file " + tmp + ": " + std::strerror(err));
-    }
-    if (rename(tmp.c_str(), target_path.c_str()) != 0) {
-        const int err = errno;
-        unlink(tmp.c_str());
-        throw SyncGitError("EIO", "Failed renaming temporary file to " + target_path + ": " + std::strerror(err));
-    }
-    (void)chmod(target_path.c_str(), 0600);
 }
 
 struct ClosureCacheEntry {
@@ -205,11 +205,19 @@ void assert_s3_safe_path(const S3ShadowPaths& paths, const std::string& target) 
     const std::string peer_dir = normalize_abs_path(paths.peer_dir);
     const std::string git_dir = normalize_abs_path(paths.git_dir);
     const std::string workdir = normalize_abs_path(paths.workdir);
-    const std::string boundary = normalize_abs_path(fs::path(sync_root).parent_path().string());
+    const std::string boundary = normalize_abs_path(
+        platform::fs_path_to_utf8(platform::utf8_to_fs_path(sync_root).parent_path()));
 
-    if (normalize_abs_path(fs::path(peer_dir).parent_path().string()) != sync_root
-        || git_dir != normalize_abs_path((fs::path(peer_dir) / "repo.git").string())
-        || workdir != normalize_abs_path((fs::path(peer_dir) / "workdir").string())) {
+    const std::string peer_parent = normalize_abs_path(
+        platform::fs_path_to_utf8(platform::utf8_to_fs_path(peer_dir).parent_path()));
+    const std::string expected_git_dir = normalize_abs_path(
+        platform::fs_path_to_utf8(platform::utf8_to_fs_path(peer_dir) / "repo.git"));
+    const std::string expected_workdir = normalize_abs_path(
+        platform::fs_path_to_utf8(platform::utf8_to_fs_path(peer_dir) / "workdir"));
+
+    if (!paths_equal(peer_parent, sync_root)
+        || !paths_equal(git_dir, expected_git_dir)
+        || !paths_equal(workdir, expected_workdir)) {
         fail_pack();
     }
 
@@ -222,12 +230,13 @@ void assert_s3_safe_path(const S3ShadowPaths& paths, const std::string& target) 
 
     // Check boundary and every segment below it for symlinks.
     auto check_no_symlink = [&](const std::string& p) -> bool {
-        struct stat st{};
-        if (lstat(p.c_str(), &st) != 0) {
-            if (errno == ENOENT || errno == ENOTDIR) return false;
-            throw SyncGitError("EIO", "Failed to lstat " + p + ": " + std::strerror(errno));
+        platform::FileStatInfo st{};
+        int err = 0;
+        if (!platform::lstat_utf8(p, &st, &err)) {
+            if (err == ENOENT || err == ENOTDIR) return false;
+            throw SyncGitError("EIO", "Failed to lstat " + p + ": " + std::strerror(err));
         }
-        if (S_ISLNK(st.st_mode)) {
+        if (st.is_symlink) {
             throw SyncGitError("UNSAFE_WORKDIR_PATH",
                                "Unsafe live path at " + p + ": the path must remain inside "
                                    + boundary + " without symbolic links");
@@ -235,15 +244,16 @@ void assert_s3_safe_path(const S3ShadowPaths& paths, const std::string& target) 
         return true;
     };
 
-    if (check_no_symlink(boundary) && abs_target != boundary) {
-        std::string rel = abs_target.substr(boundary == "/" ? 1 : boundary.size() + 1);
+    if (check_no_symlink(boundary) && !paths_equal(abs_target, boundary)) {
+        const size_t rel_start = (!boundary.empty() && boundary.back() == '/') ? boundary.size() : (boundary.size() + 1);
+        std::string rel = abs_target.substr(rel_start);
         std::string current = boundary;
         size_t pos = 0;
         while (pos < rel.size()) {
             const size_t slash = rel.find('/', pos);
             const std::string seg = (slash == std::string::npos) ? rel.substr(pos) : rel.substr(pos, slash - pos);
             if (!seg.empty()) {
-                current = (current == "/") ? ("/" + seg) : (current + "/" + seg);
+                current = (!current.empty() && current.back() == '/') ? (current + seg) : (current + "/" + seg);
                 if (!check_no_symlink(current)) break;
             }
             if (slash == std::string::npos) break;
@@ -303,7 +313,7 @@ S3InspectPacksResult s3_inspect_packs(
                     const auto base_pack = read_safe_bytes(paths, loc_it->second.pack_file);
                     GitObject obj = read_pack_object_at_offset(base_pack, loc_it->second.offset, read_external);
                     if (git_object_oid_hex(obj.type, obj.body) != oid) fail_pack();
-                    external_pack_deps.insert(fs::path(loc_it->second.pack_file).filename().string());
+                    external_pack_deps.insert(platform::fs_path_to_utf8(platform::utf8_to_fs_path(loc_it->second.pack_file).filename()));
                     return obj;
                 }
                 auto loose = read_safe_loose_object(paths, oid);
@@ -318,7 +328,8 @@ S3InspectPacksResult s3_inspect_packs(
                 const PackInspection inspection = inspect_pack_buffer(pack, false, read_external);
                 validate_pack_index(pack, index, inspection, true);
 
-                const std::string filename = fs::path(st.pair.pack_file).filename().string();
+                const std::string filename =
+                    platform::fs_path_to_utf8(platform::utf8_to_fs_path(st.pair.pack_file).filename());
                 if (!is_valid_pack_filename(filename) || filename != "pack-" + inspection.checksum + ".pack") {
                     fail_pack();
                 }
@@ -399,7 +410,7 @@ S3PreparePackResult s3_prepare_incoming_pack_bytes(
             const auto base_pack = read_safe_bytes(paths, loc_it->second.pack_file);
             GitObject obj = read_pack_object_at_offset(base_pack, loc_it->second.offset, read_external);
             if (git_object_oid_hex(obj.type, obj.body) != oid) fail_pack();
-            external_pack_deps.insert(fs::path(loc_it->second.pack_file).filename().string());
+            external_pack_deps.insert(platform::fs_path_to_utf8(platform::utf8_to_fs_path(loc_it->second.pack_file).filename()));
             return obj;
         }
         auto loose = read_safe_loose_object(paths, oid);
@@ -412,8 +423,8 @@ S3PreparePackResult s3_prepare_incoming_pack_bytes(
     const std::vector<uint8_t> idx_bytes = build_pack_index_v2(inspection);
     validate_pack_index(pack_bytes, idx_bytes, inspection, true);
 
-    const fs::path q_git_pack_dir = fs::path(q_root) / "repo.git" / "objects" / "pack";
-    assert_s3_safe_path(paths, q_git_pack_dir.string());
+    const fs::path q_git_pack_dir = platform::utf8_to_fs_path(q_root) / "repo.git" / "objects" / "pack";
+    assert_s3_safe_path(paths, platform::fs_path_to_utf8(q_git_pack_dir));
     std::error_code ec;
     fs::create_directories(q_git_pack_dir, ec);
     if (ec) {
@@ -422,8 +433,8 @@ S3PreparePackResult s3_prepare_incoming_pack_bytes(
 
     const std::string filename = "pack-" + inspection.checksum + ".pack";
     const std::string idx_filename = "pack-" + inspection.checksum + ".idx";
-    const std::string candidate_pack = (q_git_pack_dir / filename).string();
-    const std::string candidate_idx = (q_git_pack_dir / idx_filename).string();
+    const std::string candidate_pack = platform::fs_path_to_utf8(q_git_pack_dir / filename);
+    const std::string candidate_idx = platform::fs_path_to_utf8(q_git_pack_dir / idx_filename);
     assert_s3_safe_path(paths, candidate_pack);
     assert_s3_safe_path(paths, candidate_idx);
 
@@ -453,14 +464,15 @@ S3VerifyClosuresResult s3_verify_closures(
     int64_t generation
 ) {
     const std::string resolved_git_dir = normalize_abs_path(git_dir);
+    const std::string cache_key = cache_key_for_git_dir(git_dir);
 
     // Snapshot already-verified map for this generation so disk I/O runs lock-free.
     std::unordered_map<std::string, std::string> cached_verified;
     {
         std::lock_guard<std::mutex> lock(g_closure_cache_mutex);
-        auto it = g_closure_caches.find(resolved_git_dir);
+        auto it = g_closure_caches.find(cache_key);
         if (it == g_closure_caches.end() || it->second.generation != generation) {
-            g_closure_caches[resolved_git_dir] = ClosureCacheEntry{generation, {}};
+            g_closure_caches[cache_key] = ClosureCacheEntry{generation, {}};
         } else {
             cached_verified = it->second.verified;
         }
@@ -484,21 +496,21 @@ S3VerifyClosuresResult s3_verify_closures(
     auto ensure_packs = [&]() {
         if (packs_enumerated) return;
         packs_enumerated = true;
-        const fs::path pack_dir = fs::path(resolved_git_dir) / "objects" / "pack";
+        const fs::path pack_dir = platform::utf8_to_fs_path(resolved_git_dir) / "objects" / "pack";
         std::error_code ec;
         if (!fs::exists(pack_dir, ec) || !fs::is_directory(pack_dir, ec)) return;
         std::vector<std::string> idx_paths;
         for (const auto& entry : fs::directory_iterator(pack_dir, ec)) {
             if (ec) break;
             if (entry.path().extension() == ".idx") {
-                idx_paths.push_back(entry.path().string());
+                idx_paths.push_back(platform::fs_path_to_utf8(entry.path()));
             }
         }
         std::sort(idx_paths.begin(), idx_paths.end());
         for (const auto& ip : idx_paths) {
             std::string pp = ip.substr(0, ip.size() - 4) + ".pack";
-            if (!fs::exists(pp, ec)) continue;
-            std::FILE* fp = std::fopen(ip.c_str(), "rb");
+            if (!fs::exists(platform::utf8_to_fs_path(pp), ec)) continue;
+            std::FILE* fp = platform::fopen_utf8(ip, "rb");
             if (fp == nullptr) continue;
             std::vector<uint8_t> idx_bytes;
             std::array<uint8_t, 65536> buf{};
@@ -562,11 +574,11 @@ S3VerifyClosuresResult s3_verify_closures(
             const auto off = lookup_in_idx(lp.idx, oid_bytes);
             if (!off.has_value()) continue;
             if (!lp.pack.has_value()) {
-                std::FILE* fp = std::fopen(lp.pack_path.c_str(), "rb");
+                std::FILE* fp = platform::fopen_utf8(lp.pack_path, "rb");
                 if (fp == nullptr) return std::nullopt;
                 std::vector<uint8_t> bytes;
-                struct stat st{};
-                if (fstat(fileno(fp), &st) == 0 && st.st_size > 0) bytes.reserve(static_cast<size_t>(st.st_size));
+                const int64_t fsz = platform::file_size_of_fp(fp);
+                if (fsz > 0) bytes.reserve(static_cast<size_t>(fsz));
                 std::array<uint8_t, 65536> buf{};
                 while (true) {
                     const size_t n = std::fread(buf.data(), 1, buf.size(), fp);
@@ -623,13 +635,14 @@ S3VerifyClosuresResult s3_verify_closures(
                 }
 
                 // Check whether a loose file exists for this object and capture its stat signature.
-                const std::string loose_file =
-                    (fs::path(resolved_git_dir) / "objects" / next.oid.substr(0, 2) / next.oid.substr(2)).string();
-                struct stat st{};
-                if (lstat(loose_file.c_str(), &st) == 0) {
-                    if (!S_ISREG(st.st_mode)) return S3VerifyClosuresResult{false, {}, {}};
+                const std::string loose_file = platform::fs_path_to_utf8(
+                    platform::utf8_to_fs_path(resolved_git_dir) / "objects" / next.oid.substr(0, 2) / next.oid.substr(2));
+                platform::FileStatInfo st{};
+                int st_err = 0;
+                if (platform::lstat_utf8(loose_file, &st, &st_err)) {
+                    if (!st.is_regular) return S3VerifyClosuresResult{false, {}, {}};
                     new_loose_stats[next.oid] = format_stat_signature(st);
-                } else if (errno != ENOENT) {
+                } else if (st_err != ENOENT) {
                     return S3VerifyClosuresResult{false, {}, {}};
                 }
 
@@ -648,7 +661,7 @@ S3VerifyClosuresResult s3_verify_closures(
 
     {
         std::lock_guard<std::mutex> lock(g_closure_cache_mutex);
-        auto& entry = g_closure_caches[resolved_git_dir];
+        auto& entry = g_closure_caches[cache_key];
         if (entry.generation == generation) {
             for (const auto& [k, v] : seen_in_run) {
                 entry.verified[k] = v;
@@ -665,9 +678,9 @@ S3VerifyClosuresResult s3_verify_closures(
 }
 
 void s3_evict_closure_cache(const std::string& git_dir) {
-    const std::string resolved = normalize_abs_path(git_dir);
+    const std::string key = cache_key_for_git_dir(git_dir);
     std::lock_guard<std::mutex> lock(g_closure_cache_mutex);
-    g_closure_caches.erase(resolved);
+    g_closure_caches.erase(key);
 }
 
 S3PackObjectsResult s3_pack_objects_for_s3(

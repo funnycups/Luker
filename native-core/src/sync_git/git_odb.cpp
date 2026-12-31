@@ -1,7 +1,6 @@
 #include "git_odb.hpp"
 #include "hash_zlib.hpp"
-
-#include <sys/stat.h>
+#include "luker_native/platform_fs.hpp"
 
 #include <algorithm>
 #include <array>
@@ -74,7 +73,7 @@ bool is_valid_object_type(std::string_view type) noexcept {
 
 std::vector<uint8_t> read_file_bytes_raw(const std::string& file_path, bool* not_found = nullptr) {
     if (not_found != nullptr) *not_found = false;
-    std::FILE* fp = std::fopen(file_path.c_str(), "rb");
+    std::FILE* fp = platform::fopen_utf8(file_path, "rb");
     if (fp == nullptr) {
         const int err = errno;
         if (err == ENOENT && not_found != nullptr) {
@@ -85,10 +84,10 @@ std::vector<uint8_t> read_file_bytes_raw(const std::string& file_path, bool* not
                            "Failed to open file " + file_path + ": " + std::strerror(err));
     }
 
-    struct stat st{};
     std::vector<uint8_t> out;
-    if (fstat(fileno(fp), &st) == 0 && st.st_size > 0) {
-        out.reserve(static_cast<size_t>(st.st_size));
+    const int64_t fsz = platform::file_size_of_fp(fp);
+    if (fsz > 0) {
+        out.reserve(static_cast<size_t>(fsz));
     }
     std::array<uint8_t, 65536> buf{};
     while (true) {
@@ -317,20 +316,20 @@ private:
     void ensure_packs_loaded() {
         if (packs_loaded_) return;
         packs_loaded_ = true;
-        const fs::path pack_dir = fs::path(git_dir_) / "objects" / "pack";
+        const fs::path pack_dir = platform::utf8_to_fs_path(git_dir_) / "objects" / "pack";
         std::error_code ec;
         if (!fs::exists(pack_dir, ec) || !fs::is_directory(pack_dir, ec)) return;
         std::vector<std::string> idx_files;
         for (const auto& entry : fs::directory_iterator(pack_dir, ec)) {
             if (ec) break;
             if (entry.path().extension() == ".idx") {
-                idx_files.push_back(entry.path().string());
+                idx_files.push_back(platform::fs_path_to_utf8(entry.path()));
             }
         }
         std::sort(idx_files.begin(), idx_files.end());
         for (const auto& idx_path : idx_files) {
             std::string pack_path = idx_path.substr(0, idx_path.size() - 4) + ".pack";
-            if (!fs::exists(pack_path, ec)) continue;
+            if (!fs::exists(platform::utf8_to_fs_path(pack_path), ec)) continue;
             bool nf = false;
             auto idx_bytes = read_file_bytes_raw(idx_path, &nf);
             if (nf || idx_bytes.size() < 1072) continue;
@@ -348,7 +347,7 @@ std::optional<std::string> resolve_ref_in_git_dir(const std::string& git_dir, co
     if (is_valid_oid_hex(ref_name)) return ref_name;
 
     // Loose ref file
-    const fs::path loose = fs::path(git_dir) / ref_name;
+    const fs::path loose = platform::utf8_to_fs_path(git_dir) / platform::utf8_to_fs_path(ref_name);
     std::error_code ec;
     if (fs::is_regular_file(loose, ec)) {
         std::ifstream in(loose);
@@ -363,7 +362,7 @@ std::optional<std::string> resolve_ref_in_git_dir(const std::string& git_dir, co
     }
 
     // packed-refs
-    const fs::path packed = fs::path(git_dir) / "packed-refs";
+    const fs::path packed = platform::utf8_to_fs_path(git_dir) / "packed-refs";
     if (fs::is_regular_file(packed, ec)) {
         std::ifstream in(packed);
         std::string line;
@@ -441,8 +440,8 @@ std::optional<GitObject> read_loose_object(const std::string& git_dir, std::stri
     if (!is_valid_oid_hex(oid)) {
         throw_invalid_pack("Invalid git object OID");
     }
-    const std::string file_path =
-        (fs::path(git_dir) / "objects" / std::string(oid.substr(0, 2)) / std::string(oid.substr(2))).string();
+    const std::string file_path = platform::fs_path_to_utf8(
+        platform::utf8_to_fs_path(git_dir) / "objects" / std::string(oid.substr(0, 2)) / std::string(oid.substr(2)));
     bool not_found = false;
     const auto compressed = read_file_bytes_raw(file_path, &not_found);
     if (not_found) {
@@ -1113,12 +1112,12 @@ std::vector<uint8_t> build_pack_v2_from_oids(
 
 std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir) {
     std::error_code ec;
-    const fs::path base(repo_or_git_dir);
+    const fs::path base = platform::utf8_to_fs_path(repo_or_git_dir);
     if (!fs::exists(base, ec)) return std::nullopt;
 
     const fs::path dot_git = base / ".git";
     if (fs::is_directory(dot_git, ec)) {
-        return dot_git.string();
+        return platform::fs_path_to_utf8(dot_git);
     }
     if (fs::is_regular_file(dot_git, ec)) {
         std::ifstream in(dot_git);
@@ -1127,12 +1126,12 @@ std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir) {
             const std::string trimmed = trim_ascii(line);
             if (trimmed.rfind("gitdir:", 0) == 0) {
                 const std::string target = trim_ascii(trimmed.substr(7));
-                fs::path resolved(target);
+                fs::path resolved = platform::utf8_to_fs_path(target);
                 if (resolved.is_relative()) {
                     resolved = (base / resolved).lexically_normal();
                 }
                 if (fs::is_directory(resolved, ec)) {
-                    return resolved.string();
+                    return platform::fs_path_to_utf8(resolved);
                 }
             }
         }
@@ -1140,7 +1139,7 @@ std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir) {
 
     // Bare repository or direct gitdir path
     if (fs::is_regular_file(base / "HEAD", ec) && fs::is_directory(base / "objects", ec)) {
-        return base.string();
+        return platform::fs_path_to_utf8(base);
     }
     return std::nullopt;
 }
@@ -1150,7 +1149,7 @@ HeadResolution resolve_head(const std::string& repo_or_git_dir) {
     const auto git_dir = locate_git_dir(repo_or_git_dir);
     if (!git_dir.has_value()) return res;
 
-    const fs::path head_file = fs::path(*git_dir) / "HEAD";
+    const fs::path head_file = platform::utf8_to_fs_path(*git_dir) / "HEAD";
     std::ifstream in(head_file);
     std::string line;
     if (!std::getline(in, line)) return res;

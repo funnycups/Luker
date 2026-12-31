@@ -1,4 +1,5 @@
 #include "sentencepiece_engine.hpp"
+#include "luker_native/platform_fs.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -284,7 +285,7 @@ bool SentencePieceEngine::PrecompiledCharsMap::lookup_prefix(
 // ---------------------------------------------------------------------------
 std::shared_ptr<const SentencePieceEngine> SentencePieceEngine::load_from_file(
     const std::string& file_path) {
-    std::ifstream ifs(file_path, std::ios::binary | std::ios::ate);
+    std::ifstream ifs(platform::utf8_to_fs_path(file_path), std::ios::binary | std::ios::ate);
     if (!ifs) {
         throw std::runtime_error("Failed to open SentencePiece model file: " + file_path);
     }

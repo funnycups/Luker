@@ -1,4 +1,5 @@
 #include "jsonl_engine.hpp"
+#include "luker_native/platform_fs.hpp"
 #include "luker_native/core_metadata.hpp"
 
 #include "simdjson.h"
@@ -353,24 +354,32 @@ bool read_regular_file_padded(
     out->byte_size = 0;
 
 #if defined(_WIN32)
-    std::ifstream file(file_path, std::ios::binary | std::ios::ate);
-    if (!file.is_open()) {
+    bool not_found = false;
+    bool not_regular = false;
+    int read_errno = 0;
+    if (!platform::read_regular_file_win32_padded(
+            file_path,
+            &out->storage,
+            &out->byte_size,
+            simdjson::SIMDJSON_PADDING,
+            &not_found,
+            &not_regular,
+            &read_errno)) {
         if (err) {
-            err->code = (errno == ENOENT) ? JsonlErrorCode::NotFound : JsonlErrorCode::IoError;
-            err->errno_value = errno;
-            err->message = "Cannot open JSONL file at " + file_path + ": " + std::strerror(errno);
+            if (not_found) {
+                err->code = JsonlErrorCode::NotFound;
+                err->message = "Cannot open JSONL file at " + file_path + ": " + std::strerror(read_errno);
+            } else if (not_regular) {
+                err->code = JsonlErrorCode::NotRegularFile;
+                err->message = "Unsafe JSONL entry at " + file_path + ": expected a regular file";
+            } else {
+                err->code = JsonlErrorCode::IoError;
+                err->message = "Cannot read JSONL file at " + file_path + ": " + std::strerror(read_errno);
+            }
+            err->errno_value = read_errno;
         }
         return false;
     }
-    const std::streampos end_pos = file.tellg();
-    const size_t initial_size = end_pos > 0 ? static_cast<size_t>(end_pos) : 0;
-    file.seekg(0, std::ios::beg);
-    out->storage.resize(initial_size + simdjson::SIMDJSON_PADDING, '\0');
-    if (initial_size > 0) {
-        file.read(out->storage.data(), static_cast<std::streamsize>(initial_size));
-        out->byte_size = static_cast<size_t>(file.gcount());
-    }
-    std::memset(out->storage.data() + out->byte_size, 0, simdjson::SIMDJSON_PADDING);
     return true;
 #else
     int flags = O_RDONLY;

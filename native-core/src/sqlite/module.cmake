@@ -28,7 +28,11 @@ endif()
 set_source_files_properties("${LUKER_SQLITE_AMALGAMATION}" PROPERTIES
     COMPILE_DEFINITIONS "${_luker_sqlite_defs}"
 )
-if(NOT MSVC)
+if(MSVC)
+    set_source_files_properties("${LUKER_SQLITE_AMALGAMATION}" PROPERTIES
+        COMPILE_OPTIONS "/W0"
+    )
+else()
     set_source_files_properties("${LUKER_SQLITE_AMALGAMATION}" PROPERTIES
         COMPILE_OPTIONS "-w"
     )

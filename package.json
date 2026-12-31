@@ -213,8 +213,8 @@
         "storage:install-sqlite": "node scripts/install-sqlite.js",
         "storage:migrate": "node scripts/storage-migrate.js",
         "storage:audit-names": "node scripts/audit-storage-names.js",
-        "native:build": "cmake -S native-core -B native-core/build -DLUKER_NATIVE_BUILD_TESTS=ON -DLUKER_NATIVE_BUILD_NODE_ADDON=ON -DCMAKE_BUILD_TYPE=Release && cmake --build native-core/build -j",
-        "native:test": "ctest --test-dir native-core/build --output-on-failure"
+        "native:build": "cmake -S native-core -B native-core/build -DLUKER_NATIVE_BUILD_TESTS=ON -DLUKER_NATIVE_BUILD_NODE_ADDON=ON -DCMAKE_BUILD_TYPE=Release && cmake --build native-core/build --config Release -j",
+        "native:test": "ctest --test-dir native-core/build -C Release --output-on-failure"
     },
     "bin": {
         "luker": "src/server-global.js",

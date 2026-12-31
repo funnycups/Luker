@@ -3,9 +3,10 @@
 #include "luker_native/core_metadata.hpp"
 #include "s3_verify_engine.hpp"
 #include "test_harness.hpp"
+#include "luker_native/platform_fs.hpp"
 
-#include <unistd.h>
-
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -31,12 +32,16 @@ std::string from_bytes(std::span<const uint8_t> b) {
 struct TempDir {
     fs::path path;
     explicit TempDir(const char* prefix) {
-        const std::string tmpl = (fs::temp_directory_path() / (std::string(prefix) + "XXXXXX")).string();
-        std::vector<char> buf(tmpl.begin(), tmpl.end());
-        buf.push_back('\0');
-        char* created = mkdtemp(buf.data());
-        LUKER_EXPECT_TRUE(created != nullptr);
-        path = created;
+        static std::atomic<uint64_t> counter{0};
+        const uint64_t ts = static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
+        path = fs::temp_directory_path()
+            / (std::string(prefix) + std::to_string(luker::native::platform::current_process_id())
+               + "-" + std::to_string(ts) + "-" + std::to_string(id));
+        std::error_code ec;
+        fs::create_directories(path, ec);
+        LUKER_EXPECT_TRUE(!ec);
     }
     ~TempDir() {
         std::error_code ec;
@@ -126,7 +131,7 @@ LUKER_TEST(sha256_file_streams_large_files_accurately) {
     }
     const fs::path f = tmp.path / "blob.bin";
     write_bytes_file(f, data);
-    LUKER_EXPECT_EQ(sha256_file(f.string()), sha256_hex(data));
+    LUKER_EXPECT_EQ(sha256_file(luker::native::platform::fs_path_to_utf8(f)), sha256_hex(data));
 }
 
 LUKER_TEST(zlib_and_gzip_round_trip) {
@@ -268,69 +273,86 @@ LUKER_TEST(local_repo_head_log_pack_and_s3_closures_round_trip) {
     write_bytes_file(git_dir / "HEAD", to_bytes("ref: refs/heads/main\n"));
     write_bytes_file(git_dir / "refs" / "heads" / "main", to_bytes(commit_oid + "\n"));
 
-    const auto head = resolve_head(git_dir.string());
+    const std::string git_dir_u8 = luker::native::platform::fs_path_to_utf8(git_dir);
+    const auto head = resolve_head(git_dir_u8);
     LUKER_EXPECT_TRUE(head.oid.has_value());
     LUKER_EXPECT_EQ(*head.oid, commit_oid);
     LUKER_EXPECT_TRUE(head.branch.has_value());
     LUKER_EXPECT_EQ(*head.branch, std::string("main"));
     LUKER_EXPECT_FALSE(head.detached);
 
-    const auto log = read_commit_log(git_dir.string(), 10);
+    const auto log = read_commit_log(git_dir_u8, 10);
     LUKER_EXPECT_EQ(log.size(), size_t{1});
     LUKER_EXPECT_EQ(log[0].oid, commit_oid);
     LUKER_EXPECT_EQ(log[0].tree, tree_oid);
     LUKER_EXPECT_EQ(log[0].author_timestamp, int64_t{1700000100});
 
     // Verify closure on loose objects
-    const auto closure = s3_verify_closures(git_dir.string(), {commit_oid}, 1);
+    const auto closure = s3_verify_closures(git_dir_u8, {commit_oid}, 1);
     LUKER_EXPECT_TRUE(closure.ok);
     LUKER_EXPECT_EQ(closure.newly_verified_commits.size(), size_t{1});
     LUKER_EXPECT_EQ(closure.new_loose_stats.size(), size_t{3});
 
     // Pack all objects into PACK v2, install pack+idx via prepare, delete loose, verify closure from pack!
-    const auto packed = s3_pack_objects_for_s3(git_dir.string(), commit_oid, "");
+    const auto packed = s3_pack_objects_for_s3(git_dir_u8, commit_oid, "");
     LUKER_EXPECT_FALSE(packed.empty);
 
-    const S3ShadowPaths paths{sync_root.string(), peer_dir.string(), git_dir.string(), workdir.string()};
+    const S3ShadowPaths paths{
+        luker::native::platform::fs_path_to_utf8(sync_root),
+        luker::native::platform::fs_path_to_utf8(peer_dir),
+        git_dir_u8,
+        luker::native::platform::fs_path_to_utf8(workdir),
+    };
     const fs::path q_root = peer_dir / ".staging-test";
     fs::create_directories(q_root);
-    const auto prepared = s3_prepare_incoming_pack_bytes(paths, q_root.string(), packed.packfile, {});
+    const auto prepared = s3_prepare_incoming_pack_bytes(
+        paths, luker::native::platform::fs_path_to_utf8(q_root), packed.packfile, {});
     LUKER_EXPECT_EQ(prepared.objects.size(), size_t{3});
 
     const fs::path installed_pack = git_dir / "objects" / "pack" / prepared.filename;
     const fs::path installed_idx =
         git_dir / "objects" / "pack" / (prepared.filename.substr(0, prepared.filename.size() - 5) + ".idx");
-    fs::rename(prepared.candidate_pack_path, installed_pack);
-    fs::rename(prepared.candidate_index_path, installed_idx);
+    fs::rename(luker::native::platform::utf8_to_fs_path(prepared.candidate_pack_path), installed_pack);
+    fs::rename(luker::native::platform::utf8_to_fs_path(prepared.candidate_index_path), installed_idx);
 
     // Delete loose objects so reads must go through packfile
     for (const auto& o : {blob_oid, tree_oid, commit_oid}) {
         fs::remove(git_dir / "objects" / o.substr(0, 2) / o.substr(2));
     }
 
-    s3_evict_closure_cache(git_dir.string());
-    const auto pack_closure = s3_verify_closures(git_dir.string(), {commit_oid}, 2);
+    s3_evict_closure_cache(git_dir_u8);
+    const auto pack_closure = s3_verify_closures(git_dir_u8, {commit_oid}, 2);
     LUKER_EXPECT_TRUE(pack_closure.ok);
     LUKER_EXPECT_EQ(pack_closure.new_loose_stats.size(), size_t{0});
 
-    const auto blob_from_pack = read_pack_object(git_dir.string(), blob_oid);
+    const auto blob_from_pack = read_pack_object(git_dir_u8, blob_oid);
     LUKER_EXPECT_TRUE(blob_from_pack.has_value());
     LUKER_EXPECT_EQ(from_bytes(blob_from_pack->body), std::string("content-v1"));
 
-    // Symlink confinement must throw UNSAFE_WORKDIR_PATH
+    // Symlink / junction confinement must throw UNSAFE_WORKDIR_PATH
     TempDir outside("luker-outside-");
     const fs::path bad_link = peer_dir / "escape";
-    fs::create_directory_symlink(outside.path, bad_link);
-    bool got_unsafe = false;
-    try {
-        assert_s3_safe_path(paths, (bad_link / "file").string());
-    } catch (const SyncGitError& err) {
-        got_unsafe = (err.code == "UNSAFE_WORKDIR_PATH");
+    std::error_code sym_ec;
+    fs::create_directory_symlink(outside.path, bad_link, sym_ec);
+    bool link_created = !sym_ec;
+#if defined(_WIN32)
+    if (!link_created) {
+        const std::wstring cmd = L"cmd.exe /C mklink /J \"" + bad_link.wstring() + L"\" \"" + outside.path.wstring() + L"\" >NUL 2>&1";
+        link_created = (_wsystem(cmd.c_str()) == 0);
     }
-    LUKER_EXPECT_TRUE(got_unsafe);
+#endif
+    if (link_created) {
+        bool got_unsafe = false;
+        try {
+            assert_s3_safe_path(paths, luker::native::platform::fs_path_to_utf8(bad_link / "file"));
+        } catch (const SyncGitError& err) {
+            got_unsafe = (err.code == "UNSAFE_WORKDIR_PATH");
+        }
+        LUKER_EXPECT_TRUE(got_unsafe);
+    }
 
     // Git canonical empty tree OID resolves even when not written on disk.
-    const auto empty_tree = read_git_object(git_dir.string(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    const auto empty_tree = read_git_object(git_dir_u8, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     LUKER_EXPECT_TRUE(empty_tree.has_value());
     LUKER_EXPECT_EQ(empty_tree->type, std::string("tree"));
     LUKER_EXPECT_EQ(empty_tree->body.size(), size_t{0});

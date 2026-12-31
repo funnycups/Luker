@@ -98,7 +98,13 @@ set(_luker_webp_sources
     "${_luker_webp_root}/src/utils/utils.c"
 )
 
-if(NOT MSVC)
+if(MSVC)
+    set_source_files_properties(
+        "${CMAKE_CURRENT_LIST_DIR}/stb_impl.c"
+        ${_luker_webp_sources}
+        PROPERTIES COMPILE_OPTIONS "/W0"
+    )
+else()
     set_source_files_properties(
         "${CMAKE_CURRENT_LIST_DIR}/stb_impl.c"
         ${_luker_webp_sources}
