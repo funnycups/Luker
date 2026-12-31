@@ -42,6 +42,8 @@ function parseArgs(argv) {
         postgresPoolSize: null,
         fromZip: null,
         mode: null,
+        globalExtensionsPath: null,
+        includeGlobalExtensions: false,
     };
     const readValue = (flag, inlineValue, index) => {
         if (inlineValue !== undefined) {
@@ -61,6 +63,10 @@ function parseArgs(argv) {
         }
         if (arg === '--dry-run') {
             args.dryRun = true;
+            continue;
+        }
+        if (arg === '--include-global-extensions') {
+            args.includeGlobalExtensions = true;
             continue;
         }
         const eqIndex = arg.indexOf('=');
@@ -106,6 +112,10 @@ function parseArgs(argv) {
             const parsed = readValue('--mode', inlineValue, i);
             i = parsed.nextIndex;
             args.mode = parsed.value;
+        } else if (flag === '--globalExtensionsPath') {
+            const parsed = readValue('--globalExtensionsPath', inlineValue, i);
+            i = parsed.nextIndex;
+            args.globalExtensionsPath = parsed.value;
         } else {
             throw new Error(`Unknown argument: ${arg}`);
         }
@@ -143,6 +153,12 @@ Options:
   --mode <merge|overwrite> Restore mode for --from-zip (default: overwrite, which takes
                          a snapshot before restore so a failure can roll back).
   --handle <handle>      Target handle for --from-zip (default: source handle from ZIP)
+  --include-global-extensions
+                         Also restore host-wide global third-party extensions from the ZIP
+                         into globalExtensionsPath (off by default, matching the web UI).
+  --globalExtensionsPath <path>
+                         Override globalExtensionsPath from config.yaml when restoring
+                         global extensions with --from-zip --include-global-extensions.
   --help, -h             Show this message
 
 Examples:
@@ -210,7 +226,7 @@ function validateArgs(args) {
 // Bootstrap helpers — invoked only after arg validation passes.
 // ---------------------------------------------------------------------------
 
-async function bootstrap({ configPath: configPathArg = null, dryRun = false } = {}) {
+async function bootstrap({ configPath: configPathArg = null, globalExtensionsPath: globalExtensionsPathArg = null, dryRun = false } = {}) {
     const resolvedConfigPath = configPathArg
         ? path.resolve(configPathArg)
         : path.resolve(serverDirectory, 'config.yaml');
@@ -222,9 +238,20 @@ async function bootstrap({ configPath: configPathArg = null, dryRun = false } = 
     const { setConfigFilePath, getConfigValue } = await import('../src/util.js');
     setConfigFilePath(resolvedConfigPath);
 
+    const configDir = path.dirname(resolvedConfigPath);
     const rawDataRoot = getConfigValue('dataRoot', './data');
-    const dataRoot = path.resolve(path.dirname(resolvedConfigPath), rawDataRoot);
+    const dataRoot = path.resolve(configDir, rawDataRoot);
     globalThis.DATA_ROOT = dataRoot;
+
+    const { setGlobalExtensionsDirectory } = await import('../src/constants.js');
+    if (globalExtensionsPathArg) {
+        setGlobalExtensionsDirectory(path.resolve(globalExtensionsPathArg));
+    } else {
+        const configuredGlobalExtensionsPath = getConfigValue('globalExtensionsPath', null);
+        if (typeof configuredGlobalExtensionsPath === 'string' && configuredGlobalExtensionsPath.trim()) {
+            setGlobalExtensionsDirectory(path.resolve(configDir, configuredGlobalExtensionsPath));
+        }
+    }
 
     const { initUserStorage, getAllUserHandles, getUserDirectories } = await import('../src/users.js');
     if (dryRun) {
@@ -327,6 +354,7 @@ async function main() {
     // From here on we need a real config + data root + node-persist.
     const { dataRoot, getAllUserHandles, getUserDirectories, getConfigValue } = await bootstrap({
         configPath: args.configPath,
+        globalExtensionsPath: args.globalExtensionsPath,
         dryRun: args.dryRun,
     });
 
@@ -698,12 +726,17 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
     }
 
     const mode = args.mode === 'merge' ? 'merge' : 'overwrite';
-    const dirs = { ...getUserDirectories(targetHandle), globalExtensions: PUBLIC_DIRECTORIES.globalExtensions };
-    // Restore all categories — same as web UI's "select all".
+    const includeGlobalExtensions = Boolean(args.includeGlobalExtensions);
+    const dirs = includeGlobalExtensions
+        ? { ...getUserDirectories(targetHandle), globalExtensions: PUBLIC_DIRECTORIES.globalExtensions }
+        : getUserDirectories(targetHandle);
+    // Restore per-user categories by default; opt into host-wide global
+    // extensions only when --include-global-extensions is explicitly passed
+    // (matching USER_BACKUP_SELECTION_DEFAULTS in the web UI).
     const selection = {
         settings: true, secrets: true, characters: true, chats: true,
         lorebooks: true, presets: true, assets: true, extensions: true,
-        globalExtensions: true, vectors: true,
+        globalExtensions: includeGlobalExtensions, vectors: true,
     };
 
     console.log(`  mode: ${mode}`);
@@ -726,7 +759,7 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
                     }
                 },
                 scratchCreds,
-                includeGlobalExtensions: true,
+                includeGlobalExtensions,
             },
         );
         console.log('');

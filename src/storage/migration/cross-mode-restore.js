@@ -55,6 +55,12 @@ import {
 } from './selection-mapping.js';
 import { RestoreDumpInvalidError } from '../errors.js';
 import {
+    snapshotDirectoryForOverwrite,
+    discardRestoreSnapshots,
+    rollbackRestoreSnapshots,
+} from '../restore-snapshots.js';
+import { STAGING_PREFIX } from '../../sync/staging.js';
+import {
     CrossModeScratchCredsRequiredError,
     CrossModeScratchConnectionError,
     CrossModeConversionFailedError,
@@ -126,6 +132,7 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
     const startedAt = Date.now();
 
     let snapshotPath = null;
+    const externalSnapshots = [];
     let destinationStarted = false;
     let transient = null;
     let heartbeat = null;
@@ -241,9 +248,14 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
             mode,
             includeGlobalExtensions: !!opts.includeGlobalExtensions,
             onProgress,
+            externalSnapshots,
         });
 
         // 5. Success: drop the snapshot and tear down the transient.
+        if (externalSnapshots.length > 0) {
+            await discardRestoreSnapshots(externalSnapshots);
+            externalSnapshots.length = 0;
+        }
         if (snapshotPath) {
             try { removeSnapshot(snapshotPath); } catch { /* preserve on rm failure */ }
             snapshotPath = null;
@@ -293,7 +305,7 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         // failure). Wrapping a creds-required error in a
         // generic conversion failure would silently degrade it to 500 and
         // lose the structured payload the UI uses to prompt the operator.
-        return await recoverCrossModeFailure(err, { destinationStarted, snapshotPath, transient, handle, dirs, currentEngine: snapshotEngine });
+        return await recoverCrossModeFailure(err, { destinationStarted, snapshotPath, externalSnapshots, transient, handle, dirs, currentEngine: snapshotEngine });
     } finally {
         if (heartbeat) {
             try { stopHeartbeat(heartbeat); } catch { /* best-effort */ }
@@ -303,7 +315,7 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
 }
 
 /** Recover the destination before preserving a typed refusal or reporting partial data. */
-export async function recoverCrossModeFailure(error, { destinationStarted, snapshotPath, transient, handle, dirs, currentEngine }) {
+export async function recoverCrossModeFailure(error, { destinationStarted, snapshotPath, externalSnapshots = [], transient, handle, dirs, currentEngine }) {
     const typed = error instanceof CrossModeConversionFailedError
         || error instanceof CrossModeScratchCredsRequiredError
         || error instanceof CrossModeScratchConnectionError
@@ -311,13 +323,38 @@ export async function recoverCrossModeFailure(error, { destinationStarted, snaps
     let rollback = destinationStarted ? 'merge-no-snapshot' : 'not-started';
     let rollbackError = null;
     try {
-        if (destinationStarted && snapshotPath) {
-            try {
-                await restoreFromSnapshot({ handle, userRoot: dirs.root, backupPath: snapshotPath, engine: currentEngine });
+        const hasUserSnapshot = Boolean(destinationStarted && snapshotPath);
+        const hasExternalSnapshots = Array.isArray(externalSnapshots) && externalSnapshots.length > 0;
+        if (hasUserSnapshot || hasExternalSnapshots) {
+            const rollbackErrors = [];
+            if (hasUserSnapshot) {
+                try {
+                    await restoreFromSnapshot({ handle, userRoot: dirs.root, backupPath: snapshotPath, engine: currentEngine });
+                } catch (userRollbackError) {
+                    rollbackErrors.push(userRollbackError);
+                }
+            }
+            if (hasExternalSnapshots) {
+                try {
+                    const orphaned = await rollbackRestoreSnapshots(externalSnapshots);
+                    if (orphaned.length > 0) {
+                        const paths = orphaned.map(snap => snap.snapshot ?? snap.original).join(', ');
+                        rollbackErrors.push(new Error(`Manual recovery required for global extensions snapshot(s): ${paths}`));
+                    }
+                } catch (extRollbackError) {
+                    rollbackErrors.push(extRollbackError);
+                }
+            }
+            if (rollbackErrors.length === 0) {
                 rollback = 'ok';
-            } catch (error) {
+            } else {
                 rollback = 'partial';
-                rollbackError = error;
+                rollbackError = rollbackErrors.length === 1
+                    ? rollbackErrors[0]
+                    : Object.assign(
+                        new Error(rollbackErrors.map(e => e?.message || String(e)).join('; ')),
+                        { errors: rollbackErrors },
+                    );
             }
         }
     } finally {
@@ -403,7 +440,7 @@ async function clearFilteredDirectoryEntries(rootDir, match) {
     await walk(rootDir, '');
 }
 
-async function clearFsTreeTargets(rules) {
+async function clearFsTreeTargets(rules, { skipTargetDirs = new Set() } = {}) {
     const clearedExact = new Set();
     const clearedWholeDirs = new Set();
     for (const rule of rules) {
@@ -413,6 +450,7 @@ async function clearFsTreeTargets(rules) {
             await fsPromises.rm(rule.targetPath, { force: true });
             continue;
         }
+        if (skipTargetDirs.has(rule.targetDir)) continue;
         if (typeof rule.match === 'function') {
             if (clearedWholeDirs.has(rule.targetDir)) continue;
             await clearFilteredDirectoryEntries(rule.targetDir, rule.match);
@@ -422,6 +460,43 @@ async function clearFsTreeTargets(rules) {
         clearedWholeDirs.add(rule.targetDir);
         await clearDirectoryContents(rule.targetDir);
     }
+}
+
+async function zipHasMatchingFsTreeEntries(zipPath, rules) {
+    if (!rules.length) return false;
+    return await new Promise((resolve, reject) => {
+        yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
+            if (openErr) return reject(openErr);
+            let settled = false;
+            const finish = (err, found = false) => {
+                if (settled) return;
+                settled = true;
+                try { zipfile.close(); } catch { /* best-effort */ }
+                if (err) reject(err);
+                else resolve(found);
+            };
+            zipfile.readEntry();
+            zipfile.on('entry', (entry) => {
+                const name = entry.fileName;
+                if (name === ENGINE_META_ENTRY || name === ENGINE_DUMP_ENTRY || name === 'manifest.json' || name.endsWith('/')) {
+                    zipfile.readEntry();
+                    return;
+                }
+                const unixFileType = (entry.externalFileAttributes >> 16) & 0o170000;
+                if (unixFileType === 0o120000) {
+                    zipfile.readEntry();
+                    return;
+                }
+                if (matchFsTreeRule(name, rules)) {
+                    finish(null, true);
+                    return;
+                }
+                zipfile.readEntry();
+            });
+            zipfile.on('end', () => finish(null, false));
+            zipfile.on('error', (err) => finish(err));
+        });
+    });
 }
 
 /**
@@ -439,12 +514,14 @@ async function clearFsTreeTargets(rules) {
  * @param {string} zipPath
  * @param {object} dirs            Live user directories object (root + per-category subdirs).
  * @param {object} selection
- * @param {{ mode?: 'merge'|'overwrite', includeGlobalExtensions?: boolean, onProgress?: Function }} opts
+ * @param {{ mode?: 'merge'|'overwrite', includeGlobalExtensions?: boolean, onProgress?: Function, externalSnapshots?: Array<object> }} opts
  */
 export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {}) {
     const mode = opts.mode === 'overwrite' ? 'overwrite' : 'merge';
     const includeGlobalExtensions = !!opts.includeGlobalExtensions;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    const managesOwnSnapshots = !Array.isArray(opts.externalSnapshots);
+    const activeExternalSnapshots = managesOwnSnapshots ? [] : opts.externalSnapshots;
 
     // Build the set of category names we'll honor, then the per-category
     // prefix → target-dir map. We resolve a few category-to-relpath
@@ -463,13 +540,50 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
 
     // Each entry: { prefix: zip-entry-prefix (relative, posix), targetDir: absolute }.
     // Exact rules match a single root-relative file (secrets.json, image-metadata.json).
-    const rules = buildFsTreeRules(enabled, dirs, selection);
+    let rules = buildFsTreeRules(enabled, dirs, selection);
     if (rules.length === 0) {
         return { restoredCount: 0, failedCount: 0 };
     }
 
+    const snapshottedTargetDirs = new Set();
     if (mode === 'overwrite') {
-        await clearFsTreeTargets(rules);
+        const globalExtRules = rules.filter((rule) => rule.category === 'globalExtensions');
+        if (globalExtRules.length > 0) {
+            // Host-wide global extensions live outside per-user dirs.root (and outside
+            // snapshotUser). Never wipe them when the archive has no global extension
+            // entries, and take an explicit rollback-capable snapshot before overwriting.
+            const hasGlobalExtEntries = await zipHasMatchingFsTreeEntries(zipPath, globalExtRules);
+            if (!hasGlobalExtEntries) {
+                rules = rules.filter((rule) => rule.category !== 'globalExtensions');
+            } else {
+                const globalExtDir = globalExtRules[0].targetDir;
+                const snapshotId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+                const snapshotSuffix = `.restore-snapshot-${snapshotId}`;
+                const inPlaceSnapshotName = `${STAGING_PREFIX}replaced-restore-snapshot-${snapshotId}`;
+                try {
+                    await snapshotDirectoryForOverwrite(
+                        globalExtDir,
+                        snapshotSuffix,
+                        inPlaceSnapshotName,
+                        activeExternalSnapshots,
+                    );
+                } catch (snapshotError) {
+                    const orphaned = await rollbackRestoreSnapshots(activeExternalSnapshots);
+                    activeExternalSnapshots.length = 0;
+                    const baseMessage = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+                    if (orphaned.length > 0) {
+                        const paths = orphaned.map(snap => snap.snapshot ?? snap.original).join(', ');
+                        throw new Error(`Failed to snapshot global extensions before overwrite: ${baseMessage}. Manual recovery required for: ${paths}`);
+                    }
+                    throw new Error(`Failed to snapshot global extensions before overwrite: ${baseMessage}`);
+                }
+                snapshottedTargetDirs.add(globalExtDir);
+            }
+        }
+        if (rules.length === 0) {
+            return { restoredCount: 0, failedCount: 0 };
+        }
+        await clearFsTreeTargets(rules, { skipTargetDirs: snapshottedTargetDirs });
     }
 
     let restoredCount = 0;
@@ -486,87 +600,98 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
         } catch { /* sink errors */ }
     };
 
-    await new Promise((resolve, reject) => {
-        yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
-            if (openErr) return reject(openErr);
-            extractTotal = typeof zipfile.entryCount === 'number' ? zipfile.entryCount : 0;
-            let finished = false;
-            const finish = (err) => {
-                if (finished) return;
-                finished = true;
-                if (err) {
-                    try { zipfile.close(); } catch { /* best-effort */ }
-                    reject(err);
-                } else {
-                    resolve();
-                }
-            };
+    try {
+        await new Promise((resolve, reject) => {
+            yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
+                if (openErr) return reject(openErr);
+                extractTotal = typeof zipfile.entryCount === 'number' ? zipfile.entryCount : 0;
+                let finished = false;
+                const finish = (err) => {
+                    if (finished) return;
+                    finished = true;
+                    if (err) {
+                        try { zipfile.close(); } catch { /* best-effort */ }
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                };
 
-            zipfile.readEntry();
-            zipfile.on('entry', (entry) => {
-                (async () => {
-                    const name = entry.fileName;
-                    // Skip sentinels + manifest + directory entries; engine dump
-                    // is consumed by transient source, not extracted here.
-                    if (name === ENGINE_META_ENTRY || name === ENGINE_DUMP_ENTRY || name === 'manifest.json') {
-                        zipfile.readEntry();
-                        return;
-                    }
-                    if (name.endsWith('/')) {
-                        zipfile.readEntry();
-                        return;
-                    }
-                    const unixFileType = (entry.externalFileAttributes >> 16) & 0o170000;
-                    if (unixFileType === 0o120000) {
-                        zipfile.readEntry();
-                        return;
-                    }
-                    const matched = matchFsTreeRule(name, rules);
-                    if (!matched) {
-                        zipfile.readEntry();
-                        return;
-                    }
-                    const { targetPath: target, gitMeta } = matched;
-                    const isTextGitMetadata = Boolean(gitMeta && gitMeta.kind !== 'binary');
-                    if (!isTextGitMetadata) {
-                        await fsPromises.mkdir(path.dirname(target), { recursive: true });
-                    }
-                    zipfile.openReadStream(entry, async (streamErr, readStream) => {
-                        if (streamErr) return finish(streamErr);
-                        try {
-                            if (isTextGitMetadata) {
-                                const rawText = await readStreamUtf8(readStream);
-                                const sanitized = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
-                                if (sanitized === null) {
-                                    zipfile.readEntry();
-                                    return;
-                                }
-                                await fsPromises.mkdir(path.dirname(target), { recursive: true });
-                                await fsPromises.chmod(target, 0o644).catch(() => {});
-                                await fsPromises.writeFile(target, sanitized, { encoding: 'utf8', mode: 0o644 });
-                            } else {
-                                await fsPromises.chmod(target, 0o644).catch(() => {});
-                                await pipeline(readStream, fs.createWriteStream(target, { mode: 0o644 }));
-                            }
-                            const lastModDate = typeof entry.getLastModDate === 'function' ? entry.getLastModDate() : null;
-                            if (lastModDate instanceof Date && Number.isFinite(lastModDate.getTime())) {
-                                await fsPromises.utimes(target, lastModDate, lastModDate).catch(() => {});
-                            }
-                            restoredCount += 1;
-                            reportProgress(restoredCount + failedCount, extractTotal, false);
+                zipfile.readEntry();
+                zipfile.on('entry', (entry) => {
+                    (async () => {
+                        const name = entry.fileName;
+                        // Skip sentinels + manifest + directory entries; engine dump
+                        // is consumed by transient source, not extracted here.
+                        if (name === ENGINE_META_ENTRY || name === ENGINE_DUMP_ENTRY || name === 'manifest.json') {
                             zipfile.readEntry();
-                        } catch (writeErr) {
-                            failedCount += 1;
-                            reportProgress(restoredCount + failedCount, extractTotal, true);
-                            finish(writeErr);
+                            return;
                         }
-                    });
-                })().catch(finish);
+                        if (name.endsWith('/')) {
+                            zipfile.readEntry();
+                            return;
+                        }
+                        const unixFileType = (entry.externalFileAttributes >> 16) & 0o170000;
+                        if (unixFileType === 0o120000) {
+                            zipfile.readEntry();
+                            return;
+                        }
+                        const matched = matchFsTreeRule(name, rules);
+                        if (!matched) {
+                            zipfile.readEntry();
+                            return;
+                        }
+                        const { targetPath: target, gitMeta } = matched;
+                        const isTextGitMetadata = Boolean(gitMeta && gitMeta.kind !== 'binary');
+                        if (!isTextGitMetadata) {
+                            await fsPromises.mkdir(path.dirname(target), { recursive: true });
+                        }
+                        zipfile.openReadStream(entry, async (streamErr, readStream) => {
+                            if (streamErr) return finish(streamErr);
+                            try {
+                                if (isTextGitMetadata) {
+                                    const rawText = await readStreamUtf8(readStream);
+                                    const sanitized = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
+                                    if (sanitized === null) {
+                                        zipfile.readEntry();
+                                        return;
+                                    }
+                                    await fsPromises.mkdir(path.dirname(target), { recursive: true });
+                                    await fsPromises.chmod(target, 0o644).catch(() => {});
+                                    await fsPromises.writeFile(target, sanitized, { encoding: 'utf8', mode: 0o644 });
+                                } else {
+                                    await fsPromises.chmod(target, 0o644).catch(() => {});
+                                    await pipeline(readStream, fs.createWriteStream(target, { mode: 0o644 }));
+                                }
+                                const lastModDate = typeof entry.getLastModDate === 'function' ? entry.getLastModDate() : null;
+                                if (lastModDate instanceof Date && Number.isFinite(lastModDate.getTime())) {
+                                    await fsPromises.utimes(target, lastModDate, lastModDate).catch(() => {});
+                                }
+                                restoredCount += 1;
+                                reportProgress(restoredCount + failedCount, extractTotal, false);
+                                zipfile.readEntry();
+                            } catch (writeErr) {
+                                failedCount += 1;
+                                reportProgress(restoredCount + failedCount, extractTotal, true);
+                                finish(writeErr);
+                            }
+                        });
+                    })().catch(finish);
+                });
+                zipfile.on('end', () => finish());
+                zipfile.on('error', finish);
             });
-            zipfile.on('end', () => finish());
-            zipfile.on('error', finish);
         });
-    });
+
+        if (managesOwnSnapshots && activeExternalSnapshots.length > 0) {
+            await discardRestoreSnapshots(activeExternalSnapshots);
+        }
+    } catch (err) {
+        if (managesOwnSnapshots && activeExternalSnapshots.length > 0) {
+            await rollbackRestoreSnapshots(activeExternalSnapshots);
+        }
+        throw err;
+    }
 
     reportProgress(restoredCount + failedCount, extractTotal, true);
     return { restoredCount, failedCount };
@@ -613,10 +738,10 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
         // to stay self-contained) we expose the rule via dirs.globalExtensions
         // if the caller passed it; otherwise skip silently.
         if (dirs.globalExtensions) {
-            rules.push({ prefix: 'public/scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
-            rules.push({ prefix: 'scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
-            rules.push({ prefix: 'extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
-            rules.push({ prefix: 'third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true });
+            rules.push({ prefix: 'public/scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
+            rules.push({ prefix: 'scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
+            rules.push({ prefix: 'extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
+            rules.push({ prefix: 'third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
         }
     }
     if (selection?.chats || selection?.settings || selection?.secrets) {

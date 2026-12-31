@@ -14,6 +14,7 @@ import {
     uploadArchiveToSession,
 } from '../harness/endpoint-harness.js';
 import { router as usersPrivateRouter } from '../../../src/endpoints/users-private.js';
+import { PUBLIC_DIRECTORIES, setGlobalExtensionsDirectory } from '../../../src/constants.js';
 import {
     getChatRepo,
     getSettingsRepo,
@@ -32,7 +33,7 @@ const ALL_SELECTION = {
     globalExtensions: false, vectors: true,
 };
 
-async function buildSqliteSourceZip(zipPath, srcDir, handle) {
+async function buildSqliteSourceZip(zipPath, srcDir, handle, extraEntries = {}) {
     fs.mkdirSync(srcDir, { recursive: true });
     const engine = new SqliteEngine({ directoriesByHandle: () => ({ root: srcDir }) });
     try {
@@ -55,6 +56,9 @@ async function buildSqliteSourceZip(zipPath, srcDir, handle) {
         arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, createdAt: '2026-06-27T00:00:00Z', handle }), { name: ENGINE_META_ENTRY });
         arc.append(dumpBytes, { name: ENGINE_DUMP_ENTRY });
         arc.append('{"openrouter":"xxx"}', { name: 'secrets.json' });
+        for (const [entryName, content] of Object.entries(extraEntries)) {
+            arc.append(content, { name: entryName });
+        }
         arc.finalize();
     });
 }
@@ -182,6 +186,51 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
             expect((await getSettingsRepo().get(harness.handle))?.user_name).toBe('foreign-source');
             expect((await getChatRepo().get(harness.handle, 'Alice', 'c1'))?.body[0]?.mes).toBe('cross-mode 你好 🌍');
             expect(await getWorldInfoRepo().get(harness.handle, 'w1')).toBeTruthy();
+        });
+
+        test('admin cross-mode overwrite restores globalExtensions when ZIP carries them and preserves them when ZIP does not', async () => {
+            const prevGlobalExt = PUBLIC_DIRECTORIES.globalExtensions;
+            const globalExtDir = path.join(harness.dataRoot, 'global-extensions');
+            fs.mkdirSync(path.join(globalExtDir, 'HostExt'), { recursive: true });
+            fs.writeFileSync(path.join(globalExtDir, 'HostExt', 'manifest.json'), '{"display_name":"Host"}');
+            setGlobalExtensionsDirectory(globalExtDir);
+
+            try {
+                // 1. Archive without global extension entries must not wipe HostExt even with globalExtensions: true.
+                const noExtZip = path.join(harness.dataRoot, `xmode-no-gext-${randomBytes(4).toString('hex')}.zip`);
+                await buildSqliteSourceZip(noExtZip, path.join(harness.dataRoot, 'src-no-gext'), harness.handle);
+                const noExtUpload = await uploadArchiveToSession(harness.server, fs.readFileSync(noExtZip), { handle: harness.handle });
+                const noExtRes = await request(harness.server)
+                    .post('/api/users/restore-backup')
+                    .send({
+                        uploadId: noExtUpload,
+                        handle: harness.handle,
+                        mode: 'overwrite',
+                        selection: { ...ALL_SELECTION, globalExtensions: true },
+                    });
+                expect(noExtRes.status).toBe(200);
+                expect(fs.readFileSync(path.join(globalExtDir, 'HostExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Host"}');
+
+                // 2. Archive carrying global extension entries replaces HostExt with RestoredExt.
+                const withExtZip = path.join(harness.dataRoot, `xmode-gext-${randomBytes(4).toString('hex')}.zip`);
+                await buildSqliteSourceZip(withExtZip, path.join(harness.dataRoot, 'src-gext'), harness.handle, {
+                    'public/scripts/extensions/third-party/RestoredExt/manifest.json': '{"display_name":"Restored"}',
+                });
+                const withExtUpload = await uploadArchiveToSession(harness.server, fs.readFileSync(withExtZip), { handle: harness.handle });
+                const withExtRes = await request(harness.server)
+                    .post('/api/users/restore-backup')
+                    .send({
+                        uploadId: withExtUpload,
+                        handle: harness.handle,
+                        mode: 'overwrite',
+                        selection: { ...ALL_SELECTION, globalExtensions: true },
+                    });
+                expect(withExtRes.status).toBe(200);
+                expect(fs.existsSync(path.join(globalExtDir, 'HostExt'))).toBe(false);
+                expect(fs.readFileSync(path.join(globalExtDir, 'RestoredExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Restored"}');
+            } finally {
+                setGlobalExtensionsDirectory(prevGlobalExt);
+            }
         });
 
         test('400 + crossModeScratchRequired when mysql ZIP arrives without creds', async () => {

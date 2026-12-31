@@ -54,9 +54,15 @@ function makeTempCwd() {
 
 function writeConfigYaml(cwd, storageMode) {
     const dataRoot = path.join(cwd, 'data');
+    const globalExtensionsDir = path.join(cwd, 'global-extensions');
+    const serverPluginsDir = path.join(cwd, 'plugins');
     fs.mkdirSync(dataRoot, { recursive: true });
+    fs.mkdirSync(globalExtensionsDir, { recursive: true });
+    fs.mkdirSync(serverPluginsDir, { recursive: true });
     const config = [
         `dataRoot: ${JSON.stringify(dataRoot)}`,
+        `globalExtensionsPath: ${JSON.stringify(globalExtensionsDir)}`,
+        `serverPluginsPath: ${JSON.stringify(serverPluginsDir)}`,
         'storage:',
         `    mode: ${storageMode}`,
         'enableUserAccounts: false',
@@ -70,10 +76,10 @@ function writeConfigYaml(cwd, storageMode) {
         'disableCsrfProtection: true',
     ].join('\n') + '\n';
     fs.writeFileSync(path.join(cwd, 'config.yaml'), config);
-    return dataRoot;
+    return { dataRoot, globalExtensionsDir, serverPluginsDir };
 }
 
-async function buildSqliteSourceZip(zipPath, srcDir, handle) {
+async function buildSqliteSourceZip(zipPath, srcDir, handle, extraEntries = {}) {
     fs.mkdirSync(srcDir, { recursive: true });
     const engine = new SqliteEngine({ directoriesByHandle: () => ({ root: srcDir }) });
     try {
@@ -94,6 +100,9 @@ async function buildSqliteSourceZip(zipPath, srcDir, handle) {
         arc.append(JSON.stringify({ schemaVersion: 1, handle }), { name: 'manifest.json' });
         arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, createdAt: '2026-06-27T00:00:00Z', handle }), { name: ENGINE_META_ENTRY });
         arc.append(dumpBytes, { name: ENGINE_DUMP_ENTRY });
+        for (const [entryName, content] of Object.entries(extraEntries)) {
+            arc.append(content, { name: entryName });
+        }
         arc.finalize();
     });
 }
@@ -127,7 +136,7 @@ describe('scripts/storage-migrate.js --from-zip', () => {
     test('--from-zip rejects same-mode source/dest', async () => {
         const cwd = makeTempCwd();
         try {
-            const dataRoot = writeConfigYaml(cwd, 'fs');
+            const { dataRoot } = writeConfigYaml(cwd, 'fs');
             // Pre-create user dir so initUserStorage finds it.
             fs.mkdirSync(path.join(dataRoot, 'alice'), { recursive: true });
             // Build a fs-source-style ZIP with engine_meta declaring fs.
@@ -151,27 +160,37 @@ describe('scripts/storage-migrate.js --from-zip', () => {
         }
     });
 
-    test('end-to-end: sqlite ZIP → fs server', async () => {
+    test('end-to-end: sqlite ZIP → fs server preserves configured globalExtensions by default', async () => {
         const cwd = makeTempCwd();
         try {
-            const dataRoot = writeConfigYaml(cwd, 'fs');
+            const { dataRoot, globalExtensionsDir } = writeConfigYaml(cwd, 'fs');
+            fs.mkdirSync(path.join(globalExtensionsDir, 'HostGlobalExt'), { recursive: true });
+            fs.writeFileSync(path.join(globalExtensionsDir, '.gitkeep'), '');
+            fs.writeFileSync(path.join(globalExtensionsDir, 'HostGlobalExt', 'manifest.json'), '{"display_name":"Host"}');
+
             // initUserStorage auto-creates a `default-user` handle on first
             // run when no users exist. Restore against that handle so the
             // CLI's existence check passes without us mocking node-persist.
             const handle = 'default-user';
 
-            // Build sqlite-source ZIP. The meta carries the source handle
-            // ('alice'); we pass --handle default-user to redirect the
-            // ingestion onto the live user the CLI knows about.
+            // Build sqlite-source ZIP including a global extension entry; default
+            // CLI invocation without --include-global-extensions must leave the
+            // configured globalExtensionsPath completely untouched.
             const zipPath = path.join(cwd, 'sqlite.zip');
             const srcDir = path.join(cwd, 'src-dir');
-            await buildSqliteSourceZip(zipPath, srcDir, 'alice');
+            await buildSqliteSourceZip(zipPath, srcDir, 'alice', {
+                'public/scripts/extensions/third-party/ZipGlobalExt/manifest.json': '{"display_name":"FromZip"}',
+            });
 
             const configPath = path.join(cwd, 'config.yaml');
             const r = await runScript(['--configPath', configPath, '--from-zip', zipPath, '--handle', handle], cwd);
             if (r.code !== 0) console.error('CLI FAILED:', r.stderr || r.stdout);
             expect(r.code).toBe(0);
             expect(r.stdout).toMatch(/Done\./);
+
+            expect(fs.existsSync(path.join(globalExtensionsDir, '.gitkeep'))).toBe(true);
+            expect(fs.readFileSync(path.join(globalExtensionsDir, 'HostGlobalExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Host"}');
+            expect(fs.existsSync(path.join(globalExtensionsDir, 'ZipGlobalExt'))).toBe(false);
 
             // Verify the live fs engine now contains the data. FsEngine
             // requires the full per-user directory map, not just root, so
@@ -201,6 +220,41 @@ describe('scripts/storage-migrate.js --from-zip', () => {
             expect(settings?.user_name).toBe('cli-fromzip');
             const chat = await new ChatRepo({ engine: fsEngine }).get(handle, 'Alice', 'c1');
             expect(chat?.body[0]?.mes).toBe('cli 你好 🌍');
+        } finally {
+            fs.rmSync(cwd, { recursive: true, force: true });
+        }
+    }, 60000);
+
+    test('--from-zip --include-global-extensions targets configured globalExtensionsPath and only replaces when ZIP carries entries', async () => {
+        const cwd = makeTempCwd();
+        try {
+            const { globalExtensionsDir } = writeConfigYaml(cwd, 'fs');
+            fs.mkdirSync(path.join(globalExtensionsDir, 'HostGlobalExt'), { recursive: true });
+            fs.writeFileSync(path.join(globalExtensionsDir, 'HostGlobalExt', 'manifest.json'), '{"display_name":"Host"}');
+            const configPath = path.join(cwd, 'config.yaml');
+
+            // 1. Archive without global extension entries preserves HostGlobalExt even with --include-global-extensions.
+            const emptyExtZip = path.join(cwd, 'sqlite-no-gext.zip');
+            await buildSqliteSourceZip(emptyExtZip, path.join(cwd, 'src-no-gext'), 'alice');
+            const r1 = await runScript(
+                ['--configPath', configPath, '--from-zip', emptyExtZip, '--handle', 'default-user', '--include-global-extensions'],
+                cwd,
+            );
+            expect(r1.code).toBe(0);
+            expect(fs.readFileSync(path.join(globalExtensionsDir, 'HostGlobalExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Host"}');
+
+            // 2. Archive carrying global extension entries replaces HostGlobalExt inside the configured globalExtensionsPath.
+            const withExtZip = path.join(cwd, 'sqlite-with-gext.zip');
+            await buildSqliteSourceZip(withExtZip, path.join(cwd, 'src-with-gext'), 'alice', {
+                'public/scripts/extensions/third-party/RestoredGlobalExt/manifest.json': '{"display_name":"Restored"}',
+            });
+            const r2 = await runScript(
+                ['--configPath', configPath, '--from-zip', withExtZip, '--handle', 'default-user', '--include-global-extensions'],
+                cwd,
+            );
+            expect(r2.code).toBe(0);
+            expect(fs.existsSync(path.join(globalExtensionsDir, 'HostGlobalExt'))).toBe(false);
+            expect(fs.readFileSync(path.join(globalExtensionsDir, 'RestoredGlobalExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Restored"}');
         } finally {
             fs.rmSync(cwd, { recursive: true, force: true });
         }

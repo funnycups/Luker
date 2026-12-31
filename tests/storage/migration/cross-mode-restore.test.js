@@ -31,6 +31,7 @@ import {
 import {
     ENGINE_DUMP_ENTRY, ENGINE_META_ENTRY,
 } from '../../../src/storage/engine-backup-entries.js';
+import { FsEngine } from '../../../src/storage/engines/fs-engine.js';
 import { SqliteEngine } from '../../../src/storage/engines/sqlite-engine.js';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
@@ -1073,5 +1074,166 @@ describe('crossModeRestore — fs ZIP to sqlite preserves chat backups', () => {
         expect(fs.readFileSync(path.join(liveDirs.cardApps, 'Alice', 'index.html'), 'utf8')).toBe('<h1>fresh-app</h1>');
         expect(fs.readFileSync(path.join(liveDirs.root, 'skills', 'character', 'Alice.png', 's1', 'SKILL.md'), 'utf8')).toBe('---\nname: s1\n---\n');
         expect(fs.readFileSync(path.join(liveDirs.root, 'image-metadata.json'), 'utf8')).toBe('{"version":1,"images":{},"folders":[]}');
+    });
+
+    test('overwrite with globalExtensions enabled preserves host globalExtensions when ZIP has no global extension entries', async () => {
+        const zipPath = path.join(dataRoot, 'fs-no-global-ext.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append('{"chat_metadata":{}}\n{"name":"Alice","mes":"fresh"}\n', { name: 'chats/Alice/fresh.jsonl' });
+            arc.finalize();
+        });
+
+        const liveRoot = path.join(dataRoot, 'realuser-keep-global-ext');
+        const globalExtDir = path.join(dataRoot, 'global-extensions');
+        fs.mkdirSync(path.join(globalExtDir, 'ExistingExt'), { recursive: true });
+        fs.writeFileSync(path.join(globalExtDir, '.gitkeep'), '');
+        fs.writeFileSync(path.join(globalExtDir, 'ExistingExt', 'manifest.json'), '{"display_name":"Keep"}');
+
+        const liveDirs = {
+            root: liveRoot,
+            backups: path.join(liveRoot, 'backups'),
+            characters: path.join(liveRoot, 'characters'),
+            avatars: path.join(liveRoot, 'User Avatars'),
+            backgrounds: path.join(liveRoot, 'backgrounds'),
+            assets: path.join(liveRoot, 'assets'),
+            files: path.join(liveRoot, 'user', 'files'),
+            userImages: path.join(liveRoot, 'user', 'images'),
+            comfyWorkflows: path.join(liveRoot, 'user', 'workflows'),
+            extensions: path.join(liveRoot, 'extensions'),
+            vectors: path.join(liveRoot, 'vectors'),
+            globalExtensions: globalExtDir,
+        };
+        fs.mkdirSync(liveDirs.root, { recursive: true });
+        sqliteEngine = new SqliteEngine({ directoriesByHandle: () => liveDirs });
+
+        await crossModeRestore(
+            zipPath,
+            { engineKind: 'fs' },
+            liveDirs,
+            { chats: true, globalExtensions: true },
+            'overwrite',
+            { dataRoot, currentEngine: sqliteEngine, includeGlobalExtensions: true },
+        );
+
+        expect(fs.existsSync(path.join(globalExtDir, '.gitkeep'))).toBe(true);
+        expect(fs.readFileSync(path.join(globalExtDir, 'ExistingExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Keep"}');
+    });
+
+    test('overwrite with globalExtensions replaces on success and rolls back globalExtensions when extraction fails mid-way', async () => {
+        const liveRoot = path.join(dataRoot, 'realuser-global-ext-rollback');
+        const globalExtDir = path.join(dataRoot, 'global-extensions-rb');
+        fs.mkdirSync(path.join(globalExtDir, 'OriginalExt'), { recursive: true });
+        fs.writeFileSync(path.join(globalExtDir, 'OriginalExt', 'manifest.json'), '{"display_name":"Original"}');
+
+        const liveDirs = {
+            root: liveRoot,
+            backups: path.join(liveRoot, 'backups'),
+            characters: path.join(liveRoot, 'characters'),
+            avatars: path.join(liveRoot, 'User Avatars'),
+            backgrounds: path.join(liveRoot, 'backgrounds'),
+            assets: path.join(liveRoot, 'assets'),
+            files: path.join(liveRoot, 'user', 'files'),
+            userImages: path.join(liveRoot, 'user', 'images'),
+            comfyWorkflows: path.join(liveRoot, 'user', 'workflows'),
+            extensions: path.join(liveRoot, 'extensions'),
+            vectors: path.join(liveRoot, 'vectors'),
+            chats: path.join(liveRoot, 'chats'),
+            groupChats: path.join(liveRoot, 'group chats'),
+            groups: path.join(liveRoot, 'groups'),
+            worlds: path.join(liveRoot, 'worlds'),
+            themes: path.join(liveRoot, 'themes'),
+            movingUI: path.join(liveRoot, 'movingUI'),
+            quickreplies: path.join(liveRoot, 'QuickReplies'),
+            openAI_Settings: path.join(liveRoot, 'OpenAI Settings'),
+            novelAI_Settings: path.join(liveRoot, 'NovelAI Settings'),
+            koboldAI_Settings: path.join(liveRoot, 'KoboldAI Settings'),
+            textGen_Settings: path.join(liveRoot, 'TextGen Settings'),
+            instruct: path.join(liveRoot, 'instruct'),
+            context: path.join(liveRoot, 'context'),
+            sysprompt: path.join(liveRoot, 'sysprompt'),
+            reasoning: path.join(liveRoot, 'reasoning'),
+            globalExtensions: globalExtDir,
+        };
+        fs.mkdirSync(liveDirs.root, { recursive: true });
+        const fsDestEngine = new FsEngine({ directoriesByHandle: () => liveDirs });
+
+        // Build a valid SQLite dump so materializeTransientSource (step 1) and
+        // MigrationRunner (step 3) succeed, ensuring the failure happens inside
+        // step 4 (extractFsTreeCategories) after globalExtensions is snapshotted.
+        const srcRoot = path.join(dataRoot, 'sqlite-src-rb');
+        fs.mkdirSync(srcRoot, { recursive: true });
+        const srcSqlite = new SqliteEngine({ directoriesByHandle: () => ({ root: srcRoot }) });
+        let dumpBytes;
+        try {
+            await new ChatRepo({ engine: srcSqlite }).save('alice', 'Alice', 'c1', { user_name: 'u' }, [{ name: 'u', mes: 'hi' }], null);
+        } finally {
+            srcSqlite.close();
+        }
+        dumpBytes = fs.readFileSync(path.join(srcRoot, 'luker-storage.sqlite'));
+
+        // 1. Failing overwrite must roll back globalExtensions to OriginalExt.
+        const failZipPath = path.join(dataRoot, 'sqlite-global-ext-fail.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(failZipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, handle: 'alice' }), { name: ENGINE_META_ENTRY });
+            arc.append(dumpBytes, { name: ENGINE_DUMP_ENTRY });
+            // Two different archive prefixes (`public/scripts/extensions/third-party/`
+            // and `third-party/`) stay disjoint during transient scratch extraction
+            // but map to the same `globalExtDir` in step 4, triggering an extraction
+            // failure after globalExtensions has been cleared/snapshotted.
+            arc.append('{"display_name":"Partial"}', { name: 'public/scripts/extensions/third-party/PartialExt/manifest.json' });
+            arc.append('file-blocking-dir', { name: 'public/scripts/extensions/third-party/clash' });
+            arc.append('nested-under-file', { name: 'third-party/clash/child.txt' });
+            arc.finalize();
+        });
+
+        await expect(crossModeRestore(
+            failZipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            liveDirs,
+            { chats: true, globalExtensions: true },
+            'overwrite',
+            { dataRoot, currentEngine: fsDestEngine, includeGlobalExtensions: true },
+        )).rejects.toThrow();
+
+        expect(fs.readFileSync(path.join(globalExtDir, 'OriginalExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Original"}');
+        expect(fs.existsSync(path.join(globalExtDir, 'PartialExt'))).toBe(false);
+        expect(fs.existsSync(path.join(globalExtDir, 'clash'))).toBe(false);
+
+        // 2. Valid overwrite replaces OriginalExt with IncomingExt and cleans up snapshots.
+        const okZipPath = path.join(dataRoot, 'sqlite-global-ext-ok.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(okZipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, handle: 'alice' }), { name: ENGINE_META_ENTRY });
+            arc.append(dumpBytes, { name: ENGINE_DUMP_ENTRY });
+            arc.append('{"display_name":"Incoming"}', { name: 'public/scripts/extensions/third-party/IncomingExt/manifest.json' });
+            arc.finalize();
+        });
+
+        await crossModeRestore(
+            okZipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            liveDirs,
+            { chats: true, globalExtensions: true },
+            'overwrite',
+            { dataRoot, currentEngine: fsDestEngine, includeGlobalExtensions: true },
+        );
+
+        expect(fs.existsSync(path.join(globalExtDir, 'OriginalExt'))).toBe(false);
+        expect(fs.readFileSync(path.join(globalExtDir, 'IncomingExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Incoming"}');
+        expect(fs.readdirSync(dataRoot).filter(n => n.includes('restore-snapshot'))).toEqual([]);
     });
 });

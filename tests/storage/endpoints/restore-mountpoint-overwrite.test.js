@@ -314,6 +314,34 @@ describe('overwrite restore on bind-mounted / non-renameable directories', () =>
         expect(fs.readFileSync(path.join(realTarget, 'LinkExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"LinkExt"}');
     });
 
+    test('overwrite restore with globalExtensions selected preserves host globalExtensions when archive has no global extension entries', async () => {
+        const { dir: tempRoot } = makeTempRoot();
+        const globalExtDir = path.join(tempRoot, 'third-party');
+        fs.mkdirSync(path.join(globalExtDir, 'KeepExt'), { recursive: true });
+        fs.writeFileSync(path.join(globalExtDir, '.gitkeep'), '');
+        fs.writeFileSync(path.join(globalExtDir, 'KeepExt', 'manifest.json'), '{"display_name":"Keep"}');
+        setGlobalExtensionsDirectory(globalExtDir);
+
+        const zipPath = path.join(harness.dataRoot, 'no-global-ext-overwrite.zip');
+        await writeZip(zipPath, {
+            'settings.json': JSON.stringify({ theme: 'restored-theme' }),
+        });
+
+        const uploadId = await uploadArchiveToSession(harness.server, fs.readFileSync(zipPath), { handle: harness.handle });
+        const res = await request(harness.server)
+            .post('/api/users/restore-backup')
+            .send({
+                uploadId,
+                handle: harness.handle,
+                mode: 'overwrite',
+                selection: { ...GLOBAL_EXT_ONLY, settings: true },
+            });
+
+        expect(res.status).toBe(200);
+        expect(fs.existsSync(path.join(globalExtDir, '.gitkeep'))).toBe(true);
+        expect(fs.readFileSync(path.join(globalExtDir, 'KeepExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Keep"}');
+    });
+
     test('backup archive creation skips staging/snapshot directories inside extensions and user dirs', async () => {
         fs.mkdirSync(path.join(harness.dirs.extensions, 'GoodExt'), { recursive: true });
         fs.writeFileSync(path.join(harness.dirs.extensions, 'GoodExt', 'manifest.json'), '{"display_name":"Good"}');
