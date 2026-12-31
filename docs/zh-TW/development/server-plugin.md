@@ -320,7 +320,7 @@ export async function init(router, context) {
 
 ### `context.chats` 與 `context.characters`
 
-兩者均封裝了無 Express 相依的領域服務，首參統一接收 `PluginUserOwner` 物件 `{ handle, directories? }`。省略 `directories` 時會依據 `handle` 自動解析使用者目錄與根目錄，確保 `syncGate: true` 始終進入 `runGatedWrite` 並觸發髒資料通知，同時自動協調檔案鎖、世界書引用檢查、備份排程與快取更新。
+兩者均封裝了無 Express 相依的領域服務，首參統一接收 `PluginUserOwner` 物件 `{ handle, directories? }`。省略 `directories` 時會依據 `handle` 自動解析使用者目錄與根目錄，確保 `syncGate: true` 始終進入 `runGatedWrite` 並觸發髒資料通知，同時自動協調檔案鎖、世界書引用檢查、備份排程、使用者儲存配額校驗與快取更新。
 
 - `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`listChatStateNamespaces`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameChatAtomic`、`renameCharacterChats`、`deleteChat`、`deleteChatAtomic`、`deleteGroupAtomic`、`listGroupChats`、`branchChatAtomic`、`convertSoloChatToGroup`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
 - `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`listCharacterStateNamespaces`、`exportCharacter`、`createCharacter`、`renameCharacter`、`renameCharacterAtomic`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`deleteCharactersBatch`、`duplicateCharacter`、`batchDuplicateCharacters`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。其中 `exportCharacter` 支援透過 `cardSpec` 指定匯出規範，可選 `'v3'`、`'v3-compat'` 與 `'v2'`，預設為 `'v3'`，`'v3-compat'` 僅適用於 PNG 格式。
@@ -344,7 +344,7 @@ export async function init(router, context) {
   - 行為：讀取時自動規範化舊版結構，僅在實際回寫修復結果時取得同步寫鎖；`renameWorldInfo` 協調角色綁定、設定引用、目前聊天中繼資料與失敗回滾，`deleteWorldInfo` 與 `deleteWorldInfoBatch` 均在複合世界書鎖內同步清理匹配的設定引用，`deleteWorldInfoBatch` 同時支援暫存回收站復原記錄與失敗回滾；`getWorldInfoListWithMetadata` 為 `listWorldInfoWithMetadata` 的別名。
   - `errors`：`WorldInfoDomainError`、`WorldInfoValidationError`、`WorldInfoNotFoundError`、`WorldInfoConflictError`、`WorldInfoBoundError`。
 - `context.presets`：
-  - 方法：`listPresets`、`getPreset`、`getPresetEnvelope`、`getPresetExtension`、`savePreset`、`patchPreset`、`renamePreset`、`deletePreset`、`deletePresetsBatch`、`getDefaultPreset`、`restoreDefaultPreset`、`getPresetState`、`setPresetState`、`patchPresetState`、`deletePresetState`、`deleteAllPresetStates`、`renamePresetStates`、`listPresetStateNamespaces`。
+  - 方法：`listPresets`、`getPreset`、`getPresetEnvelope`、`getPresetExtension`、`savePreset`、`patchPreset`、`renamePreset`、`deletePreset`、`deletePresetsBatch`、`getDefaultPreset`、`restoreDefaultPreset`、`getPresetState`、`getPresetStatesBatch`、`setPresetState`、`patchPresetState`、`deletePresetState`、`deleteAllPresetStates`、`renamePresetStates`、`listPresetStateNamespaces`。
   - 行為：`deletePreset`、`renamePreset` 與 `deletePresetsBatch` 會連動處理獨佔技能作用域並更新設定引用；`patchPresetState` 在單次儲存庫交易內完成；`restoreDefaultPreset` 原地覆蓋預設設定文件，保留預設狀態、技能作用域與分組歸屬。
   - `errors`：`PresetDomainError`、`PresetValidationError`、`PresetNotFoundError`、`PresetConflictError`。
 - `context.themes`：
@@ -372,7 +372,7 @@ export async function init(router, context) {
   - 各儲存庫方法均在呼叫時延遲解析底層儲存庫，首參支援傳入 `PluginUserOwner` 物件或 `handle` 字串，所有寫入方法在存在使用者根目錄時自動經 `runGatedWrite` 保護：
     - `worldInfo`：讀取方法 `get`、`read`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；寫入方法 `save`、`delete`、`patch`
     - `groups`：讀取方法 `get`、`list`、`listWithChatStats`；寫入方法 `save`、`delete`
-    - `presets`：讀取方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`、`listStateRecords`；寫入方法 `save`、`delete`、`patch`、`setState`、`patchState`、`deleteState`、`deleteAllStates`、`renameStates`；常數 `PRESET_FOLDER_BY_API_ID`
+    - `presets`：讀取方法 `get`、`read`、`exists`、`getState`、`getStatesBatch`、`list`、`listWithDocs`、`listStateNamespaces`、`listStateRecords`；寫入方法 `save`、`delete`、`patch`、`setState`、`patchState`、`deleteState`、`deleteAllStates`、`renameStates`；常數 `PRESET_FOLDER_BY_API_ID`
     - `settings`：讀取方法 `get`、`read`、`getField`、`getFieldType`；寫入方法 `save`、`patch`
     - `namedDocs`：讀取方法 `get`、`read`、`list`、`listWithDocs`；寫入方法 `save`、`delete`、`patch`；常數 `BUCKET_TO_DIR`
     - `pluginState`：基於 `namedDocs` 的 `'globalStates'` 桶封裝的外掛狀態介面，命名空間鎖定為 `plugin.${id}` 與 `plugin.${id}.${subKey}`，提供 `get(ownerOrHandle, subKey?)`、`save(ownerOrHandle, doc, subKey?)`、`patch(ownerOrHandle, ops, subKey?)`、`delete(ownerOrHandle, subKey?)`、`listKeys(ownerOrHandle)`

@@ -142,7 +142,7 @@ describe.each(ENDPOINT_HARNESSES)('/api/state endpoints on $name', ({ mode }) =>
 
         const batchRes = await request(harness.server)
             .post('/api/state/get-batch')
-            .send({ namespaces: ['alpha', 'missing', 'alpha', '  beta  '] })
+            .send({ namespaces: ['alpha', 'missing', 'alpha', '  beta  ', 'missing_other'] })
             .expect(200);
         expect(batchRes.body).toEqual({
             ok: true,
@@ -150,6 +150,7 @@ describe.each(ENDPOINT_HARNESSES)('/api/state endpoints on $name', ({ mode }) =>
                 alpha: { x: 1 },
                 missing: null,
                 beta: { y: 2 },
+                missing_other: null,
             },
         });
 

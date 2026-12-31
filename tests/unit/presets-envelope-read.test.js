@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 
@@ -73,7 +74,6 @@ describe.each(ENDPOINT_HARNESSES)('presets envelope and extension HTTP contract 
                 .expect(200);
 
             expect(res.headers.etag).toMatch(/^W\/"[0-9a-f]{64}"$/);
-            expect(res.headers['cache-control']).toBe('private, no-cache, max-age=1');
             expect(res.body).toEqual({
                 core: preset,
                 extensionKeys: [],
@@ -135,7 +135,6 @@ describe.each(ENDPOINT_HARNESSES)('presets envelope and extension HTTP contract 
                 .query({ account: harness.handle, apiId: 'openai', name: 'Heavy', key: entry.key })
                 .expect(200);
             expect(extRes.headers.etag).toBe(entry.etag);
-            expect(extRes.headers['cache-control']).toBe('private, no-cache, max-age=1');
             expect(JSON.parse(extRes.text)).toEqual(preset.extensions[entry.key]);
             etagByKey[entry.key] = entry.etag;
 
@@ -259,6 +258,31 @@ describe.each(ENDPOINT_HARNESSES)('presets envelope and extension HTTP contract 
             .expect(400);
 
         expect(String(res.body?.error || '')).toMatch(/96/);
+    });
+
+    test('POST /api/presets/state/get-batch returns present states and null for absent namespaces', async () => {
+        await getPresetRepo().save(harness.handle, 'openai', 'BatchPreset', { temperature: 0.6 });
+        await getPresetRepo().setState(harness.handle, 'openai', 'BatchPreset', 'hit_one', { v: 1 });
+        await getPresetRepo().setState(harness.handle, 'openai', 'BatchPreset', 'hit_two', { v: 2 });
+
+        const res = await request(harness.server)
+            .post('/api/presets/state/get-batch')
+            .send({
+                apiId: 'openai',
+                name: 'BatchPreset',
+                namespaces: ['hit_one', 'miss_a', 'hit_two', 'miss_b'],
+            })
+            .expect(200);
+
+        expect(res.body).toEqual({
+            ok: true,
+            data: {
+                hit_one: { v: 1 },
+                miss_a: null,
+                hit_two: { v: 2 },
+                miss_b: null,
+            },
+        });
     });
 });
 

@@ -8,7 +8,7 @@ import {
     UnreadableResourceError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
-import { getNamedDocRepo } from '../storage/index.js';
+import { getNamedDocRepo, getStorageEngine } from '../storage/index.js';
 import { assertSafeRepoName, assertSafeRepoNameShape } from '../storage/name-validation.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import { runTransientStateWrite, TransientSessionError } from '../transient-sessions.js';
@@ -180,12 +180,33 @@ router.post('/get-batch', async function (request, response) {
         }
 
         const handle = request.user.profile.handle;
-        const repo = getNamedDocRepo();
-        const data = {};
-        for (const ns of namespaces) {
-            const doc = await repo.get(handle, GLOBAL_STATE_BUCKET, ns);
-            data[ns] = doc ?? null;
-        }
+        const data = await getStorageEngine().withTransaction(handle, async (tx) => {
+            const existingEntries = await tx.listResources({
+                kind: 'named-doc',
+                handle,
+                bucket: GLOBAL_STATE_BUCKET,
+            });
+            const existingNames = new Set(
+                existingEntries
+                    .map((entry) => entry?.key?.name)
+                    .filter((name) => typeof name === 'string' && name.length > 0),
+            );
+            const out = {};
+            for (const ns of namespaces) {
+                if (!existingNames.has(ns)) {
+                    out[ns] = null;
+                    continue;
+                }
+                const doc = await tx.getResource({
+                    kind: 'named-doc',
+                    handle,
+                    bucket: GLOBAL_STATE_BUCKET,
+                    name: ns,
+                });
+                out[ns] = doc ?? null;
+            }
+            return out;
+        });
         return response.send({ ok: true, data });
     } catch (error) {
         console.error('Error reading global state batch:', error);

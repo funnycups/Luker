@@ -78,6 +78,29 @@ export class PresetRepo {
             tx.getPresetState(this._key(handle, apiId, name), namespace));
     }
 
+    async getStatesBatch(handle, apiId, name, namespaces) {
+        const key = this._key(handle, apiId, name);
+        const list = Array.isArray(namespaces) ? namespaces : [];
+        if (list.length === 0) return {};
+        return this._engine.withTransaction(handle, async (tx) => {
+            const out = {};
+            if (this._engine.kind === 'fs') {
+                // FsTransaction caches readPresetInventory per transaction, so
+                // every namespace lookup after the first is an O(1) Map lookup
+                // while still enforcing PRESET_LEGACY_AMBIGUOUS checks.
+                for (const ns of list) {
+                    out[ns] = await tx.getPresetState(key, ns);
+                }
+                return out;
+            }
+            const existing = new Set(await tx.listPresetStateNamespaces(key));
+            for (const ns of list) {
+                out[ns] = existing.has(ns) ? await tx.getPresetState(key, ns) : null;
+            }
+            return out;
+        });
+    }
+
     async setState(handle, apiId, name, namespace, doc) {
         assertWritable();
         await this._engine.withTransaction(handle, (tx) =>

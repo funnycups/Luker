@@ -13,6 +13,7 @@ import {
     getPresetEnvelope,
     getPresetExtension,
     getPresetState,
+    getPresetStatesBatch,
     listPresets,
     listPresetStateNamespaces,
     patchPreset,
@@ -379,20 +380,12 @@ router.post('/state/list', async function (request, response) {
 
 router.post('/state/get-batch', async function (request, response) {
     try {
-        const rawNamespaces = Array.isArray(request.body?.namespaces) ? request.body.namespaces : [];
-        const namespaces = [...new Set(rawNamespaces
-            .map((ns) => String(ns || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_'))
-            .filter(Boolean))];
-        if (!namespaces.length) {
-            return response.status(400).send({ error: 'Expected body.namespaces array.' });
-        }
-
-        const owner = ownerFromRequest(request);
-        const data = {};
-        for (const ns of namespaces) {
-            data[ns] = await getPresetState(owner, request.body?.apiId, request.body?.name, ns);
-        }
-
+        const data = await getPresetStatesBatch(
+            ownerFromRequest(request),
+            request.body?.apiId,
+            request.body?.name,
+            request.body?.namespaces,
+        );
         return response.send({ ok: true, data });
     } catch (error) {
         if (error instanceof PresetValidationError) {

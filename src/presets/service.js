@@ -592,16 +592,22 @@ export async function renamePreset(owner, { apiId, oldName, newName, syncGate = 
 
             const stateNamespaces = await presetRepo.listStateNamespaces(handle, validApiId, safeOldName);
             const capturedStates = {};
-            for (const ns of stateNamespaces) {
-                if ((await presetRepo.getState(handle, validApiId, safeNewName, ns)) != null) {
-                    throw new PresetConflictError('Preset state rename collision.', {
-                        code: 'preset_state_rename_collision',
-                        details: { newName: safeNewName, namespace: ns },
-                    });
+            if (stateNamespaces.length > 0) {
+                const targetStates = await presetRepo.getStatesBatch(handle, validApiId, safeNewName, stateNamespaces);
+                for (const ns of stateNamespaces) {
+                    if (targetStates[ns] != null) {
+                        throw new PresetConflictError('Preset state rename collision.', {
+                            code: 'preset_state_rename_collision',
+                            details: { newName: safeNewName, namespace: ns },
+                        });
+                    }
                 }
-                const stateDoc = await presetRepo.getState(handle, validApiId, safeOldName, ns);
-                if (stateDoc !== null && stateDoc !== undefined) {
-                    capturedStates[ns] = cloneJsonRecord(stateDoc);
+                const sourceStates = await presetRepo.getStatesBatch(handle, validApiId, safeOldName, stateNamespaces);
+                for (const ns of stateNamespaces) {
+                    const stateDoc = sourceStates[ns];
+                    if (stateDoc !== null && stateDoc !== undefined) {
+                        capturedStates[ns] = cloneJsonRecord(stateDoc);
+                    }
                 }
             }
 
@@ -1013,6 +1019,35 @@ export async function getPresetState(owner, apiId, name, namespace) {
     const safeName = assertSanitizedPresetName(name, 'Invalid preset target payload.');
     const safeNamespace = assertPresetStateNamespace(namespace);
     return getPresetRepo().getState(handle, validApiId, safeName, safeNamespace);
+}
+
+/**
+ * Reads multiple namespaced preset state documents in a single repository transaction.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string} apiId
+ * @param {string} name
+ * @param {string[]} namespaces
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function getPresetStatesBatch(owner, apiId, name, namespaces) {
+    const rawNamespaces = Array.isArray(namespaces) ? namespaces : [];
+    const seen = new Set();
+    const normalized = [];
+    for (const ns of rawNamespaces) {
+        const safeNs = normalizePresetStateNamespace(ns);
+        if (!safeNs || seen.has(safeNs)) {
+            continue;
+        }
+        seen.add(safeNs);
+        normalized.push(safeNs);
+    }
+    if (normalized.length === 0) {
+        throw new PresetValidationError('Expected body.namespaces array.');
+    }
+    const { handle } = resolveOwner(owner);
+    const validApiId = assertValidApiId(apiId);
+    const safeName = assertSanitizedPresetName(name, 'Invalid preset target payload.');
+    return getPresetRepo().getStatesBatch(handle, validApiId, safeName, normalized);
 }
 
 /**

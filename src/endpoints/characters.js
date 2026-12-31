@@ -53,6 +53,7 @@ import {
 } from '../characters/service.js';
 import { normalizeCharacterStateNamespace } from '../characters/state.js';
 import { sendJsonResource, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
+import { isImagePixelLimitError } from '../media/image-limits.js';
 import cacheBuster from '../middleware/cacheBuster.js';
 import validateAvatarUrlMiddleware, { forbiddenRegExp, getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import {
@@ -88,6 +89,14 @@ function removeUploadedFile(uploadPath) {
     } catch (err) {
         console.warn('Failed to clean up uploaded file:', uploadPath, err);
     }
+}
+
+function isPayloadTooLargeError(err) {
+    return isImagePixelLimitError(err)
+        || err?.code === 'ZIP_ENTRY_TOO_LARGE'
+        || err?.code === 'ZIP_TOTAL_TOO_LARGE'
+        || err?.status === 413
+        || err?.statusCode === 413;
 }
 
 function getQueryCharacterAvatar(request, response) {
@@ -189,6 +198,9 @@ router.post('/create', getFileNameValidationFunction('file_name'), async functio
         }
         if (err instanceof CharacterValidationError) {
             return response.status(400).send(err.message);
+        }
+        if (isPayloadTooLargeError(err)) {
+            return response.status(413).send(err.message);
         }
         console.error(err);
         return response.status(500).send(`Failed to persist character data: ${err?.message || 'unknown write error'}`);
@@ -363,6 +375,9 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
         if (err instanceof CharacterValidationError) {
             return response.status(400).send(`Error: ${err.message}`);
         }
+        if (isPayloadTooLargeError(err)) {
+            return response.status(413).send(err.message);
+        }
         console.error('An error occurred, character edit invalidated.', err);
         return response.status(500).send(`Character edit failed: ${String(err?.message || err)}`);
     } finally {
@@ -398,6 +413,9 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
         }
         if (err instanceof CharacterValidationError) {
             return response.status(400).send(`Error: ${err.message}`);
+        }
+        if (isPayloadTooLargeError(err)) {
+            return response.status(413).send(err.message);
         }
         console.error('An error occurred while editing avatar', err);
         return response.status(500).send(`Failed to persist character data: ${err?.message || 'unknown write error'}`);
@@ -837,7 +855,25 @@ router.post('/state/get-batch', validateAvatarUrlMiddleware, async function (req
     const target = requireSanitizedStateTarget(request, response, { requireNamespace: false });
     if (!target) return;
     try {
-        const data = await getCharacterStateBatch(ownerFromRequest(request), target.avatarUrl, request.body?.namespaces);
+        const rawNamespaces = Array.isArray(request.body?.namespaces) ? request.body.namespaces : [];
+        const seen = new Set();
+        const normalized = [];
+        for (const ns of rawNamespaces) {
+            const n = normalizeCharacterStateNamespace(ns);
+            if (!n || seen.has(n)) continue;
+            seen.add(n);
+            normalized.push(n);
+        }
+        if (normalized.length === 0) {
+            throw new CharacterValidationError('Expected namespaces to be a non-empty array of strings.');
+        }
+
+        const owner = ownerFromRequest(request);
+        const loaded = await getCharacterStateBatch(owner, target.avatarUrl, normalized);
+        const data = {};
+        for (const ns of normalized) {
+            data[ns] = Object.prototype.hasOwnProperty.call(loaded, ns) ? loaded[ns] : null;
+        }
         return response.send({ ok: true, data });
     } catch (error) {
         if (error instanceof CharacterValidationError) {
@@ -987,6 +1023,9 @@ router.post('/import', async function (request, response, next) {
         }
         if (err instanceof CharacterValidationError) {
             return response.status(400).send({ error: true, message: err.message });
+        }
+        if (isPayloadTooLargeError(err)) {
+            return response.status(413).send({ error: true, message: err.message });
         }
         console.error(err);
         return response.status(500).send({ error: true });

@@ -402,8 +402,9 @@ export async function getWorldInfo(owner, name, { allowDummy = false, syncGate =
 }
 
 /**
- * Reads multiple World Info documents by name, normalizing legacy shapes on read
- * and acquiring the sync write gate only when a document actually requires repair.
+ * Reads multiple World Info documents by name inside a single storage transaction,
+ * normalizing legacy shapes on read and acquiring the sync write gate only when a
+ * document actually requires repair.
  * @param {{ handle: string, directories?: object }} owner
  * @param {string[]} names
  * @param {{ allowDummy?: boolean, syncGate?: boolean }} [options]
@@ -411,24 +412,73 @@ export async function getWorldInfo(owner, name, { allowDummy = false, syncGate =
  */
 export async function getWorldInfoBatch(owner, names, { allowDummy = true, syncGate = true } = {}) {
     const resolvedOwner = resolveOwner(owner);
+    const { handle } = resolvedOwner;
     const uniqueNames = [...new Set((Array.isArray(names) ? names : [])
         .map((name) => String(name || '').trim())
         .filter(Boolean))];
     if (uniqueNames.length === 0) {
         return {};
     }
-    const data = {};
-    for (const name of uniqueNames) {
-        try {
-            data[name] = await getWorldInfo(resolvedOwner, name, { allowDummy, syncGate });
-        } catch (err) {
-            if ((err instanceof WorldInfoValidationError && err.code === 'invalid_resource')
-                || err instanceof UnreadableResourceError) {
-                console.warn(`[worldinfo] getWorldInfoBatch: skipping unreadable World Info "${name}":`, err.message);
+
+    const snapshots = await getStorageEngine().withTransaction(handle, async (tx) => {
+        const identity = await tx.captureWorldInfoIdentity(handle);
+        const envelopesByCanonical = new Map();
+        const entries = [];
+        for (const name of uniqueNames) {
+            const match = await identity.resolve(name);
+            if (!match) {
+                entries.push({ name, exists: false });
                 continue;
             }
-            throw err;
+            if (!envelopesByCanonical.has(match.name)) {
+                envelopesByCanonical.set(
+                    match.name,
+                    await tx.readResource({ kind: 'world', handle, name: match.name }),
+                );
+            }
+            entries.push({ name, exists: true, envelope: envelopesByCanonical.get(match.name) });
         }
+        return entries;
+    });
+
+    const normalizedByCanonical = new Map();
+    const data = {};
+    for (const item of snapshots) {
+        if (!item.exists || !item.envelope?.exists) {
+            data[item.name] = allowDummy ? { entries: {} } : null;
+            continue;
+        }
+        if (!item.envelope.valid) {
+            console.warn(
+                `[worldinfo] getWorldInfoBatch: skipping unreadable World Info "${item.name}":`,
+                item.envelope.detail || 'World Info is not a valid JSON object.',
+            );
+            continue;
+        }
+        const canonical = item.envelope.canonical || item.name;
+        if (normalizedByCanonical.has(canonical)) {
+            data[item.name] = normalizedByCanonical.get(canonical);
+            continue;
+        }
+        const cacheEntry = item.envelope.cacheEntry ?? null;
+        let file = item.envelope.value;
+        if (!cacheEntry?.derived?.get('normalized:clean')) {
+            const { file: normalized, changed } = normalizeWorldInfoFile(file);
+            file = normalized;
+            if (changed && isPlainRecord(normalized.entries)) {
+                try {
+                    await withOptionalSyncGate(resolvedOwner, syncGate, () => getWorldInfoRepo().save(handle, canonical, normalized));
+                } catch (err) {
+                    if (!(err instanceof StorageReadOnlyError)) {
+                        console.warn(`World info ${canonical}: normalize-on-read save failed`, err);
+                    }
+                }
+            } else if (!changed) {
+                cacheEntry?.derived?.set('normalized:clean', true);
+            }
+        }
+        normalizedByCanonical.set(canonical, file);
+        data[item.name] = file;
     }
     return data;
 }

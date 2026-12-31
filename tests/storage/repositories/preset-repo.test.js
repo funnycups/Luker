@@ -198,6 +198,24 @@ describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — state sidecars', ({ m
         const deleted = await repo.deleteAllStates(h.handle, 'openai', 'p');
         expect(deleted).toBe(0);
     });
+
+    test('getStatesBatch reads present and absent namespaces and validates apiId', async () => {
+        await repo.setState(h.handle, 'openai', 'p', 'present_a', { step: 1 });
+        await repo.setState(h.handle, 'openai', 'p', 'present_b', { step: 2 });
+
+        const requested = ['present_a', 'absent_0', 'absent_1', 'present_b'];
+        const batch = await repo.getStatesBatch(h.handle, 'openai', 'p', requested);
+        expect(batch).toEqual({
+            present_a: { step: 1 },
+            absent_0: null,
+            absent_1: null,
+            present_b: { step: 2 },
+        });
+
+        expect(await repo.getStatesBatch(h.handle, 'openai', 'p', [])).toEqual({});
+        await expect(repo.getStatesBatch(h.handle, 'invalid-api', 'p', ['a']))
+            .rejects.toThrow(/invalid apiId/);
+    });
 });
 
 describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — renameStates', ({ make }) => {

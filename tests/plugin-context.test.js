@@ -168,6 +168,7 @@ const EXPECTED_PRESET_METHODS = [
     'getDefaultPreset',
     'restoreDefaultPreset',
     'getPresetState',
+    'getPresetStatesBatch',
     'setPresetState',
     'patchPresetState',
     'deletePresetState',
@@ -975,6 +976,10 @@ describe.each([
         expect((await context.storage.presets.get(handle, 'openai', 'DefaultPlus')).temp).toBe(0.9);
         await context.storage.presets.setState(owner, 'openai', 'DefaultPlus', 'ns-1', { step: 2 });
         expect(await context.storage.presets.getState(handle, 'openai', 'DefaultPlus', 'ns-1')).toEqual({ step: 2 });
+        expect(await context.storage.presets.getStatesBatch(handle, 'openai', 'DefaultPlus', ['ns-1', 'ns-missing'])).toEqual({
+            'ns-1': { step: 2 },
+            'ns-missing': null,
+        });
         const patchedPresetState = await context.storage.presets.patchState(
             owner,
             'openai',
@@ -1439,6 +1444,10 @@ describe.each([
 
         await context.presets.setPresetState(owner, 'openai', 'StudioPreset', 'ns-a', { count: 1 });
         expect(await context.presets.getPresetState(owner, 'openai', 'StudioPreset', 'ns-a')).toEqual({ count: 1 });
+        expect(await context.presets.getPresetStatesBatch(owner, 'openai', 'StudioPreset', ['ns-a', 'ns-missing'])).toEqual({
+            'ns-a': { count: 1 },
+            'ns-missing': null,
+        });
         await context.presets.patchPresetState(owner, 'openai', 'StudioPreset', 'ns-a', [{ op: 'replace', path: '/count', value: 2 }]);
         expect(await context.presets.getPresetState(owner, 'openai', 'StudioPreset', 'ns-a')).toEqual({ count: 2 });
         expect(await context.presets.listPresetStateNamespaces(owner, 'openai', 'StudioPreset')).toEqual(['ns-a']);

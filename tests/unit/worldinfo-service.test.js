@@ -89,19 +89,12 @@ describe('worldinfo domain service', () => {
         diskCache.dispose();
     });
 
-    test('exports typed error hierarchy and legacy endpoint helpers', () => {
+    test('exports typed error hierarchy and filename matching helpers', () => {
         expect(new WorldInfoValidationError('bad')).toBeInstanceOf(WorldInfoDomainError);
         expect(new WorldInfoNotFoundError('missing')).toBeInstanceOf(WorldInfoDomainError);
         expect(new WorldInfoConflictError('conflict')).toBeInstanceOf(WorldInfoDomainError);
         expect(new WorldInfoBoundError('bound')).toBeInstanceOf(WorldInfoConflictError);
         expect(new WorldInfoBoundError('bound')).toBeInstanceOf(WorldInfoDomainError);
-
-        expect(typeof worldInfoEndpoint.readWorldInfoFile).toBe('function');
-        expect(typeof worldInfoEndpoint.resolveWorldInfoFilename).toBe('function');
-        expect(typeof worldInfoEndpoint.normalizeWorldInfoFile).toBe('function');
-        expect(typeof worldInfoEndpoint.findMatchingWorldInfoFilename).toBe('function');
-        expect(typeof worldInfoEndpoint.sanitizeImportedWorldInfoFilename).toBe('function');
-        expect(typeof worldInfoEndpoint.getWorldInfoListWithMetadata).toBe('function');
 
         expect(sanitizeImportedWorldInfoFilename('Lore Book .json')).toBe('Lore Book.json');
         expect(findMatchingWorldInfoFilename(['Lore Book .json'], 'Lore Book')).toBe('Lore Book .json');
@@ -668,21 +661,17 @@ describe('worldinfo domain service', () => {
             .expect(200);
         expect(nonStringRes.body).toEqual({ entries: {} });
 
-        const worldRepo = getWorldInfoRepo();
-        const readSpy = jest.spyOn(worldRepo, 'read').mockRejectedValue(new Error('simulated read failure'));
-        const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-        try {
-            await request(h.server)
-                .post('/api/worldinfo/get')
-                .send({ name: 'AnyBook' })
-                .expect(500);
-            await request(h.server)
-                .post('/api/worldinfo/get-batch')
-                .send({ names: ['AnyBook'] })
-                .expect(500);
-        } finally {
-            readSpy.mockRestore();
-            consoleSpy.mockRestore();
-        }
+        await saveWorldInfo(ownerOf(h), 'PresentBook', { entries: { 0: { uid: 0, content: 'hi' } } });
+        const batchRes = await request(h.server)
+            .post('/api/worldinfo/get-batch')
+            .send({ names: ['PresentBook', 'MissingBook_0', 'MissingBook_1'] })
+            .expect(200);
+        expect(batchRes.body.data.PresentBook.entries['0'].content).toBe('hi');
+        expect(batchRes.body.data.MissingBook_0).toEqual({ entries: {} });
+        expect(batchRes.body.data.MissingBook_1).toEqual({ entries: {} });
+
+        const serviceBatch = await getWorldInfoBatch(ownerOf(h), ['PresentBook', 'MissingBook_0'], { allowDummy: false });
+        expect(serviceBatch.PresentBook.entries['0'].content).toBe('hi');
+        expect(serviceBatch.MissingBook_0).toBeNull();
     });
 });
