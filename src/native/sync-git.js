@@ -15,15 +15,6 @@ export function getNativeGit() {
 }
 
 /**
- * Returns true when the C++20 native git/sync engine is active.
- *
- * @returns {boolean}
- */
-export function hasNativeGit() {
-    return getNativeGit() !== null;
-}
-
-/**
  * Parses the tree OID from a raw Git commit object body.
  *
  * @param {Buffer | Uint8Array} commitBody

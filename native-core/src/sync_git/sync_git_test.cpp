@@ -235,7 +235,7 @@ LUKER_TEST(pack_inspection_handles_ofs_delta_ref_delta_and_idx_validation) {
     const auto ref_insp = inspect_pack_buffer(
         ref_pack,
         true,
-        [&](const std::string& requested) -> std::optional<GitObject> {
+        [&](const std::string& requested, size_t /* depth */, std::unordered_set<std::string>& /* visited */) -> std::optional<GitObject> {
             if (requested == base_oid) return GitObject{"blob", base_body};
             return std::nullopt;
         }
@@ -351,11 +351,42 @@ LUKER_TEST(local_repo_head_log_pack_and_s3_closures_round_trip) {
         LUKER_EXPECT_TRUE(got_unsafe);
     }
 
-    // Git canonical empty tree OID resolves even when not written on disk.
+    // Git canonical empty tree OID resolves even when not written on disk,
+    // including inside S3 commit closure verification.
     const auto empty_tree = read_git_object(git_dir_u8, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     LUKER_EXPECT_TRUE(empty_tree.has_value());
     LUKER_EXPECT_EQ(empty_tree->type, std::string("tree"));
     LUKER_EXPECT_EQ(empty_tree->body.size(), size_t{0});
+
+    const std::string empty_commit_body =
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+        "author Alice <alice@example.invalid> 1700000200 +0000\n"
+        "committer Alice <alice@example.invalid> 1700000200 +0000\n\n"
+        "empty tree commit\n";
+    const std::string empty_commit_oid = write_loose_object_file(git_dir, "commit", to_bytes(empty_commit_body));
+    const auto empty_tree_closure = s3_verify_closures(git_dir_u8, {empty_commit_oid}, 3);
+    LUKER_EXPECT_TRUE(empty_tree_closure.ok);
+
+    // Corrupt loose ref must throw GIT_INVALID_REF instead of silently returning nullopt.
+    write_bytes_file(git_dir / "refs" / "heads" / "main", to_bytes("not-a-valid-oid\n"));
+    bool caught_corrupt_ref = false;
+    try {
+        (void)resolve_head(git_dir_u8);
+    } catch (const SyncGitError& err) {
+        caught_corrupt_ref = (err.code == "GIT_INVALID_REF");
+    }
+    LUKER_EXPECT_TRUE(caught_corrupt_ref);
+
+    // Symbolic ref cycle must throw GIT_INVALID_REF instead of silently returning nullopt.
+    write_bytes_file(git_dir / "refs" / "heads" / "main", to_bytes("ref: refs/heads/loop\n"));
+    write_bytes_file(git_dir / "refs" / "heads" / "loop", to_bytes("ref: refs/heads/main\n"));
+    bool caught_ref_loop = false;
+    try {
+        (void)resolve_head(git_dir_u8);
+    } catch (const SyncGitError& err) {
+        caught_ref_loop = (err.code == "GIT_INVALID_REF");
+    }
+    LUKER_EXPECT_TRUE(caught_ref_loop);
 }
 
 int main() {

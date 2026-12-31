@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -128,6 +129,17 @@ inline int64_t file_size_of_fp(std::FILE* fp) noexcept {
     struct stat st {};
     if (::fstat(fileno(fp), &st) != 0) return -1;
     return static_cast<int64_t>(st.st_size);
+#endif
+}
+
+inline bool fseek64_utf8(std::FILE* fp, uint64_t offset) noexcept {
+    if (fp == nullptr || offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return false;
+    }
+#if defined(_WIN32)
+    return _fseeki64(fp, static_cast<int64_t>(offset), SEEK_SET) == 0;
+#else
+    return ::fseeko(fp, static_cast<off_t>(offset), SEEK_SET) == 0;
 #endif
 }
 

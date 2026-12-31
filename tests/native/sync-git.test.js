@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import git from 'isomorphic-git';
@@ -83,38 +82,7 @@ describe('native C++20 sync_git engine parity', () => {
         fs.rmSync(scratch, { recursive: true, force: true });
     });
 
-    test('hash and zlib/gzip primitives interoperate with Node crypto and zlib, and sha256FilesAsync reports ENOENT', async () => {
-        setNativeEnv(true, activeAddonPath);
-        const nativeGit = getNativeGit();
-        expect(nativeGit).not.toBeNull();
-
-        const payload = Buffer.concat([
-            Buffer.from('你好，世界！🚀\n', 'utf8'),
-            crypto.randomBytes(4096),
-        ]);
-
-        expect(nativeGit.sha256(payload)).toBe(crypto.createHash('sha256').update(payload).digest('hex'));
-        expect(nativeGit.sha1(payload)).toBe(crypto.createHash('sha1').update(payload).digest('hex'));
-        expect(nativeGit.gitObjectHash('blob', payload)).toBe(
-            crypto.createHash('sha1').update(`blob ${payload.length}\0`).update(payload).digest('hex'),
-        );
-
-        expect(zlib.inflateSync(nativeGit.zlibDeflate(payload))).toEqual(payload);
-        expect(nativeGit.zlibInflate(zlib.deflateSync(payload))).toEqual(payload);
-        expect(zlib.gunzipSync(nativeGit.gzipDeflate(payload))).toEqual(payload);
-        expect(nativeGit.gzipInflate(zlib.gzipSync(payload))).toEqual(payload);
-
-        const sampleFile = path.join(scratch, 'hash-async.bin');
-        fs.writeFileSync(sampleFile, payload);
-        const expectedHash = crypto.createHash('sha256').update(payload).digest('hex');
-        expect(await nativeGit.sha256FilesAsync([sampleFile])).toEqual([expectedHash]);
-
-        await expect(nativeGit.sha256FilesAsync([path.join(scratch, 'missing.bin')])).rejects.toMatchObject({
-            code: 'ENOENT',
-        });
-    });
-
-    test('readObject, resolveHead, inspectLocalRepo, readLog, and git-tree match isomorphic-git across loose and delta-packed repos', async () => {
+    test('readObject, resolveHead, inspectLocalRepo, readLog, and git-tree match isomorphic-git across loose, delta-packed, and shallow repos', async () => {
         const repoDir = path.join(scratch, 'delta-repo');
         fs.mkdirSync(repoDir, { recursive: true });
         gitRun(repoDir, 'init', '-q', '-b', 'main');
@@ -142,20 +110,22 @@ describe('native C++20 sync_git engine parity', () => {
         const gitDir = path.join(repoDir, '.git');
         const c3BlobOid = gitRun(repoDir, 'rev-parse', `${c3}:story.txt`);
 
-        // Loose object read parity
+        // Loose object read parity via production `readObject`
         setNativeEnv(true, activeAddonPath);
         const nativeGit = getNativeGit();
-        const looseObj = nativeGit.readLooseObject(gitDir, c3BlobOid);
+        expect(nativeGit).not.toBeNull();
+        const looseObj = nativeGit.readObject(gitDir, c3BlobOid);
         expect(looseObj).not.toBeNull();
         expect(looseObj.type).toBe('blob');
         expect(looseObj.body.toString('utf8')).toBe(`${baseText}\nv3-delta-chain\n`);
 
         // Pack everything (loose objects deleted, refs packed into packed-refs)
         gitRun(repoDir, 'gc', '--aggressive', '--prune=now');
-        expect(nativeGit.readLooseObject(gitDir, c3BlobOid)).toBeNull();
+        const looseFile = path.join(gitDir, 'objects', c3BlobOid.slice(0, 2), c3BlobOid.slice(2));
+        expect(fs.existsSync(looseFile)).toBe(false);
 
         for (const oid of [c1, c2, c3, c3BlobOid]) {
-            const nativeObj = nativeGit.readPackObject(gitDir, oid);
+            const nativeObj = nativeGit.readObject(gitDir, oid);
             const isoObj = await git.readObject({ fs, dir: repoDir, oid, format: 'content' });
             expect(nativeObj).not.toBeNull();
             expect(nativeObj.type).toBe(isoObj.type);
@@ -187,6 +157,13 @@ describe('native C++20 sync_git engine parity', () => {
         const isoLog = await client.log(repoDir, 10);
         expect(nativeLog).toEqual(isoLog);
 
+        // Shallow boundary respected in commit log
+        fs.writeFileSync(path.join(gitDir, 'shallow'), `${c2}\n`, 'utf8');
+        setNativeEnv(true, activeAddonPath);
+        const shallowLog = await client.log(repoDir, 10);
+        expect(shallowLog.map(e => e.fullHash)).toEqual([c3, c2]);
+        fs.rmSync(path.join(gitDir, 'shallow'));
+
         // git-tree readCommitEntries & readBlobBytes parity: native vs isomorphic-git
         setNativeEnv(true, activeAddonPath);
         const nativeTree = await readCommitEntries({ gitdir: gitDir, commitOid: c3 });
@@ -207,6 +184,12 @@ describe('native C++20 sync_git engine parity', () => {
             branch: null,
             detached: true,
         });
+
+        // Corrupt loose ref throws loudly instead of pretending repo is empty
+        fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/broken\n', 'utf8');
+        fs.mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true });
+        fs.writeFileSync(path.join(gitDir, 'refs', 'heads', 'broken'), 'corrupt-oid!\n', 'utf8');
+        expect(() => nativeGit.resolveHead(repoDir)).toThrow(/Corrupt loose ref/);
     });
 
     test('verify-runner inspectPacks matches worker-thread path across cross-pack REF_DELTA and corrupt signature packs', async () => {

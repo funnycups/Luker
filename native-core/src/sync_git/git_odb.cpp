@@ -22,6 +22,7 @@ namespace {
 
 constexpr uint32_t kPackMagic = 0x5041434bu;  // "PACK"
 constexpr uint32_t kIdxMagic = 0xff744f63u;   // "\377tOc"
+constexpr size_t kInlineBodyRetainThreshold = 65536;
 
 [[noreturn]] void throw_invalid_pack(const std::string& msg = "Invalid Git pack or index") {
     throw SyncGitError("S3_PACK_INVALID", msg);
@@ -134,20 +135,80 @@ std::string trim_ascii(std::string_view s) {
     return std::string(s.substr(start, end - start));
 }
 
-// Fast lookup of an OID inside a v2 .idx buffer (supports 64-bit large offset table).
+// Validates an IDX v2 buffer and extracts sorted object offsets terminated by
+// `pack_body_end = pack_file_size - 20` so any object slice can be streamed
+// with a single bounded fseek + fread.
+std::vector<uint64_t> parse_and_validate_idx_v2_offsets(
+    std::span<const uint8_t> idx,
+    uint64_t pack_file_size,
+    const std::string& idx_path
+) {
+    if (idx.size() < 1072 || read_be32(idx, 0) != kIdxMagic || read_be32(idx, 4) != 2u) {
+        throw_invalid_pack("Corrupt pack index header at " + idx_path);
+    }
+    if (pack_file_size < 32) {
+        throw_invalid_pack("Truncated packfile associated with " + idx_path);
+    }
+    uint32_t prev_fanout = 0;
+    for (size_t i = 0; i < 256; ++i) {
+        const uint32_t cur = read_be32(idx, 8 + i * 4);
+        if (cur < prev_fanout) {
+            throw_invalid_pack("Non-monotonic fanout table in " + idx_path);
+        }
+        prev_fanout = cur;
+    }
+    const uint32_t total = prev_fanout;
+    const size_t oid_start = 1032;
+    const size_t crc_start = oid_start + static_cast<size_t>(total) * 20;
+    const size_t off_start = crc_start + static_cast<size_t>(total) * 4;
+    if (off_start + static_cast<size_t>(total) * 4 + 40 > idx.size()) {
+        throw_invalid_pack("Truncated pack index tables in " + idx_path);
+    }
+
+    const uint64_t pack_body_end = pack_file_size - 20;
+    std::vector<uint64_t> offsets;
+    offsets.reserve(static_cast<size_t>(total) + 1);
+    const size_t large_start = off_start + static_cast<size_t>(total) * 4;
+
+    for (uint32_t i = 0; i < total; ++i) {
+        const uint32_t off32 = read_be32(idx, off_start + static_cast<size_t>(i) * 4);
+        uint64_t off = 0;
+        if ((off32 & 0x80000000u) == 0) {
+            off = static_cast<uint64_t>(off32);
+        } else {
+            const size_t large_idx = static_cast<size_t>(off32 & 0x7fffffffu);
+            const size_t large_pos = large_start + large_idx * 8;
+            if (large_pos + 8 + 40 > idx.size()) {
+                throw_invalid_pack("Truncated 64-bit large offset table in " + idx_path);
+            }
+            off = read_be64(idx, large_pos);
+        }
+        if (off < 12 || off >= pack_body_end) {
+            throw_invalid_pack("Out-of-bounds pack offset in " + idx_path);
+        }
+        offsets.push_back(off);
+    }
+
+    std::sort(offsets.begin(), offsets.end());
+    for (size_t i = 1; i < offsets.size(); ++i) {
+        if (offsets[i] == offsets[i - 1]) {
+            throw_invalid_pack("Duplicate object offset in " + idx_path);
+        }
+    }
+    offsets.push_back(pack_body_end);
+    return offsets;
+}
+
+// Fast lookup of an OID inside a pre-validated v2 .idx buffer.
 std::optional<uint64_t> lookup_oid_in_idx_v2(std::span<const uint8_t> idx, const std::array<uint8_t, 20>& oid_bytes) {
-    if (idx.size() < 1072) return std::nullopt;
-    if (read_be32(idx, 0) != kIdxMagic || read_be32(idx, 4) != 2u) return std::nullopt;
     const uint32_t total = read_be32(idx, 8 + 255 * 4);
     const size_t oid_start = 1032;
     const size_t crc_start = oid_start + static_cast<size_t>(total) * 20;
     const size_t off_start = crc_start + static_cast<size_t>(total) * 4;
-    if (off_start + static_cast<size_t>(total) * 4 + 40 > idx.size()) return std::nullopt;
 
     const uint8_t first = oid_bytes[0];
     uint32_t lo = (first == 0) ? 0 : read_be32(idx, 8 + static_cast<size_t>(first - 1) * 4);
     uint32_t hi = read_be32(idx, 8 + static_cast<size_t>(first) * 4);
-    if (hi > total || lo > hi) return std::nullopt;
 
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2;
@@ -159,11 +220,7 @@ std::optional<uint64_t> lookup_oid_in_idx_v2(std::span<const uint8_t> idx, const
             }
             const size_t large_idx = static_cast<size_t>(off32 & 0x7fffffffu);
             const size_t large_start = off_start + static_cast<size_t>(total) * 4;
-            const size_t large_pos = large_start + large_idx * 8;
-            if (large_pos + 8 + 40 > idx.size()) {
-                throw_invalid_pack("Truncated 64-bit large offset table in IDX");
-            }
-            return read_be64(idx, large_pos);
+            return read_be64(idx, large_start + large_idx * 8);
         }
         if (cmp < 0) lo = mid + 1;
         else hi = mid;
@@ -175,14 +232,24 @@ GitObject read_pack_object_at_offset_impl(
     std::span<const uint8_t> pack,
     uint64_t offset,
     const ExternalObjectReader& read_external,
-    std::unordered_set<uint64_t>& visited_offsets
+    size_t depth,
+    std::unordered_set<uint64_t>& visited_offsets,
+    std::unordered_set<std::string>& visited_oids
 ) {
+    if (depth > kMaxDeltaChainDepth) {
+        throw_invalid_pack("Exceeded maximum Git pack delta chain depth");
+    }
     if (pack.size() < 32 || offset < 12 || offset >= pack.size() - 20) {
         throw_invalid_pack();
     }
     if (!visited_offsets.insert(offset).second) {
         throw_invalid_pack("Cycle detected in OFS_DELTA chain");
     }
+    struct OffsetUnvisit {
+        std::unordered_set<uint64_t>& set;
+        uint64_t off;
+        ~OffsetUnvisit() { set.erase(off); }
+    } unvisit_off{visited_offsets, offset};
 
     const size_t limit = pack.size() - 20;
     size_t p = static_cast<size_t>(offset);
@@ -204,6 +271,9 @@ GitObject read_pack_object_at_offset_impl(
         if (expected_len > std::numeric_limits<uint64_t>::max() - term) throw_invalid_pack();
         expected_len += term;
         shift += 7;
+    }
+    if (expected_len > kMaxGitObjectBytes) {
+        throw_invalid_pack("Pack object exceeds maximum allowed size");
     }
 
     uint64_t ofs_base_offset = 0;
@@ -231,7 +301,7 @@ GitObject read_pack_object_at_offset_impl(
     size_t consumed = 0;
     std::vector<uint8_t> inflated;
     try {
-        inflated = zlib_inflate_exact(pack.subspan(p, limit - p), &consumed);
+        inflated = zlib_inflate_exact(pack.subspan(p, limit - p), &consumed, static_cast<size_t>(expected_len));
     } catch (const SyncGitError&) {
         throw_invalid_pack();
     }
@@ -245,10 +315,21 @@ GitObject read_pack_object_at_offset_impl(
 
     GitObject base;
     if (kind == 6) {
-        base = read_pack_object_at_offset_impl(pack, ofs_base_offset, read_external, visited_offsets);
+        base = read_pack_object_at_offset_impl(
+            pack, ofs_base_offset, read_external, depth + 1, visited_offsets, visited_oids
+        );
     } else {
         if (!read_external) throw_invalid_pack();
-        auto maybe_base = read_external(ref_base_oid);
+        if (!visited_oids.insert(ref_base_oid).second) {
+            throw_invalid_pack("Cycle detected in REF_DELTA chain");
+        }
+        struct OidUnvisit {
+            std::unordered_set<std::string>& set;
+            const std::string& key;
+            ~OidUnvisit() { set.erase(key); }
+        } unvisit_oid{visited_oids, ref_base_oid};
+
+        auto maybe_base = read_external(ref_base_oid, depth + 1, visited_oids);
         if (!maybe_base.has_value()) throw_invalid_pack();
         if (!is_valid_object_type(maybe_base->type)
             || git_object_oid_hex(maybe_base->type, maybe_base->body) != ref_base_oid) {
@@ -260,50 +341,349 @@ GitObject read_pack_object_at_offset_impl(
     return GitObject{std::move(base.type), apply_git_delta(base.body, inflated)};
 }
 
-// Helper for reading objects inside a gitdir with in-memory pack index caching.
-struct PackPair {
-    std::string idx_path;
-    std::string pack_path;
-    std::vector<uint8_t> idx_bytes;
-    std::optional<std::vector<uint8_t>> pack_bytes;
-};
-
-class ScopedOdbCache {
-public:
-    explicit ScopedOdbCache(const std::string& git_dir) : git_dir_(git_dir) {}
-
-    std::optional<GitObject> read_object(std::string_view oid) {
-        if (!is_valid_oid_hex(oid)) return std::nullopt;
-        if (auto loose = read_loose_object(git_dir_, oid); loose.has_value()) {
-            return loose;
-        }
-        if (auto packed = read_packed(oid); packed.has_value()) {
-            return packed;
-        }
-        // Git defines 4b825dc642cb6eb9a060e54bf8d69288fbee4904 (SHA-1 of
-        // "tree 0\0") as the canonical empty tree even when not materialized
-        // on disk as a loose or packed object.
-        if (oid == "4b825dc642cb6eb9a060e54bf8d69288fbee4904") {
-            return GitObject{"tree", {}};
-        }
-        return std::nullopt;
+std::optional<std::string> resolve_ref_in_git_dir(const std::string& git_dir, const std::string& ref_name, int depth = 0) {
+    if (depth > 16) {
+        throw SyncGitError("GIT_INVALID_REF", "Symbolic ref loop or excessive indirection depth for " + ref_name);
+    }
+    if (is_valid_oid_hex(ref_name)) return ref_name;
+    if (ref_name.empty() || ref_name.find("..") != std::string::npos) {
+        throw SyncGitError("GIT_INVALID_REF", "Invalid git ref name: " + ref_name);
     }
 
-    std::optional<GitObject> read_packed(std::string_view oid) {
+    const std::string loose_path = platform::fs_path_to_utf8(
+        platform::utf8_to_fs_path(git_dir) / platform::utf8_to_fs_path(ref_name));
+    platform::FileStatInfo st{};
+    int st_err = 0;
+    if (platform::lstat_utf8(loose_path, &st, &st_err)) {
+        if (!st.is_regular) {
+            throw SyncGitError("GIT_INVALID_REF", "Loose ref is not a regular file: " + loose_path);
+        }
+        const auto bytes = read_file_bytes_raw(loose_path);
+        const std::string trimmed = trim_ascii(
+            std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        if (trimmed.rfind("ref:", 0) == 0) {
+            const std::string target = trim_ascii(std::string_view(trimmed).substr(4));
+            if (target.empty()) {
+                throw SyncGitError("GIT_INVALID_REF", "Empty symbolic ref target in " + loose_path);
+            }
+            return resolve_ref_in_git_dir(git_dir, target, depth + 1);
+        }
+        if (!is_valid_oid_hex(trimmed)) {
+            throw SyncGitError("GIT_INVALID_REF", "Corrupt loose ref content in " + loose_path);
+        }
+        return trimmed;
+    } else if (st_err != ENOENT && st_err != ENOTDIR) {
+        throw SyncGitError("EIO", "Failed to stat loose ref " + loose_path + ": " + std::strerror(st_err));
+    }
+
+    // packed-refs
+    const std::string packed_path = platform::fs_path_to_utf8(platform::utf8_to_fs_path(git_dir) / "packed-refs");
+    bool packed_nf = false;
+    const auto packed_bytes = read_file_bytes_raw(packed_path, &packed_nf);
+    if (!packed_nf) {
+        const std::string_view content(reinterpret_cast<const char*>(packed_bytes.data()), packed_bytes.size());
+        size_t pos = 0;
+        while (pos < content.size()) {
+            const size_t nl = content.find('\n', pos);
+            std::string_view line = (nl == std::string_view::npos)
+                ? content.substr(pos)
+                : content.substr(pos, nl - pos);
+            pos = (nl == std::string_view::npos) ? content.size() : (nl + 1);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (line.empty() || line[0] == '#' || line[0] == '^') continue;
+            const size_t sp = line.find(' ');
+            if (sp != 40 || !is_valid_oid_hex(line.substr(0, 40))) {
+                throw SyncGitError("GIT_INVALID_REF", "Corrupt entry in packed-refs at " + packed_path);
+            }
+            const std::string ref = trim_ascii(line.substr(sp + 1));
+            if (ref == ref_name) {
+                return std::string(line.substr(0, 40));
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+int64_t parse_signature_timestamp(std::string_view rest) noexcept {
+    const size_t lt = rest.find('<');
+    const size_t gt = rest.find('>', lt == std::string_view::npos ? 0 : lt);
+    if (lt == std::string_view::npos || gt == std::string_view::npos || gt <= lt) {
+        return 0;
+    }
+    const std::string_view tail = rest.substr(gt + 1);
+    size_t ts_start = 0;
+    while (ts_start < tail.size() && tail[ts_start] == ' ') ++ts_start;
+    size_t ts_end = ts_start;
+    if (ts_end < tail.size() && (tail[ts_end] == '-' || tail[ts_end] == '+')) ++ts_end;
+    while (ts_end < tail.size() && tail[ts_end] >= '0' && tail[ts_end] <= '9') ++ts_end;
+    if (ts_end <= ts_start) return 0;
+    try {
+        return std::stoll(std::string(tail.substr(ts_start, ts_end - ts_start)));
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::unordered_set<std::string> read_shallow_commits(const std::string& git_dir) {
+    std::unordered_set<std::string> shallow;
+    const std::string shallow_path = platform::fs_path_to_utf8(platform::utf8_to_fs_path(git_dir) / "shallow");
+    bool nf = false;
+    const auto bytes = read_file_bytes_raw(shallow_path, &nf);
+    if (nf) return shallow;
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t nl = text.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? text.size() : (nl + 1);
+        const std::string trimmed = trim_ascii(line);
+        if (trimmed.empty()) continue;
+        if (!is_valid_oid_hex(trimmed)) {
+            throw SyncGitError("GIT_INVALID_REF", "Corrupt OID in shallow file: " + shallow_path);
+        }
+        shallow.insert(trimmed);
+    }
+    return shallow;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// ScopedOdbCache implementation (streaming pack slices by offset)
+// ---------------------------------------------------------------------------
+
+struct ScopedOdbCache::Impl {
+    struct PackPair {
+        std::string idx_path;
+        std::string pack_path;
+        std::vector<uint8_t> idx_bytes;
+        std::vector<uint64_t> sorted_offsets;
+        std::FILE* fp = nullptr;
+
+        PackPair() = default;
+        PackPair(
+            std::string ip,
+            std::string pp,
+            std::vector<uint8_t> ib,
+            std::vector<uint64_t> so
+        ) : idx_path(std::move(ip)),
+            pack_path(std::move(pp)),
+            idx_bytes(std::move(ib)),
+            sorted_offsets(std::move(so)) {}
+
+        PackPair(const PackPair&) = delete;
+        PackPair& operator=(const PackPair&) = delete;
+        PackPair(PackPair&& other) noexcept
+            : idx_path(std::move(other.idx_path)),
+              pack_path(std::move(other.pack_path)),
+              idx_bytes(std::move(other.idx_bytes)),
+              sorted_offsets(std::move(other.sorted_offsets)),
+              fp(other.fp) {
+            other.fp = nullptr;
+        }
+        PackPair& operator=(PackPair&& other) noexcept {
+            if (this != &other) {
+                if (fp != nullptr) std::fclose(fp);
+                idx_path = std::move(other.idx_path);
+                pack_path = std::move(other.pack_path);
+                idx_bytes = std::move(other.idx_bytes);
+                sorted_offsets = std::move(other.sorted_offsets);
+                fp = other.fp;
+                other.fp = nullptr;
+            }
+            return *this;
+        }
+        ~PackPair() {
+            if (fp != nullptr) {
+                std::fclose(fp);
+                fp = nullptr;
+            }
+        }
+    };
+
+    std::string git_dir;
+    bool packs_loaded = false;
+    std::vector<PackPair> packs;
+
+    explicit Impl(std::string dir) : git_dir(std::move(dir)) {}
+
+    void ensure_packs_loaded() {
+        if (packs_loaded) return;
+        packs_loaded = true;
+        const fs::path pack_dir = platform::utf8_to_fs_path(git_dir) / "objects" / "pack";
+        std::error_code ec;
+        if (!fs::exists(pack_dir, ec) || !fs::is_directory(pack_dir, ec)) return;
+        std::vector<std::string> idx_files;
+        for (const auto& entry : fs::directory_iterator(pack_dir, ec)) {
+            if (ec) {
+                throw SyncGitError("EIO", "Failed iterating pack directory: " + ec.message());
+            }
+            if (entry.path().extension() == ".idx") {
+                idx_files.push_back(platform::fs_path_to_utf8(entry.path()));
+            }
+        }
+        std::sort(idx_files.begin(), idx_files.end());
+        for (const auto& idx_path : idx_files) {
+            std::string pack_path = idx_path.substr(0, idx_path.size() - 4) + ".pack";
+            platform::FileStatInfo pack_st{};
+            int pack_err = 0;
+            if (!platform::lstat_utf8(pack_path, &pack_st, &pack_err)) {
+                if (pack_err == ENOENT) continue;
+                throw SyncGitError("EIO", "Failed stating packfile " + pack_path + ": " + std::strerror(pack_err));
+            }
+            if (!pack_st.is_regular || pack_st.size < 32) {
+                throw_invalid_pack("Invalid or truncated packfile " + pack_path);
+            }
+            bool nf = false;
+            auto idx_bytes = read_file_bytes_raw(idx_path, &nf);
+            if (nf) continue;
+            auto sorted_offsets = parse_and_validate_idx_v2_offsets(
+                idx_bytes, static_cast<uint64_t>(pack_st.size), idx_path);
+            packs.emplace_back(idx_path, std::move(pack_path), std::move(idx_bytes), std::move(sorted_offsets));
+        }
+    }
+
+    GitObject read_pack_slice(
+        PackPair& pair,
+        uint64_t offset,
+        size_t depth,
+        std::unordered_set<std::string>& visited_oids
+    ) {
+        if (depth > kMaxDeltaChainDepth) {
+            throw_invalid_pack("Exceeded maximum Git pack delta chain depth");
+        }
+        const auto it = std::lower_bound(pair.sorted_offsets.begin(), pair.sorted_offsets.end(), offset);
+        if (it == pair.sorted_offsets.end() || *it != offset || (it + 1) == pair.sorted_offsets.end()) {
+            throw_invalid_pack("Pack delta offset does not match an indexed object boundary");
+        }
+        const uint64_t next_offset = *(it + 1);
+        const uint64_t raw_len = next_offset - offset;
+        if (raw_len == 0 || raw_len > kMaxGitObjectBytes + 16ULL * 1024ULL * 1024ULL) {
+            throw_invalid_pack("Invalid compressed pack entry slice size");
+        }
+
+        if (pair.fp == nullptr) {
+            pair.fp = platform::fopen_utf8(pair.pack_path, "rb");
+            if (pair.fp == nullptr) {
+                throw SyncGitError("EIO", "Failed to open packfile " + pair.pack_path + ": " + std::strerror(errno));
+            }
+        }
+        if (!platform::fseek64_utf8(pair.fp, offset)) {
+            throw SyncGitError("EIO", "Failed seeking packfile " + pair.pack_path);
+        }
+
+        std::vector<uint8_t> slice(static_cast<size_t>(raw_len));
+        const size_t n = std::fread(slice.data(), 1, slice.size(), pair.fp);
+        if (n != slice.size()) {
+            if (std::ferror(pair.fp)) {
+                throw SyncGitError("EIO", "Failed reading packfile " + pair.pack_path);
+            }
+            throw_invalid_pack("Unexpected EOF reading packfile " + pair.pack_path);
+        }
+
+        size_t p = 0;
+        auto read_byte = [&]() -> uint8_t {
+            if (p >= slice.size()) throw_invalid_pack();
+            return slice[p++];
+        };
+
+        uint8_t b = read_byte();
+        const uint8_t kind = static_cast<uint8_t>((b >> 4) & 7u);
+        uint64_t expected_len = static_cast<uint64_t>(b & 15u);
+        unsigned shift = 4;
+        while ((b & 128u) != 0) {
+            if (shift >= 64) throw_invalid_pack();
+            b = read_byte();
+            const uint64_t part = static_cast<uint64_t>(b & 127u);
+            if (part > (std::numeric_limits<uint64_t>::max() >> shift)) throw_invalid_pack();
+            const uint64_t term = part << shift;
+            if (expected_len > std::numeric_limits<uint64_t>::max() - term) throw_invalid_pack();
+            expected_len += term;
+            shift += 7;
+        }
+        if (expected_len > kMaxGitObjectBytes) {
+            throw_invalid_pack("Packed object exceeds maximum allowed size");
+        }
+
+        uint64_t ofs_base_offset = 0;
+        std::string ref_base_oid;
+        if (kind == 6) {
+            b = read_byte();
+            uint64_t distance = static_cast<uint64_t>(b & 127u);
+            while ((b & 128u) != 0) {
+                b = read_byte();
+                if (distance >= (std::numeric_limits<uint64_t>::max() / 128u) - 1u) throw_invalid_pack();
+                distance = (distance + 1u) * 128u + static_cast<uint64_t>(b & 127u);
+            }
+            if (distance == 0 || distance > offset || (offset - distance) < 12) {
+                throw_invalid_pack();
+            }
+            ofs_base_offset = offset - distance;
+        } else if (kind == 7) {
+            if (p + 20 > slice.size()) throw_invalid_pack();
+            ref_base_oid = bytes_to_hex(std::span<const uint8_t>(slice).subspan(p, 20));
+            p += 20;
+        } else if (pack_kind_to_type(kind) == nullptr) {
+            throw_invalid_pack();
+        }
+
+        size_t consumed = 0;
+        std::vector<uint8_t> inflated;
+        try {
+            inflated = zlib_inflate_exact(
+                std::span<const uint8_t>(slice).subspan(p),
+                &consumed,
+                static_cast<size_t>(expected_len)
+            );
+        } catch (const SyncGitError&) {
+            throw_invalid_pack();
+        }
+        if (consumed == 0 || p + consumed != slice.size() || inflated.size() != expected_len) {
+            throw_invalid_pack();
+        }
+
+        if (const char* direct_type = pack_kind_to_type(kind)) {
+            return GitObject{direct_type, std::move(inflated)};
+        }
+
+        GitObject base;
+        if (kind == 6) {
+            base = read_pack_slice(pair, ofs_base_offset, depth + 1, visited_oids);
+        } else {
+            if (!visited_oids.insert(ref_base_oid).second) {
+                throw_invalid_pack("Cycle detected in REF_DELTA chain");
+            }
+            struct OidUnvisit {
+                std::unordered_set<std::string>& set;
+                const std::string& key;
+                ~OidUnvisit() { set.erase(key); }
+            } unvisit{visited_oids, ref_base_oid};
+
+            auto maybe_base = read_object_bounded(ref_base_oid, depth + 1, visited_oids);
+            if (!maybe_base.has_value()) {
+                throw_invalid_pack("Missing REF_DELTA base object " + ref_base_oid);
+            }
+            base = std::move(*maybe_base);
+        }
+
+        return GitObject{std::move(base.type), apply_git_delta(base.body, inflated)};
+    }
+
+    std::optional<GitObject> read_packed_bounded(
+        std::string_view oid,
+        size_t depth,
+        std::unordered_set<std::string>& visited_oids
+    ) {
+        if (depth > kMaxDeltaChainDepth) {
+            throw_invalid_pack("Exceeded maximum Git pack delta chain depth");
+        }
         std::array<uint8_t, 20> oid_bytes{};
         if (!hex_to_bytes_20(oid, &oid_bytes)) return std::nullopt;
         ensure_packs_loaded();
-        for (auto& pair : packs_) {
+        for (auto& pair : packs) {
             const auto maybe_offset = lookup_oid_in_idx_v2(pair.idx_bytes, oid_bytes);
             if (!maybe_offset.has_value()) continue;
-            if (!pair.pack_bytes.has_value()) {
-                pair.pack_bytes = read_file_bytes_raw(pair.pack_path);
-            }
-            ExternalObjectReader ext = [this](const std::string& base_oid) -> std::optional<GitObject> {
-                return this->read_object(base_oid);
-            };
-            std::unordered_set<uint64_t> visited;
-            GitObject obj = read_pack_object_at_offset_impl(*pair.pack_bytes, *maybe_offset, ext, visited);
+            GitObject obj = read_pack_slice(pair, *maybe_offset, depth, visited_oids);
             if (git_object_oid_hex(obj.type, obj.body) != oid) {
                 throw SyncGitError("GIT_CORRUPT_OBJECT", "Packed object OID mismatch for " + std::string(oid));
             }
@@ -312,75 +692,52 @@ public:
         return std::nullopt;
     }
 
-private:
-    void ensure_packs_loaded() {
-        if (packs_loaded_) return;
-        packs_loaded_ = true;
-        const fs::path pack_dir = platform::utf8_to_fs_path(git_dir_) / "objects" / "pack";
-        std::error_code ec;
-        if (!fs::exists(pack_dir, ec) || !fs::is_directory(pack_dir, ec)) return;
-        std::vector<std::string> idx_files;
-        for (const auto& entry : fs::directory_iterator(pack_dir, ec)) {
-            if (ec) break;
-            if (entry.path().extension() == ".idx") {
-                idx_files.push_back(platform::fs_path_to_utf8(entry.path()));
-            }
+    std::optional<GitObject> read_object_bounded(
+        std::string_view oid,
+        size_t depth,
+        std::unordered_set<std::string>& visited_oids
+    ) {
+        if (depth > kMaxDeltaChainDepth) {
+            throw_invalid_pack("Exceeded maximum Git pack delta chain depth");
         }
-        std::sort(idx_files.begin(), idx_files.end());
-        for (const auto& idx_path : idx_files) {
-            std::string pack_path = idx_path.substr(0, idx_path.size() - 4) + ".pack";
-            if (!fs::exists(platform::utf8_to_fs_path(pack_path), ec)) continue;
-            bool nf = false;
-            auto idx_bytes = read_file_bytes_raw(idx_path, &nf);
-            if (nf || idx_bytes.size() < 1072) continue;
-            packs_.push_back(PackPair{idx_path, std::move(pack_path), std::move(idx_bytes), std::nullopt});
+        if (!is_valid_oid_hex(oid)) return std::nullopt;
+        if (auto loose = read_loose_object(git_dir, oid); loose.has_value()) {
+            return loose;
         }
+        if (auto packed = read_packed_bounded(oid, depth, visited_oids); packed.has_value()) {
+            return packed;
+        }
+        if (oid == "4b825dc642cb6eb9a060e54bf8d69288fbee4904") {
+            return GitObject{"tree", {}};
+        }
+        return std::nullopt;
     }
-
-    std::string git_dir_;
-    bool packs_loaded_ = false;
-    std::vector<PackPair> packs_;
 };
 
-std::optional<std::string> resolve_ref_in_git_dir(const std::string& git_dir, const std::string& ref_name, int depth = 0) {
-    if (depth > 16) return std::nullopt;
-    if (is_valid_oid_hex(ref_name)) return ref_name;
+ScopedOdbCache::ScopedOdbCache(std::string git_dir)
+    : impl_(std::make_unique<Impl>(std::move(git_dir))) {}
 
-    // Loose ref file
-    const fs::path loose = platform::utf8_to_fs_path(git_dir) / platform::utf8_to_fs_path(ref_name);
-    std::error_code ec;
-    if (fs::is_regular_file(loose, ec)) {
-        std::ifstream in(loose);
-        std::string line;
-        if (std::getline(in, line)) {
-            const std::string trimmed = trim_ascii(line);
-            if (trimmed.rfind("ref:", 0) == 0) {
-                return resolve_ref_in_git_dir(git_dir, trim_ascii(trimmed.substr(4)), depth + 1);
-            }
-            if (is_valid_oid_hex(trimmed)) return trimmed;
-        }
-    }
+ScopedOdbCache::~ScopedOdbCache() = default;
 
-    // packed-refs
-    const fs::path packed = platform::utf8_to_fs_path(git_dir) / "packed-refs";
-    if (fs::is_regular_file(packed, ec)) {
-        std::ifstream in(packed);
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#' || line[0] == '^') continue;
-            const size_t sp = line.find(' ');
-            if (sp == std::string::npos || sp != 40) continue;
-            const std::string oid = line.substr(0, 40);
-            const std::string ref = trim_ascii(line.substr(sp + 1));
-            if (ref == ref_name && is_valid_oid_hex(oid)) {
-                return oid;
-            }
-        }
-    }
-    return std::nullopt;
+std::optional<GitObject> ScopedOdbCache::read_object(std::string_view oid) {
+    std::unordered_set<std::string> visited;
+    if (is_valid_oid_hex(oid)) visited.emplace(oid);
+    return impl_->read_object_bounded(oid, 0, visited);
 }
 
-}  // namespace
+std::optional<GitObject> ScopedOdbCache::read_packed(std::string_view oid) {
+    std::unordered_set<std::string> visited;
+    if (is_valid_oid_hex(oid)) visited.emplace(oid);
+    return impl_->read_packed_bounded(oid, 0, visited);
+}
+
+std::optional<GitObject> ScopedOdbCache::read_object_bounded(
+    std::string_view oid,
+    size_t depth,
+    std::unordered_set<std::string>& visited_oids
+) {
+    return impl_->read_object_bounded(oid, depth, visited_oids);
+}
 
 // ---------------------------------------------------------------------------
 // Public API implementations
@@ -393,9 +750,9 @@ GitObject parse_loose_object_bytes(std::span<const uint8_t> compressed, std::str
     size_t consumed = 0;
     std::vector<uint8_t> inflated;
     try {
-        inflated = zlib_inflate_exact(compressed, &consumed);
+        inflated = zlib_inflate_exact(compressed, &consumed, kMaxGitObjectBytes);
     } catch (const SyncGitError&) {
-        throw_invalid_pack("Corrupt zlib stream in loose object");
+        throw_invalid_pack("Corrupt or oversized zlib stream in loose object");
     }
     if (consumed != compressed.size()) {
         throw_invalid_pack("Trailing bytes after loose object zlib stream");
@@ -407,7 +764,6 @@ GitObject parse_loose_object_bytes(std::span<const uint8_t> compressed, std::str
     }
     const size_t nul = static_cast<size_t>(nul_it - inflated.begin());
 
-    // Reject any high-bit or non-ASCII characters in the header.
     for (size_t i = 0; i < nul; ++i) {
         if (inflated[i] >= 0x80u) {
             throw_invalid_pack("High-bit byte in loose object header");
@@ -422,7 +778,9 @@ GitObject parse_loose_object_bytes(std::span<const uint8_t> compressed, std::str
     const std::string_view type = header.substr(0, space);
     const std::string_view size_str = header.substr(space + 1);
     uint64_t declared_size = 0;
-    if (!is_valid_object_type(type) || !parse_canonical_decimal(size_str, &declared_size)) {
+    if (!is_valid_object_type(type)
+        || !parse_canonical_decimal(size_str, &declared_size)
+        || declared_size > kMaxGitObjectBytes) {
         throw_invalid_pack("Invalid type or size in loose object header");
     }
 
@@ -486,7 +844,9 @@ std::vector<uint8_t> apply_git_delta(std::span<const uint8_t> base, std::span<co
     const uint64_t base_len = read_size();
     if (base_len != base.size()) throw_invalid_pack();
     const uint64_t target_len = read_size();
-    if (target_len > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) throw_invalid_pack();
+    if (target_len > kMaxGitObjectBytes) {
+        throw_invalid_pack("Delta target exceeds maximum Git object size");
+    }
 
     std::vector<uint8_t> out;
     out.reserve(static_cast<size_t>(target_len));
@@ -502,7 +862,6 @@ std::vector<uint8_t> apply_git_delta(std::span<const uint8_t> base, std::span<co
             for (unsigned i = 0; i < 3; ++i) {
                 if ((op & (16u << i)) != 0) count |= static_cast<uint64_t>(read_byte()) << (8u * i);
             }
-            // Git delta copy length zero encodes 64 KiB, not an empty copy.
             if (count == 0) count = 0x10000u;
             if (offset > base.size() || count > base.size() - offset) throw_invalid_pack();
             if (count > target_len - out.size()) throw_invalid_pack();
@@ -544,10 +903,14 @@ PackInspection inspect_pack_buffer(
     const uint32_t count = read_be32(pack, 8);
     struct RawEntry {
         uint64_t offset = 0;
+        uint64_t zlib_offset = 0;
         uint64_t end = 0;
+        uint64_t expected_len = 0;
         uint32_t crc = 0;
         uint8_t kind = 0;
         int64_t base_index = -1;
+        size_t chain_depth = 0;
+        bool body_evicted = false;
         std::string ref_base_oid;
         std::vector<uint8_t> data;
         std::string type;
@@ -565,6 +928,7 @@ PackInspection inspect_pack_buffer(
         std::vector<uint8_t> body;
         bool owned = false;
         size_t entry_index = 0;
+        size_t chain_depth = 0;
     };
     std::unordered_map<std::string, ResolvedRef> resolved;
     resolved.reserve(count);
@@ -591,6 +955,9 @@ PackInspection inspect_pack_buffer(
             expected_len += term;
             shift += 7;
         }
+        if (expected_len > kMaxGitObjectBytes) {
+            throw_invalid_pack("Pack object exceeds maximum allowed size");
+        }
 
         int64_t base_idx = -1;
         std::string ref_base;
@@ -614,10 +981,11 @@ PackInspection inspect_pack_buffer(
             throw_invalid_pack();
         }
 
+        const uint64_t zlib_off = static_cast<uint64_t>(p);
         size_t consumed = 0;
         std::vector<uint8_t> inflated;
         try {
-            inflated = zlib_inflate_exact(pack.subspan(p, limit - p), &consumed);
+            inflated = zlib_inflate_exact(pack.subspan(p, limit - p), &consumed, static_cast<size_t>(expected_len));
         } catch (const SyncGitError&) {
             throw_invalid_pack();
         }
@@ -628,7 +996,9 @@ PackInspection inspect_pack_buffer(
 
         RawEntry entry;
         entry.offset = offset;
+        entry.zlib_offset = zlib_off;
         entry.end = static_cast<uint64_t>(p);
+        entry.expected_len = expected_len;
         entry.crc = ieee_crc32(pack.subspan(static_cast<size_t>(offset), static_cast<size_t>(entry.end - offset)));
         entry.kind = kind;
         entry.base_index = base_idx;
@@ -637,9 +1007,13 @@ PackInspection inspect_pack_buffer(
         const size_t idx = entries.size();
         if (const char* direct_type = pack_kind_to_type(kind)) {
             entry.type = direct_type;
-            entry.body = std::move(inflated);
-            entry.oid = git_object_oid_hex(entry.type, entry.body);
-            resolved.emplace(entry.oid, ResolvedRef{{}, {}, false, idx});
+            entry.oid = git_object_oid_hex(entry.type, inflated);
+            if (!include_bodies && inflated.size() > kInlineBodyRetainThreshold) {
+                entry.body_evicted = true;
+            } else {
+                entry.body = std::move(inflated);
+            }
+            resolved.emplace(entry.oid, ResolvedRef{{}, {}, false, idx, 0});
         } else {
             entry.data = std::move(inflated);
         }
@@ -655,6 +1029,23 @@ PackInspection inspect_pack_buffer(
         if (entries[i].oid.empty()) pending.push_back(i);
     }
 
+    // Re-materializes an evicted direct entry body on demand if a later delta
+    // happens to reference a >64 KiB base object when `include_bodies == false`.
+    auto materialize_entry_body = [&](size_t entry_idx) -> const std::vector<uint8_t>& {
+        RawEntry& e = entries[entry_idx];
+        if (!e.body_evicted) {
+            return e.body;
+        }
+        size_t consumed = 0;
+        e.body = zlib_inflate_exact(
+            pack.subspan(static_cast<size_t>(e.zlib_offset), static_cast<size_t>(e.end - e.zlib_offset)),
+            &consumed,
+            static_cast<size_t>(e.expected_len)
+        );
+        e.body_evicted = false;
+        return e.body;
+    };
+
     std::unordered_set<std::string> unavailable;
     while (!pending.empty()) {
         bool progress = false;
@@ -665,13 +1056,16 @@ PackInspection inspect_pack_buffer(
             RawEntry& entry = entries[idx];
             std::string base_type;
             std::span<const uint8_t> base_body;
+            size_t base_depth = 0;
             bool ready = false;
 
             if (entry.kind == 6) {
-                const RawEntry& base = entries[static_cast<size_t>(entry.base_index)];
-                if (!base.oid.empty()) {
-                    base_type = base.type;
-                    base_body = base.body;
+                const size_t b_idx = static_cast<size_t>(entry.base_index);
+                if (!entries[b_idx].oid.empty()) {
+                    const auto& body_ref = materialize_entry_body(b_idx);
+                    base_type = entries[b_idx].type;
+                    base_body = body_ref;
+                    base_depth = entries[b_idx].chain_depth;
                     ready = true;
                 }
             } else {
@@ -680,10 +1074,12 @@ PackInspection inspect_pack_buffer(
                     if (it->second.owned) {
                         base_type = it->second.type;
                         base_body = it->second.body;
+                        base_depth = it->second.chain_depth;
                     } else {
-                        const RawEntry& base = entries[it->second.entry_index];
-                        base_type = base.type;
-                        base_body = base.body;
+                        const auto& body_ref = materialize_entry_body(it->second.entry_index);
+                        base_type = entries[it->second.entry_index].type;
+                        base_body = body_ref;
+                        base_depth = entries[it->second.entry_index].chain_depth;
                     }
                     ready = true;
                 }
@@ -694,12 +1090,16 @@ PackInspection inspect_pack_buffer(
                 continue;
             }
 
+            if (base_depth + 1 > kMaxDeltaChainDepth) {
+                throw_invalid_pack("Pack delta chain exceeds maximum depth");
+            }
+            entry.chain_depth = base_depth + 1;
             entry.type = std::move(base_type);
             entry.body = apply_git_delta(base_body, entry.data);
             entry.data.clear();
             entry.data.shrink_to_fit();
             entry.oid = git_object_oid_hex(entry.type, entry.body);
-            resolved.emplace(entry.oid, ResolvedRef{{}, {}, false, idx});
+            resolved.emplace(entry.oid, ResolvedRef{{}, {}, false, idx, entry.chain_depth});
             progress = true;
         }
 
@@ -715,7 +1115,8 @@ PackInspection inspect_pack_buffer(
 
             std::optional<GitObject> ext;
             try {
-                ext = read_external(entry.ref_base_oid);
+                std::unordered_set<std::string> visited_oids{entry.ref_base_oid};
+                ext = read_external(entry.ref_base_oid, 1, visited_oids);
             } catch (const SyncGitError& err) {
                 if (err.code == "UNSAFE_WORKDIR_PATH") throw;
                 unavailable.insert(entry.ref_base_oid);
@@ -733,7 +1134,7 @@ PackInspection inspect_pack_buffer(
                 || git_object_oid_hex(ext->type, ext->body) != entry.ref_base_oid) {
                 throw_invalid_pack();
             }
-            resolved.emplace(entry.ref_base_oid, ResolvedRef{std::move(ext->type), std::move(ext->body), true, 0});
+            resolved.emplace(entry.ref_base_oid, ResolvedRef{std::move(ext->type), std::move(ext->body), true, 0, 0});
             progress = true;
         }
 
@@ -761,10 +1162,14 @@ PackInspection inspect_pack_buffer(
 GitObject read_pack_object_at_offset(
     std::span<const uint8_t> pack,
     uint64_t offset,
-    const ExternalObjectReader& read_external
+    const ExternalObjectReader& read_external,
+    size_t depth,
+    std::unordered_set<std::string>* visited_oids
 ) {
-    std::unordered_set<uint64_t> visited;
-    return read_pack_object_at_offset_impl(pack, offset, read_external, visited);
+    std::unordered_set<uint64_t> visited_offsets;
+    std::unordered_set<std::string> local_visited_oids;
+    auto& active_visited_oids = (visited_oids != nullptr) ? *visited_oids : local_visited_oids;
+    return read_pack_object_at_offset_impl(pack, offset, read_external, depth, visited_offsets, active_visited_oids);
 }
 
 void validate_pack_index(
@@ -873,7 +1278,6 @@ std::vector<uint8_t> build_pack_index_v2(const PackInspection& inspection) {
         return std::memcmp(a.oid_bytes.data(), b.oid_bytes.data(), 20) < 0;
     });
 
-    // Reject duplicate OIDs inside a single pack.
     for (size_t i = 1; i < rows.size(); ++i) {
         if (rows[i].oid_bytes == rows[i - 1].oid_bytes) {
             throw_invalid_pack("Duplicate object OID in pack");
@@ -977,6 +1381,7 @@ ParsedCommit parse_commit_object(std::string_view oid, std::span<const uint8_t> 
         commit.message = std::string(text.substr(sep + 2));
     }
 
+    bool has_committer = false;
     size_t pos = 0;
     while (pos <= header.size()) {
         const size_t nl = header.find('\n', pos);
@@ -994,23 +1399,17 @@ ParsedCommit parse_commit_object(std::string_view oid, std::span<const uint8_t> 
             if (lt != std::string_view::npos && gt != std::string_view::npos && gt > lt) {
                 commit.author_name = trim_ascii(rest.substr(0, lt));
                 commit.author_email = std::string(rest.substr(lt + 1, gt - lt - 1));
-                const std::string_view tail = rest.substr(gt + 1);
-                size_t ts_start = 0;
-                while (ts_start < tail.size() && tail[ts_start] == ' ') ++ts_start;
-                size_t ts_end = ts_start;
-                if (ts_end < tail.size() && (tail[ts_end] == '-' || tail[ts_end] == '+')) ++ts_end;
-                while (ts_end < tail.size() && tail[ts_end] >= '0' && tail[ts_end] <= '9') ++ts_end;
-                if (ts_end > ts_start) {
-                    try {
-                        commit.author_timestamp = std::stoll(std::string(tail.substr(ts_start, ts_end - ts_start)));
-                    } catch (...) {
-                        commit.author_timestamp = 0;
-                    }
-                }
+                commit.author_timestamp = parse_signature_timestamp(rest);
             }
+        } else if (line.rfind("committer ", 0) == 0) {
+            commit.committer_timestamp = parse_signature_timestamp(line.substr(10));
+            has_committer = true;
         }
         if (nl == std::string_view::npos) break;
         pos = nl + 1;
+    }
+    if (!has_committer) {
+        commit.committer_timestamp = commit.author_timestamp;
     }
     return commit;
 }
@@ -1115,9 +1514,19 @@ std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir) {
     const fs::path base = platform::utf8_to_fs_path(repo_or_git_dir);
     if (!fs::exists(base, ec)) return std::nullopt;
 
+    auto is_valid_git_dir_layout = [&](const fs::path& candidate) -> bool {
+        std::error_code layout_ec;
+        return fs::is_directory(candidate, layout_ec)
+            && fs::is_regular_file(candidate / "HEAD", layout_ec)
+            && fs::is_directory(candidate / "objects", layout_ec);
+    };
+
     const fs::path dot_git = base / ".git";
     if (fs::is_directory(dot_git, ec)) {
-        return platform::fs_path_to_utf8(dot_git);
+        if (is_valid_git_dir_layout(dot_git)) {
+            return platform::fs_path_to_utf8(dot_git);
+        }
+        return std::nullopt;
     }
     if (fs::is_regular_file(dot_git, ec)) {
         std::ifstream in(dot_git);
@@ -1130,15 +1539,14 @@ std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir) {
                 if (resolved.is_relative()) {
                     resolved = (base / resolved).lexically_normal();
                 }
-                if (fs::is_directory(resolved, ec)) {
+                if (is_valid_git_dir_layout(resolved)) {
                     return platform::fs_path_to_utf8(resolved);
                 }
             }
         }
     }
 
-    // Bare repository or direct gitdir path
-    if (fs::is_regular_file(base / "HEAD", ec) && fs::is_directory(base / "objects", ec)) {
+    if (is_valid_git_dir_layout(base)) {
         return platform::fs_path_to_utf8(base);
     }
     return std::nullopt;
@@ -1149,14 +1557,19 @@ HeadResolution resolve_head(const std::string& repo_or_git_dir) {
     const auto git_dir = locate_git_dir(repo_or_git_dir);
     if (!git_dir.has_value()) return res;
 
-    const fs::path head_file = platform::utf8_to_fs_path(*git_dir) / "HEAD";
-    std::ifstream in(head_file);
-    std::string line;
-    if (!std::getline(in, line)) return res;
+    const std::string head_path = platform::fs_path_to_utf8(platform::utf8_to_fs_path(*git_dir) / "HEAD");
+    const auto head_bytes = read_file_bytes_raw(head_path);
+    const std::string trimmed = trim_ascii(
+        std::string_view(reinterpret_cast<const char*>(head_bytes.data()), head_bytes.size()));
+    if (trimmed.empty()) {
+        throw SyncGitError("GIT_INVALID_REF", "Empty HEAD file in " + *git_dir);
+    }
 
-    const std::string trimmed = trim_ascii(line);
     if (trimmed.rfind("ref:", 0) == 0) {
-        const std::string target_ref = trim_ascii(trimmed.substr(4));
+        const std::string target_ref = trim_ascii(std::string_view(trimmed).substr(4));
+        if (target_ref.empty()) {
+            throw SyncGitError("GIT_INVALID_REF", "Empty symbolic HEAD target in " + *git_dir);
+        }
         res.ref = target_ref;
         res.detached = false;
         static constexpr std::string_view kHeadsPrefix = "refs/heads/";
@@ -1167,6 +1580,8 @@ HeadResolution resolve_head(const std::string& repo_or_git_dir) {
     } else if (is_valid_oid_hex(trimmed)) {
         res.oid = trimmed;
         res.detached = true;
+    } else {
+        throw SyncGitError("GIT_INVALID_REF", "Corrupt HEAD content in " + *git_dir);
     }
     return res;
 }
@@ -1186,9 +1601,10 @@ LocalRepoInspection inspect_local_repo(const std::string& repo_dir) {
 
     if (head.oid.has_value()) {
         const auto obj = read_git_object(*git_dir, *head.oid);
-        if (obj.has_value() && obj->type == "commit") {
-            info.head_commit = parse_commit_object(*head.oid, obj->body);
+        if (!obj.has_value() || obj->type != "commit") {
+            throw SyncGitError("GIT_CORRUPT_OBJECT", "HEAD OID does not point to a valid commit: " + *head.oid);
         }
+        info.head_commit = parse_commit_object(*head.oid, obj->body);
     }
     return info;
 }
@@ -1201,15 +1617,17 @@ std::vector<ParsedCommit> read_commit_log(const std::string& repo_dir, size_t ma
     const auto head = resolve_head(*git_dir);
     if (!head.oid.has_value()) return result;
 
+    const auto shallow_commits = read_shallow_commits(*git_dir);
     ScopedOdbCache odb(*git_dir);
+
     struct QueueItem {
-        int64_t timestamp;
+        int64_t committer_ts;
         uint64_t seq;
         ParsedCommit commit;
     };
     struct Cmp {
         bool operator()(const QueueItem& a, const QueueItem& b) const noexcept {
-            if (a.timestamp != b.timestamp) return a.timestamp < b.timestamp;
+            if (a.committer_ts != b.committer_ts) return a.committer_ts < b.committer_ts;
             return a.seq > b.seq;
         }
     };
@@ -1221,9 +1639,15 @@ std::vector<ParsedCommit> read_commit_log(const std::string& repo_dir, size_t ma
     auto enqueue = [&](const std::string& oid) {
         if (!visited.insert(oid).second) return;
         const auto obj = odb.read_object(oid);
-        if (!obj.has_value() || obj->type != "commit") return;
+        if (!obj.has_value()) {
+            throw SyncGitError("NotFoundError", "Could not find commit object " + oid);
+        }
+        if (obj->type != "commit") {
+            throw SyncGitError("GIT_CORRUPT_OBJECT", "Expected commit object for " + oid + ", got " + obj->type);
+        }
         ParsedCommit c = parse_commit_object(oid, obj->body);
-        pq.push(QueueItem{c.author_timestamp, seq++, std::move(c)});
+        const int64_t ts = c.committer_timestamp;
+        pq.push(QueueItem{ts, seq++, std::move(c)});
     };
 
     enqueue(*head.oid);
@@ -1231,8 +1655,10 @@ std::vector<ParsedCommit> read_commit_log(const std::string& repo_dir, size_t ma
         if (max_count > 0 && result.size() >= max_count) break;
         QueueItem top = std::move(const_cast<QueueItem&>(pq.top()));
         pq.pop();
-        for (const auto& parent : top.commit.parents) {
-            enqueue(parent);
+        if (!shallow_commits.contains(top.commit.oid)) {
+            for (const auto& parent : top.commit.parents) {
+                enqueue(parent);
+            }
         }
         result.push_back(std::move(top.commit));
     }

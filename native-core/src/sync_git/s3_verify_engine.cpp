@@ -307,11 +307,18 @@ S3InspectPacksResult s3_inspect_packs(
             std::unordered_set<std::string> external_pack_deps;
             std::unordered_map<std::string, std::string> external_loose_deps;
 
-            ExternalObjectReader read_external = [&](const std::string& oid) -> std::optional<GitObject> {
+            ExternalObjectReader read_external = [&](
+                const std::string& oid,
+                size_t depth,
+                std::unordered_set<std::string>& visited_oids
+            ) -> std::optional<GitObject> {
+                if (depth > kMaxDeltaChainDepth) fail_pack();
                 const auto loc_it = lookup.find(oid);
                 if (loc_it != lookup.end()) {
                     const auto base_pack = read_safe_bytes(paths, loc_it->second.pack_file);
-                    GitObject obj = read_pack_object_at_offset(base_pack, loc_it->second.offset, read_external);
+                    GitObject obj = read_pack_object_at_offset(
+                        base_pack, loc_it->second.offset, read_external, depth, &visited_oids
+                    );
                     if (git_object_oid_hex(obj.type, obj.body) != oid) fail_pack();
                     external_pack_deps.insert(platform::fs_path_to_utf8(platform::utf8_to_fs_path(loc_it->second.pack_file).filename()));
                     return obj;
@@ -404,11 +411,18 @@ S3PreparePackResult s3_prepare_incoming_pack_bytes(
     std::unordered_set<std::string> external_pack_deps;
     std::unordered_map<std::string, std::string> external_loose_deps;
 
-    ExternalObjectReader read_external = [&](const std::string& oid) -> std::optional<GitObject> {
+    ExternalObjectReader read_external = [&](
+        const std::string& oid,
+        size_t depth,
+        std::unordered_set<std::string>& visited_oids
+    ) -> std::optional<GitObject> {
+        if (depth > kMaxDeltaChainDepth) fail_pack();
         const auto loc_it = lookup.find(oid);
         if (loc_it != lookup.end()) {
             const auto base_pack = read_safe_bytes(paths, loc_it->second.pack_file);
-            GitObject obj = read_pack_object_at_offset(base_pack, loc_it->second.offset, read_external);
+            GitObject obj = read_pack_object_at_offset(
+                base_pack, loc_it->second.offset, read_external, depth, &visited_oids
+            );
             if (git_object_oid_hex(obj.type, obj.body) != oid) fail_pack();
             external_pack_deps.insert(platform::fs_path_to_utf8(platform::utf8_to_fs_path(loc_it->second.pack_file).filename()));
             return obj;
@@ -483,115 +497,7 @@ S3VerifyClosuresResult s3_verify_closures(
 
     std::unordered_map<std::string, std::string> seen_in_run;
     std::unordered_map<std::string, std::string> new_loose_stats;
-
-    // Cache pack index/pack reads locally during this verification pass.
-    struct LoadedPack {
-        std::vector<uint8_t> idx;
-        std::string pack_path;
-        std::optional<std::vector<uint8_t>> pack;
-    };
-    std::vector<LoadedPack> loaded_packs;
-    bool packs_enumerated = false;
-
-    auto ensure_packs = [&]() {
-        if (packs_enumerated) return;
-        packs_enumerated = true;
-        const fs::path pack_dir = platform::utf8_to_fs_path(resolved_git_dir) / "objects" / "pack";
-        std::error_code ec;
-        if (!fs::exists(pack_dir, ec) || !fs::is_directory(pack_dir, ec)) return;
-        std::vector<std::string> idx_paths;
-        for (const auto& entry : fs::directory_iterator(pack_dir, ec)) {
-            if (ec) break;
-            if (entry.path().extension() == ".idx") {
-                idx_paths.push_back(platform::fs_path_to_utf8(entry.path()));
-            }
-        }
-        std::sort(idx_paths.begin(), idx_paths.end());
-        for (const auto& ip : idx_paths) {
-            std::string pp = ip.substr(0, ip.size() - 4) + ".pack";
-            if (!fs::exists(platform::utf8_to_fs_path(pp), ec)) continue;
-            std::FILE* fp = platform::fopen_utf8(ip, "rb");
-            if (fp == nullptr) continue;
-            std::vector<uint8_t> idx_bytes;
-            std::array<uint8_t, 65536> buf{};
-            while (true) {
-                const size_t n = std::fread(buf.data(), 1, buf.size(), fp);
-                if (n > 0) idx_bytes.insert(idx_bytes.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
-                if (n < buf.size()) break;
-            }
-            std::fclose(fp);
-            if (idx_bytes.size() >= 1072) {
-                loaded_packs.push_back(LoadedPack{std::move(idx_bytes), std::move(pp), std::nullopt});
-            }
-        }
-    };
-
-    auto lookup_in_idx = [](std::span<const uint8_t> idx, const std::array<uint8_t, 20>& oid_bytes) -> std::optional<uint64_t> {
-        if (idx.size() < 1072) return std::nullopt;
-        auto be32 = [&](size_t pos) -> uint32_t {
-            return (static_cast<uint32_t>(idx[pos]) << 24)
-                | (static_cast<uint32_t>(idx[pos + 1]) << 16)
-                | (static_cast<uint32_t>(idx[pos + 2]) << 8)
-                | static_cast<uint32_t>(idx[pos + 3]);
-        };
-        if (be32(0) != 0xff744f63u || be32(4) != 2u) return std::nullopt;
-        const uint32_t total = be32(8 + 255 * 4);
-        const size_t oid_start = 1032;
-        const size_t off_start = oid_start + static_cast<size_t>(total) * 24;
-        if (off_start + static_cast<size_t>(total) * 4 + 40 > idx.size()) return std::nullopt;
-        const uint8_t first = oid_bytes[0];
-        uint32_t lo = (first == 0) ? 0 : be32(8 + static_cast<size_t>(first - 1) * 4);
-        uint32_t hi = be32(8 + static_cast<size_t>(first) * 4);
-        if (hi > total || lo > hi) return std::nullopt;
-        while (lo < hi) {
-            const uint32_t mid = lo + (hi - lo) / 2;
-            const int cmp = std::memcmp(idx.data() + oid_start + static_cast<size_t>(mid) * 20, oid_bytes.data(), 20);
-            if (cmp == 0) {
-                const uint32_t off32 = be32(off_start + static_cast<size_t>(mid) * 4);
-                if ((off32 & 0x80000000u) == 0) return static_cast<uint64_t>(off32);
-                const size_t large_idx = static_cast<size_t>(off32 & 0x7fffffffu);
-                const size_t large_pos = off_start + static_cast<size_t>(total) * 4 + large_idx * 8;
-                if (large_pos + 8 + 40 > idx.size()) return std::nullopt;
-                uint64_t off64 = 0;
-                for (size_t i = 0; i < 8; ++i) off64 = (off64 << 8) | idx[large_pos + i];
-                return off64;
-            }
-            if (cmp < 0) lo = mid + 1;
-            else hi = mid;
-        }
-        return std::nullopt;
-    };
-
-    std::function<std::optional<GitObject>(const std::string&)> read_any_object =
-        [&](const std::string& oid) -> std::optional<GitObject> {
-        if (auto loose = read_loose_object(resolved_git_dir, oid); loose.has_value()) {
-            return loose;
-        }
-        std::array<uint8_t, 20> oid_bytes{};
-        if (!hex_to_bytes_20(oid, &oid_bytes)) return std::nullopt;
-        ensure_packs();
-        for (auto& lp : loaded_packs) {
-            const auto off = lookup_in_idx(lp.idx, oid_bytes);
-            if (!off.has_value()) continue;
-            if (!lp.pack.has_value()) {
-                std::FILE* fp = platform::fopen_utf8(lp.pack_path, "rb");
-                if (fp == nullptr) return std::nullopt;
-                std::vector<uint8_t> bytes;
-                const int64_t fsz = platform::file_size_of_fp(fp);
-                if (fsz > 0) bytes.reserve(static_cast<size_t>(fsz));
-                std::array<uint8_t, 65536> buf{};
-                while (true) {
-                    const size_t n = std::fread(buf.data(), 1, buf.size(), fp);
-                    if (n > 0) bytes.insert(bytes.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
-                    if (n < buf.size()) break;
-                }
-                std::fclose(fp);
-                lp.pack = std::move(bytes);
-            }
-            return read_pack_object_at_offset(*lp.pack, *off, read_any_object);
-        }
-        return std::nullopt;
-    };
+    ScopedOdbCache odb(resolved_git_dir);
 
     try {
         for (const auto& root_oid : oids) {
@@ -619,7 +525,7 @@ S3VerifyClosuresResult s3_verify_closures(
                     continue;
                 }
 
-                const auto obj = read_any_object(next.oid);
+                const auto obj = odb.read_object(next.oid);
                 if (!obj.has_value()) return S3VerifyClosuresResult{false, {}, {}};
                 if (obj->type != next.kind || git_object_oid_hex(obj->type, obj->body) != next.oid) {
                     return S3VerifyClosuresResult{false, {}, {}};

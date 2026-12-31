@@ -73,11 +73,19 @@ std::string git_object_oid_hex(std::string_view type, std::span<const uint8_t> b
 
 uint32_t ieee_crc32(std::span<const uint8_t> data) noexcept;
 
+// Upper bound for a single decompressed Git object in memory (512 MiB) to
+// reject untrusted S3 pack/loose zlib and delta bombs before exhausting RAM.
+inline constexpr size_t kMaxGitObjectBytes = 512ULL * 1024ULL * 1024ULL;
+
 std::vector<uint8_t> zlib_deflate(std::span<const uint8_t> data, int level = -1);
-std::vector<uint8_t> zlib_inflate(std::span<const uint8_t> data);
-std::vector<uint8_t> zlib_inflate_exact(std::span<const uint8_t> data, size_t* bytes_consumed);
+std::vector<uint8_t> zlib_inflate(std::span<const uint8_t> data, size_t max_output_bytes = kMaxGitObjectBytes);
+std::vector<uint8_t> zlib_inflate_exact(
+    std::span<const uint8_t> data,
+    size_t* bytes_consumed,
+    size_t max_output_bytes = kMaxGitObjectBytes
+);
 
 std::vector<uint8_t> gzip_deflate(std::span<const uint8_t> data, int level = -1);
-std::vector<uint8_t> gzip_inflate(std::span<const uint8_t> data);
+std::vector<uint8_t> gzip_inflate(std::span<const uint8_t> data, size_t max_output_bytes = kMaxGitObjectBytes);
 
 }  // namespace luker::native::sync_git

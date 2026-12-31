@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,6 +12,8 @@
 #include <vector>
 
 namespace luker::native::sync_git {
+
+inline constexpr size_t kMaxDeltaChainDepth = 64;
 
 struct GitObject {
     std::string type;  // "commit" | "tree" | "blob" | "tag"
@@ -28,6 +32,7 @@ struct ParsedCommit {
     std::string author_name;
     std::string author_email;
     int64_t author_timestamp = 0;
+    int64_t committer_timestamp = 0;
     std::string message;
 };
 
@@ -62,7 +67,36 @@ struct LocalRepoInspection {
     std::optional<ParsedCommit> head_commit;
 };
 
-using ExternalObjectReader = std::function<std::optional<GitObject>(const std::string& oid)>;
+using ExternalObjectReader = std::function<std::optional<GitObject>(
+    const std::string& oid,
+    size_t depth,
+    std::unordered_set<std::string>& visited_oids
+)>;
+
+// Scoped Git ODB reader that caches pack `.idx` tables and streams individual
+// pack object slices on demand without buffering entire multi-hundred-MB `.pack`
+// files into memory.
+class ScopedOdbCache {
+public:
+    explicit ScopedOdbCache(std::string git_dir);
+    ~ScopedOdbCache();
+
+    ScopedOdbCache(const ScopedOdbCache&) = delete;
+    ScopedOdbCache& operator=(const ScopedOdbCache&) = delete;
+
+    std::optional<GitObject> read_object(std::string_view oid);
+    std::optional<GitObject> read_packed(std::string_view oid);
+
+    std::optional<GitObject> read_object_bounded(
+        std::string_view oid,
+        size_t depth,
+        std::unordered_set<std::string>& visited_oids
+    );
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // Parses raw loose object bytes (zlib-compressed `<type> <size>\0<body>`) and
 // strictly validates no trailing compressed bytes, canonical ASCII header,
@@ -73,12 +107,10 @@ GitObject parse_loose_object_bytes(std::span<const uint8_t> compressed, std::str
 // Returns std::nullopt when ENOENT; throws SyncGitError on corruption or I/O failure.
 std::optional<GitObject> read_loose_object(const std::string& git_dir, std::string_view oid);
 
-// Reads an object from `<git_dir>/objects/pack/*.{idx,pack}` (supports IDX v2,
-// 64-bit large offset tables, OFS_DELTA, and REF_DELTA including cross-pack /
-// loose bases). Returns std::nullopt if absent in packfiles.
+// Reads an object from `<git_dir>/objects/pack/*.{idx,pack}`.
 std::optional<GitObject> read_pack_object(const std::string& git_dir, std::string_view oid);
 
-// Reads an object from loose storage first, then packfiles.
+// Reads an object from loose storage first, then packfiles, then Git's canonical empty tree.
 std::optional<GitObject> read_git_object(const std::string& git_dir, std::string_view oid);
 
 // Git binary delta application matching S3 pack integrity rules.
@@ -91,11 +123,14 @@ PackInspection inspect_pack_buffer(
     const ExternalObjectReader& read_external = nullptr
 );
 
-// Decodes a single object at a known byte offset inside a PACK buffer.
+// Decodes a single object at a known byte offset inside a PACK buffer with
+// bounded delta chain depth and cross-pack cycle tracking.
 GitObject read_pack_object_at_offset(
     std::span<const uint8_t> pack,
     uint64_t offset,
-    const ExternalObjectReader& read_external = nullptr
+    const ExternalObjectReader& read_external = nullptr,
+    size_t depth = 0,
+    std::unordered_set<std::string>* visited_oids = nullptr
 );
 
 // Validates a v2 IDX buffer against a PACK buffer and its independent inspection.
@@ -113,7 +148,7 @@ std::vector<uint8_t> build_pack_index_v2(const PackInspection& inspection);
 // Child OIDs referenced by a commit or tree object.
 std::vector<ChildEntry> child_entries_of_wire_object(std::string_view type, std::span<const uint8_t> body);
 
-// Parses commit header/author/message metadata.
+// Parses commit header/author/committer/message metadata.
 ParsedCommit parse_commit_object(std::string_view oid, std::span<const uint8_t> body);
 
 // Lists objects reachable from `head_oid` and not in `skip`, children before parents.
@@ -133,14 +168,14 @@ std::vector<uint8_t> build_pack_v2_from_oids(
 // gitdir pointer file, and bare repositories with `HEAD` + `objects`).
 std::optional<std::string> locate_git_dir(const std::string& repo_or_git_dir);
 
-// Resolves HEAD (loose refs + packed-refs).
+// Resolves HEAD (loose refs + packed-refs). Throws SyncGitError on corrupt refs.
 HeadResolution resolve_head(const std::string& repo_or_git_dir);
 
 // Inspects a local repository's HEAD, branch, and HEAD commit metadata.
 LocalRepoInspection inspect_local_repo(const std::string& repo_dir);
 
-// Walks first-parent / commit history from HEAD up to `max_count` commits
-// (when max_count == 0, walks all reachable commits).
+// Walks commit history from HEAD ordered by committer timestamp up to `max_count`
+// commits, honoring `<git_dir>/shallow` boundaries.
 std::vector<ParsedCommit> read_commit_log(const std::string& repo_dir, size_t max_count);
 
 }  // namespace luker::native::sync_git

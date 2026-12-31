@@ -5,6 +5,7 @@
 #include "hash_zlib.hpp"
 #include "s3_verify_engine.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -36,7 +37,7 @@ napi_value throw_coded_error(napi_env env, const std::string& code, const std::s
     return nullptr;
 }
 
-bool read_bytes_view(napi_env env, napi_value val, std::span<const uint8_t>* out, std::string* utf8_storage = nullptr) {
+bool read_bytes_view(napi_env env, napi_value val, std::span<const uint8_t>* out) {
     bool is_buf = false;
     if (napi_is_buffer(env, val, &is_buf) == napi_ok && is_buf) {
         void* data = nullptr;
@@ -88,17 +89,7 @@ bool read_bytes_view(napi_env env, napi_value val, std::span<const uint8_t>* out
         return true;
     }
 
-    napi_valuetype vt = napi_undefined;
-    if (utf8_storage != nullptr && napi_typeof(env, val, &vt) == napi_ok && vt == napi_string) {
-        if (!napi::read_utf8(env, val, utf8_storage)) return false;
-        *out = std::span<const uint8_t>(
-            reinterpret_cast<const uint8_t*>(utf8_storage->data()),
-            utf8_storage->size()
-        );
-        return true;
-    }
-
-    napi::throw_type_error(env, "ERR_INVALID_ARG_TYPE", "Expected Buffer, Uint8Array, ArrayBuffer, or string");
+    napi::throw_type_error(env, "ERR_INVALID_ARG_TYPE", "Expected Buffer, Uint8Array, or ArrayBuffer");
     return false;
 }
 
@@ -185,8 +176,17 @@ bool read_known_objects(napi_env env, napi_value arr, std::vector<S3KnownObject>
         S3KnownObject item;
         if (!napi::read_utf8(env, v0, &item.oid)) return false;
         if (!napi::read_utf8(env, v1, &item.pack_file)) return false;
+        napi_valuetype vt = napi_undefined;
+        if (!napi::check_status(env, napi_typeof(env, v2, &vt), "napi_typeof(offset)") || vt != napi_number) {
+            napi::throw_type_error(env, "ERR_INVALID_ARG_TYPE", "Known object offset must be a number");
+            return false;
+        }
         double offset_d = 0;
         if (!napi::check_status(env, napi_get_value_double(env, v2, &offset_d), "napi_get_value_double")) return false;
+        if (!std::isfinite(offset_d) || offset_d < 0.0 || std::trunc(offset_d) != offset_d || offset_d > 9007199254740991.0) {
+            napi::throw_type_error(env, "ERR_INVALID_ARG_VALUE", "Known object offset must be a non-negative safe integer");
+            return false;
+        }
         item.offset = static_cast<uint64_t>(offset_d);
         out->push_back(std::move(item));
     }
@@ -278,260 +278,8 @@ napi_value make_string_pair_array(napi_env env, const std::vector<std::pair<std:
 }
 
 // ---------------------------------------------------------------------------
-// Sync N-API bindings: hashing & zlib
-// ---------------------------------------------------------------------------
-
-napi_value fn_sha256(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "sha256 expects 1 argument");
-
-    std::span<const uint8_t> view;
-    std::string storage;
-    if (!read_bytes_view(env, argv[0], &view, &storage)) return nullptr;
-    return napi::make_string(env, sha256_hex(view));
-}
-
-napi_value fn_sha256_file(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "sha256File expects 1 argument");
-
-    std::string file_path;
-    if (!napi::read_utf8(env, argv[0], &file_path)) return nullptr;
-    try {
-        return napi::make_string(env, sha256_file(file_path));
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    } catch (const std::exception& err) {
-        return throw_coded_error(env, "EIO", err.what());
-    }
-}
-
-napi_value fn_sha1(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "sha1 expects 1 argument");
-
-    std::span<const uint8_t> view;
-    std::string storage;
-    if (!read_bytes_view(env, argv[0], &view, &storage)) return nullptr;
-    return napi::make_string(env, sha1_hex(view));
-}
-
-napi_value fn_git_object_hash(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 2) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "gitObjectHash expects (type, buffer)");
-
-    std::string type;
-    if (!napi::read_utf8(env, argv[0], &type)) return nullptr;
-    std::span<const uint8_t> view;
-    std::string storage;
-    if (!read_bytes_view(env, argv[1], &view, &storage)) return nullptr;
-    return napi::make_string(env, git_object_oid_hex(type, view));
-}
-
-napi_value fn_zlib_deflate(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "zlibDeflate expects buffer");
-
-    std::span<const uint8_t> view;
-    std::string storage;
-    if (!read_bytes_view(env, argv[0], &view, &storage)) return nullptr;
-    int32_t level = -1;
-    if (argc >= 2) {
-        napi_valuetype vt = napi_undefined;
-        napi_typeof(env, argv[1], &vt);
-        if (vt == napi_number) {
-            napi_get_value_int32(env, argv[1], &level);
-        }
-    }
-    try {
-        const auto compressed = zlib_deflate(view, level);
-        return make_buffer_copy(env, compressed);
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
-
-napi_value fn_zlib_inflate(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "zlibInflate expects buffer");
-
-    std::span<const uint8_t> view;
-    if (!read_bytes_view(env, argv[0], &view)) return nullptr;
-    try {
-        const auto inflated = zlib_inflate(view);
-        return make_buffer_copy(env, inflated);
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
-
-napi_value fn_gzip_deflate(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "gzipDeflate expects buffer");
-
-    std::span<const uint8_t> view;
-    std::string storage;
-    if (!read_bytes_view(env, argv[0], &view, &storage)) return nullptr;
-    int32_t level = -1;
-    if (argc >= 2) {
-        napi_valuetype vt = napi_undefined;
-        napi_typeof(env, argv[1], &vt);
-        if (vt == napi_number) {
-            napi_get_value_int32(env, argv[1], &level);
-        }
-    }
-    try {
-        const auto compressed = gzip_deflate(view, level);
-        return make_buffer_copy(env, compressed);
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
-
-napi_value fn_gzip_inflate(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "gzipInflate expects buffer");
-
-    std::span<const uint8_t> view;
-    if (!read_bytes_view(env, argv[0], &view)) return nullptr;
-    try {
-        const auto inflated = gzip_inflate(view);
-        return make_buffer_copy(env, inflated);
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Async: sha256FilesAsync
-// ---------------------------------------------------------------------------
-
-struct Sha256FilesWork {
-    napi_async_work work = nullptr;
-    napi_deferred deferred = nullptr;
-    std::vector<std::string> paths;
-    std::vector<std::string> hashes;
-    std::string err_code;
-    std::string err_msg;
-};
-
-napi_value fn_sha256_files_async(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 1) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "sha256FilesAsync expects string[]");
-
-    bool is_arr = false;
-    if (!napi::check_status(env, napi_is_array(env, argv[0], &is_arr), "napi_is_array") || !is_arr) {
-        return napi::throw_type_error(env, "ERR_INVALID_ARG_TYPE", "sha256FilesAsync expects string[]");
-    }
-
-    auto work = std::make_unique<Sha256FilesWork>();
-    uint32_t len = 0;
-    napi_get_array_length(env, argv[0], &len);
-    work->paths.reserve(len);
-    for (uint32_t i = 0; i < len; ++i) {
-        napi_value elem = nullptr;
-        napi_get_element(env, argv[0], i, &elem);
-        std::string p;
-        if (!napi::read_utf8(env, elem, &p)) return nullptr;
-        work->paths.push_back(std::move(p));
-    }
-
-    napi_value promise = nullptr;
-    if (!napi::check_status(env, napi_create_promise(env, &work->deferred, &promise), "napi_create_promise")) {
-        return nullptr;
-    }
-
-    napi_value resource_name = napi::make_string(env, "luker_native_sha256_files");
-    Sha256FilesWork* raw = work.release();
-    auto execute = [](napi_env /* env */, void* data) {
-        auto* ctx = static_cast<Sha256FilesWork*>(data);
-        try {
-            ctx->hashes.reserve(ctx->paths.size());
-            for (const auto& p : ctx->paths) {
-                ctx->hashes.push_back(sha256_file(p));
-            }
-        } catch (const SyncGitError& err) {
-            ctx->err_code = err.code;
-            ctx->err_msg = err.what();
-        } catch (const std::exception& err) {
-            ctx->err_code = "EIO";
-            ctx->err_msg = err.what();
-        }
-    };
-    auto complete = [](napi_env env, napi_status status, void* data) {
-        std::unique_ptr<Sha256FilesWork> ctx(static_cast<Sha256FilesWork*>(data));
-        if (status != napi_ok) {
-            napi_reject_deferred(env, ctx->deferred, make_coded_error(env, "ASYNC_CANCELLED", "Async work cancelled"));
-        } else if (!ctx->err_msg.empty()) {
-            napi_reject_deferred(env, ctx->deferred, make_coded_error(env, ctx->err_code, ctx->err_msg));
-        } else {
-            napi_resolve_deferred(env, ctx->deferred, make_string_array(env, ctx->hashes));
-        }
-        napi_delete_async_work(env, ctx->work);
-    };
-
-    if (!napi::check_status(env, napi_create_async_work(env, nullptr, resource_name, execute, complete, raw, &raw->work),
-                            "napi_create_async_work")) {
-        delete raw;
-        return nullptr;
-    }
-    napi_queue_async_work(env, raw->work);
-    return promise;
-}
-
-// ---------------------------------------------------------------------------
 // Git ODB local read primitives
 // ---------------------------------------------------------------------------
-
-napi_value fn_read_loose_object(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 2) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "readLooseObject expects (gitDir, oid)");
-
-    std::string git_dir;
-    std::string oid;
-    if (!napi::read_utf8(env, argv[0], &git_dir) || !napi::read_utf8(env, argv[1], &oid)) return nullptr;
-    try {
-        return serialize_git_object(env, read_loose_object(git_dir, oid));
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
-
-napi_value fn_read_pack_object(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2];
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "cb_info")) return nullptr;
-    if (argc < 2) return napi::throw_type_error(env, "ERR_MISSING_ARGS", "readPackObject expects (gitDir, oid)");
-
-    std::string git_dir;
-    std::string oid;
-    if (!napi::read_utf8(env, argv[0], &git_dir) || !napi::read_utf8(env, argv[1], &oid)) return nullptr;
-    try {
-        return serialize_git_object(env, read_pack_object(git_dir, oid));
-    } catch (const SyncGitError& err) {
-        return throw_coded_error(env, err.code, err.what());
-    }
-}
 
 napi_value fn_read_object(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -557,14 +305,18 @@ napi_value fn_resolve_head(napi_env env, napi_callback_info info) {
 
     std::string path_arg;
     if (!napi::read_utf8(env, argv[0], &path_arg)) return nullptr;
-    const auto res = resolve_head(path_arg);
-    napi_value obj = napi::make_object(env);
-    if (obj == nullptr) return nullptr;
-    if (!napi::set_named(env, obj, "oid", make_nullable_string(env, res.oid))) return nullptr;
-    if (!napi::set_named(env, obj, "ref", make_nullable_string(env, res.ref))) return nullptr;
-    if (!napi::set_named(env, obj, "branch", make_nullable_string(env, res.branch))) return nullptr;
-    if (!napi::set_named(env, obj, "detached", napi::make_bool(env, res.detached))) return nullptr;
-    return obj;
+    try {
+        const auto res = resolve_head(path_arg);
+        napi_value obj = napi::make_object(env);
+        if (obj == nullptr) return nullptr;
+        if (!napi::set_named(env, obj, "oid", make_nullable_string(env, res.oid))) return nullptr;
+        if (!napi::set_named(env, obj, "ref", make_nullable_string(env, res.ref))) return nullptr;
+        if (!napi::set_named(env, obj, "branch", make_nullable_string(env, res.branch))) return nullptr;
+        if (!napi::set_named(env, obj, "detached", napi::make_bool(env, res.detached))) return nullptr;
+        return obj;
+    } catch (const SyncGitError& err) {
+        return throw_coded_error(env, err.code, err.what());
+    }
 }
 
 napi_value fn_inspect_local_repo(napi_env env, napi_callback_info info) {
@@ -1039,18 +791,6 @@ bool register_sync_git_module(napi_env env, napi_value root_exports) {
     napi_value git_ns = napi::make_object(env);
     if (git_ns == nullptr) return false;
 
-    if (!napi::set_named_function(env, git_ns, "sha256", fn_sha256)) return false;
-    if (!napi::set_named_function(env, git_ns, "sha256File", fn_sha256_file)) return false;
-    if (!napi::set_named_function(env, git_ns, "sha256FilesAsync", fn_sha256_files_async)) return false;
-    if (!napi::set_named_function(env, git_ns, "sha1", fn_sha1)) return false;
-    if (!napi::set_named_function(env, git_ns, "gitObjectHash", fn_git_object_hash)) return false;
-    if (!napi::set_named_function(env, git_ns, "zlibDeflate", fn_zlib_deflate)) return false;
-    if (!napi::set_named_function(env, git_ns, "zlibInflate", fn_zlib_inflate)) return false;
-    if (!napi::set_named_function(env, git_ns, "gzipDeflate", fn_gzip_deflate)) return false;
-    if (!napi::set_named_function(env, git_ns, "gzipInflate", fn_gzip_inflate)) return false;
-
-    if (!napi::set_named_function(env, git_ns, "readLooseObject", fn_read_loose_object)) return false;
-    if (!napi::set_named_function(env, git_ns, "readPackObject", fn_read_pack_object)) return false;
     if (!napi::set_named_function(env, git_ns, "readObject", fn_read_object)) return false;
     if (!napi::set_named_function(env, git_ns, "resolveHead", fn_resolve_head)) return false;
     if (!napi::set_named_function(env, git_ns, "inspectLocalRepo", fn_inspect_local_repo)) return false;
