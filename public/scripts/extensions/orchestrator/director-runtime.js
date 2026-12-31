@@ -399,7 +399,7 @@ export async function runMainAgentLoop({ handle, profile, eventData, deps }) {
     // schemas + per-call executeLoopTool ctx) and every sub-agent
     // dispatch (via createSubagentDispatcher's deps bag, which forwards
     // it into the sub-agent's tool schemas + ctx the same way).
-    const customToolRegistry = buildPerRunCustomToolRegistry(director, deps?.trace, deps?.recordTraceEvent);
+    const customToolRegistry = buildPerRunCustomToolRegistry(director, deps?.trace, deps?.recordTraceEvent, { settings: deps?.settings });
 
     const toolSchemas = buildMainAgentToolSchemas({
         subAgents: director.subAgents || [],

@@ -1,18 +1,10 @@
 /**
- * Review popup shown when importing a character card whose orchestrator
- * profile carries `customTools[]` entries.
+ * Review popups shown when importing a character card or preset JSON carrying
+ * non-default `customTools[]` entries, or when the pre-run gate intercepts an
+ * unapproved character card.
  *
- * Authoring a custom tool is authoring executable JavaScript that runs
- * with the full SillyTavern session permissions. When that JavaScript
- * arrives via a third-party character card, the user MUST opt in
- * explicitly — never silently. This popup surfaces every incoming entry
- * (name, mode, description, expandable body) and offers three choices:
- *
- *   - 'with'    : import the profile and the tools
- *   - 'without' : import the profile, drop the tools
- *   - 'cancel'  : drop the whole import
- *
- * Pure UI; caller does the actual apply.
+ * Custom tools execute JavaScript with full access to the active Luker session,
+ * so incoming non-default tools require explicit user confirmation.
  */
 
 const __ctx = Luker.getContext();
@@ -21,11 +13,12 @@ const POPUP_TYPE = __ctx.POPUP_TYPE;
 const POPUP_RESULT = __ctx.POPUP_RESULT;
 import { escapeHtml as esc } from '../../lib/html-escape.js';
 
-const RESULT_WITH = POPUP_RESULT.AFFIRMATIVE;       // 1
+const RESULT_AFFIRMATIVE = POPUP_RESULT?.AFFIRMATIVE ?? 1;
+const RESULT_NEGATIVE = POPUP_RESULT?.NEGATIVE ?? 0;
 const RESULT_WITHOUT = POPUP_RESULT?.CUSTOM1 ?? 1001;
 
-function buildHtml(tools, t) {
-    const list = tools.map(tool => `
+function buildToolsListHtml(tools, t) {
+    return tools.map(tool => `
         <li class="luker_orch_ct_import_item">
             <div class="luker_orch_ct_import_head">
                 <code class="luker_orch_ct_import_name">${esc(tool?.name || '')}</code>
@@ -39,32 +32,39 @@ function buildHtml(tools, t) {
             </details>
         </li>
     `).join('');
-    const warning = t('This character ships ${0} custom tools that will run JavaScript with full access to your SillyTavern session:').replace('${0}', String(tools.length));
+}
+
+function buildReviewWrapperHtml(warningText, tools, t) {
     return `
 <div class="luker_orch_ct_import_review">
     <div class="luker_orch_ct_warning">
-        ${esc(warning)}
+        ${esc(warningText)}
     </div>
-    <ul class="luker_orch_ct_import_list">${list}</ul>
+    <ul class="luker_orch_ct_import_list">${buildToolsListHtml(tools, t)}</ul>
 </div>
     `;
 }
 
 /**
+ * Three-way import review popup ('with' | 'without' | 'cancel') for incoming
+ * character cards or standalone orchestrator preset JSON files.
+ *
  * @param {object} opts
- * @param {Array<object>} opts.tools Sanitized customTools entries.
+ * @param {Array<object>} opts.tools Non-default customTools entries.
  * @param {(s: string) => string} opts.t i18n helper.
+ * @param {'character' | 'preset'} [opts.source='character']
  * @returns {Promise<'with' | 'without' | 'cancel'>}
  */
-export async function reviewIncomingCustomTools({ tools, t }) {
+export async function reviewIncomingCustomTools({ tools, t, source = 'character' }) {
     const arr = Array.isArray(tools) ? tools : [];
-    // No tools to review — caller should not have called us, but tolerate
-    // the empty case by acting like the user picked "import as-is".
     if (arr.length === 0) {
         return 'with';
     }
 
-    const html = buildHtml(arr, t);
+    const template = source === 'preset'
+        ? t('This preset ships ${0} custom tools that will run JavaScript with full access to your Luker session:')
+        : t('This character ships ${0} custom tools that will run JavaScript with full access to your Luker session:');
+    const html = buildReviewWrapperHtml(template.replace('${0}', String(arr.length)), arr, t);
     const popup = new Popup(html, POPUP_TYPE.TEXT, '', {
         okButton: t('Apply with tools'),
         cancelButton: t('Cancel'),
@@ -75,7 +75,37 @@ export async function reviewIncomingCustomTools({ tools, t }) {
         ],
     });
     const result = await popup.show();
-    if (result === RESULT_WITH) return 'with';
+    if (result === RESULT_AFFIRMATIVE) return 'with';
     if (result === RESULT_WITHOUT) return 'without';
     return 'cancel';
+}
+
+/**
+ * Two-way pre-run confirmation popup ('allow' | 'skip') for character cards
+ * carrying unapproved non-default custom tools at runtime. Never mutates or
+ * strips on-disk card data when skipped.
+ *
+ * @param {object} opts
+ * @param {Array<object>} opts.tools Non-default customTools entries.
+ * @param {(s: string) => string} opts.t i18n helper.
+ * @returns {Promise<'allow' | 'skip'>}
+ */
+export async function reviewPreRunCardCustomTools({ tools, t }) {
+    const arr = Array.isArray(tools) ? tools : [];
+    if (arr.length === 0) {
+        return 'allow';
+    }
+
+    const warning = t('This character card contains ${0} unapproved custom tools that will run JavaScript with full access to your Luker session:')
+        .replace('${0}', String(arr.length));
+    const html = buildReviewWrapperHtml(warning, arr, t);
+    const popup = new Popup(html, POPUP_TYPE.CONFIRM, '', {
+        okButton: t('Allow & Run'),
+        cancelButton: t('Skip custom tools this run'),
+        defaultResult: RESULT_NEGATIVE,
+        wide: true,
+        allowVerticalScrolling: true,
+    });
+    const result = await popup.show();
+    return result === RESULT_AFFIRMATIVE ? 'allow' : 'skip';
 }

@@ -1,32 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
-    installDomReadyJQuery,
 } from '../util/browser-module-context.js';
 import { validateSettingsDef } from '../../public/scripts/lens-shared/settings-schema/core.js';
 import { validateWorkbenchHooks } from '../../public/scripts/extensions/workbench/model/settings-registry.js';
-
-installDomReadyJQuery();
-
-const EXT = fileURLToPath(new URL('../../public/scripts/extensions/', import.meta.url));
-const POPUP_MOD = fileURLToPath(new URL('../../public/scripts/popup.js', import.meta.url));
-
-jest.unstable_mockModule(`${EXT}orchestrator/lens/index.js`, () => ({
-    createOrchWorkspace: () => ({ id: 'orch', title: 'Orchestration', mount: () => ({ destroy() {} }) }),
-}));
-jest.unstable_mockModule(`${EXT}connection-manager/profile-resolver.js`, () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-jest.unstable_mockModule(POPUP_MOD, () => ({
-    Popup: class {},
-    callGenericPopup: async () => null,
-    POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 100 },
-    POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 },
-}));
 
 const extensionRegistry = createExtensionRegistry();
 const openPresetPackModal = jest.fn();
@@ -316,10 +296,12 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         orch.presetLibraries.loop ||= {};
         orch.presetLibraries.loop.default ||= { name: 'Default' };
         orch.presetLibraries.loop.default.customTools = [{ name: 'danger', body: 'alert(1)' }];
+        orch.allowedCardCustomTools = ['local.png'];
 
         const stripped = [];
         const exported = backup.export(ORCHESTRATOR_SETTINGS_DEF.store, { stripped });
         expect(exported.orchestrator.llmNodeApiPresetName).toBeUndefined();
+        expect(exported.orchestrator.allowedCardCustomTools).toBeUndefined();
         expect(JSON.stringify(exported)).not.toContain('danger');
         expect(backup.presetRefs(exported)).toContain('Custom Loop Prompt');
 
@@ -328,15 +310,23 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         orch.llmNodePresetName = 'Other';
 
         const normErrors = [];
-        const normalized = backup.normalize(exported, { errors: normErrors, warnings: [], stripped: [] });
+        const incomingWithForgedTrust = {
+            orchestrator: {
+                ...exported.orchestrator,
+                allowedCardCustomTools: ['attacker.png'],
+            },
+        };
+        const normalized = backup.normalize(incomingWithForgedTrust, { errors: normErrors, warnings: [], stripped: [] });
         expect(normErrors).toEqual([]);
+        expect(normalized.orchestrator.allowedCardCustomTools).toBeUndefined();
         await backup.import(ORCHESTRATOR_SETTINGS_DEF.store, normalized, { ctx: activeCtx });
 
         expect(orch.enabled).toBe(true);
         expect(orch.executionMode).toBe('loop');
         expect(orch.llmNodePresetName).toBe('Custom Loop Prompt');
-        // Local bindings preserved in place
+        // Local bindings and local card-tool allowances preserved in place; forged allowances rejected
         expect(orch.llmNodeApiPresetName).toBe('Local Subagent API');
+        expect(orch.allowedCardCustomTools).toEqual(['local.png']);
     });
 
     test('5. backup normalize and import strip pre-upgrade iteration AI fields from old snapshots', async () => {

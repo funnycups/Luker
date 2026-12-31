@@ -1,16 +1,7 @@
-import { jest } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 const extensionSettings = { orchestrator: {} };
 const writes = [];
-
-// defaults.js (transitively imported by preset-library.js) reads
-// `Luker.getContext().constants.{promptRoles,wiPosition}` at module
-// load time. Provide a minimal shim so module evaluation succeeds.
-//
-// editor-persist.js (the module under test) also captures
-// `Luker.getContext().saveSettings` and `.constants.unset` at
-// module-load time. Expose stubs and the shared `extensionSettings` so
-// beforeEach() mutations propagate.
 const __defaultStateErrors = globalThis.Luker?.getContext?.()?.stateErrors;
 
 globalThis.Luker = {
@@ -29,62 +20,6 @@ globalThis.Luker = {
         saveSettingsDebounced: () => {},
     }),
 };
-
-jest.unstable_mockModule('../../public/lib.js', async () => {
-    const { default: lodash } = await import('lodash');
-    return { lodash, yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) } };
-});
-// agenda-profile → editable-spec → agent-resolution → connection-manager →
-// openai → group-chats → bookmarks → request-compression → '/lib.js' (note
-// leading slash — not the same specifier as the mocked '../../public/lib.js').
-// Sever the chain at the connection-manager gate so the real agent-resolution
-// runs (it only pulls textgen-models.js transitively through this entry).
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: extensionSettings,
-    getContext: () => ({}),
-    writeExtensionField: async (id, key, value) => { writes.push({ id, key, value }); },
-    UNSET_VALUE: Symbol('unset'),
-}));
-jest.unstable_mockModule('../../public/script.js', () => ({
-    saveSettingsDebounced: () => {},
-    saveSettings: async () => {},
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1 },
-    substituteParams: (s) => s,
-    chat_metadata: {},
-    this_chid: 0,
-    characters: [],
-    getRequestHeaders: () => ({}),
-    saveCharacterDebounced: () => {},
-    menu_type: '',
-    eventSource: { on: () => {}, off: () => {}, emit: () => {} },
-    event_types: {},
-    getExtensionPromptByName: () => '',
-    saveMetadata: async () => {},
-    getCurrentChatId: () => '',
-    create_save: {},
-    name1: '',
-    buildObjectPatchOperations: () => [],
-    buildObjectPatchOperationsAsync: async () => [],
-    requestAsyncDiffForNextSettingsSave: () => {},
-    getOneCharacter: () => null,
-    select_selected_character: () => {},
-    user_avatar: '',
-    processDroppedFiles: () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-    world_info_position: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-    wi_anchor_position: {},
-}));
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({}));
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    addLocaleData: () => {},
-    translate: (s) => String(s ?? ''),
-    t: (s) => String(s ?? ''),
-}));
 
 let persist;
 beforeAll(async () => {
@@ -147,29 +82,6 @@ describe('editor-persist — character writes land in the card active slot', () 
         expect(payload.activePresetIds.loop).toBe(ids[0]);
         expect(payload.overrideEnabled).toBeUndefined();
         expect(payload.override.mode).toBe('loop');
-    });
-
-    test('persistCharacterLoopEditor ignores a stale forceEnabled option', async () => {
-        const character = {
-            avatar: 'bob.png',
-            name: 'Bob',
-            data: { extensions: { orchestrator: {} } },
-        };
-        const ctx = {
-            characters: [character],
-            writeExtensionField: async (id, key, value) => {
-                const resolved = typeof value === 'function' ? value(character.data.extensions[key]) : value;
-                character.data.extensions[key] = resolved;
-                writes.push({ id, key, value: resolved });
-            },
-        };
-        await persist.persistCharacterLoopEditor(ctx, extensionSettings.orchestrator, 'bob.png', {
-            editor: { mode: 'loop', system_prompt: 'X', tools: {}, max_rounds: 8, wall_clock_budget_ms: 60000, enabled: true },
-            forceEnabled: false,
-        });
-        // The enabled flag no longer exists — the payload must not carry it.
-        expect(writes[0].value.overrideEnabled).toBeUndefined();
-        expect(writes[0].value.activePresetIds.loop).toBeTruthy();
     });
 
     test('persistCharacterLoopEditor passes an updater so concurrent sibling mode edits survive', async () => {
@@ -309,6 +221,59 @@ describe('editor-persist — character writes land in the card active slot', () 
             .toEqual({ ok: true, mode: 'loop' });
         expect(cardA.data.extensions.orchestrator.activePresetIds.loop).toBe('');
         expect(cardA.data.extensions.orchestrator.presetLibraries).toEqual(preservedLibs);
+    });
+
+    test('persistCharacterDirectorEditor preserves customTools, skills, subAgentMaxRounds, and all DIRECTOR_OWNED_KEYS while stripping passthrough fields', async () => {
+        const character = {
+            avatar: 'director_full.png',
+            name: 'DirectorFull',
+            data: { extensions: { orchestrator: {} } },
+        };
+        const settings = { allowedCardCustomTools: [] };
+        const ctx = {
+            characters: [character],
+            saveSettingsDebounced: jest.fn(),
+            writeExtensionField: async (id, key, value) => {
+                const resolved = typeof value === 'function' ? value(character.data.extensions[key]) : value;
+                character.data.extensions[key] = resolved;
+                writes.push({ id, key, value: resolved });
+                return true;
+            },
+        };
+
+        const ok = await persist.persistCharacterDirectorEditor(ctx, settings, 'director_full.png', {
+            editor: {
+                avatar: 'director_full.png',
+                mode: 'director',
+                enabled: true,
+                mainAgent: { systemPrompt: 'Main lead', skills: { visible: ['+', 'custom-main-skill'], deny: [] } },
+                subAgents: [{ id: 'scout', systemPrompt: 'Scout prompt', maxRounds: 9 }],
+                maxRounds: 25,
+                maxConcurrentSubagents: 3,
+                maxTotalSubagentRuns: 12,
+                subAgentMaxRounds: 15,
+                discardOnAbort: true,
+                skills: { visible: ['mode-skill-a'], deny: ['mode-skill-b'] },
+                customTools: [{
+                    name: 'director_card_tool',
+                    description: 'Custom director tool',
+                    mode: 'read',
+                    parameters: { type: 'object' },
+                    body: 'return { ok: true };',
+                }],
+            },
+        });
+
+        expect(ok).toBe(true);
+        const savedEntry = character.data.extensions.orchestrator.presetLibraries.director.default;
+        expect(savedEntry.customTools.map(t => t.name)).toEqual(['director_card_tool']);
+        expect(savedEntry.skills).toEqual({ visible: ['mode-skill-a'], deny: ['mode-skill-b'] });
+        expect(savedEntry.subAgentMaxRounds).toBe(15);
+        expect(savedEntry.subAgents[0].maxRounds).toBe(9);
+        expect(savedEntry.discardOnAbort).toBe(true);
+        expect(savedEntry.avatar).toBeUndefined();
+        expect(savedEntry.enabled).toBeUndefined();
+        expect(settings.allowedCardCustomTools).toEqual(['director_full.png']);
     });
 });
 

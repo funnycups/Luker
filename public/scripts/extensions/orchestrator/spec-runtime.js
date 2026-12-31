@@ -1721,7 +1721,9 @@ export async function runSpecOrchestration(context, payload, messages, profile, 
         // Built once per orchestration and threaded into every node via
         // `runtime.customToolRegistry`. runWorkerNode forwards it to
         // both getEnabledToolSchemas and the per-call executeLoopTool ctx.
-        customToolRegistry: buildPerRunCustomToolRegistry(profile, trace, recordRuntimeEvent),
+        customToolRegistry: buildPerRunCustomToolRegistry(profile, trace, recordRuntimeEvent, {
+            settings: context?.extensionSettings?.orchestrator,
+        }),
         // Active orch-preset name captured at main.js runOrchestration
         // entry. runWorkerNode threads it to buildSkillRuntimeContext so
         // orch-preset scope filtering activates for spec worker nodes.

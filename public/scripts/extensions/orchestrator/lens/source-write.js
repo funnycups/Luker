@@ -87,6 +87,14 @@ import { normalizeCapsuleInjectPosition } from '../capsule-injection.js';
 import { buildDirectorDefaultSystemPrompt } from '../director-default-prompt.js';
 import { syncOrchestratorMemoryHandoff } from '../memory-handoff.js';
 import { promptEmbedUnembeddedPresetsForCharacterApply } from '../prompt-embed-unembedded.js';
+import { collectCustomToolsFromCardExtension } from '../card-import-custom-tools.js';
+import { reviewIncomingCustomTools } from '../character-import-tools-review.js';
+import {
+    allowCardCustomTools,
+    getNonDefaultCustomTools,
+    revokeCardCustomToolsAllowance,
+    stripNonDefaultCustomToolsFromModeProfile,
+} from '../custom-tools-trust.js';
 import { getField, mergeChanges, validateStructure } from './model/edit.js';
 
 export class WriteError extends Error {
@@ -218,6 +226,9 @@ async function writeTarget(ctx, settings, target, profile) {
     });
     if (targetGone) throw new WriteError('target-gone', i18n('The profile on the character card was deleted'));
     if (!ok) throw new WriteError('write', i18n('Failed to write to the character card'));
+    if (allowCardCustomTools(settings, target.avatar)) {
+        ctx?.saveSettingsDebounced?.();
+    }
 }
 
 /** Syncs shared editor state from host without discarding unrelated unsaved drafts. */
@@ -318,7 +329,7 @@ function downloadJson(fileName, payload) {
 }
 
 /** Preset library actions, mirroring the orchestrator's own selector bar. */
-export function createPresetAccess(host) {
+export function createPresetAccess(host, { reviewTools = null } = {}) {
     const refreshed = (ctx) => refreshEditors(ctx);
     const opts = (ctx, avatar) => ({ context: ctx, avatar });
     const desiredChangeListeners = new Set();
@@ -623,7 +634,26 @@ export function createPresetAccess(host) {
             const { ctx, settings } = host();
             const scope = scopeOf(target);
             const { mode } = target;
-            const profile = extractImportedProfileForMode(imported);
+            let profile = clone(extractImportedProfileForMode(imported));
+            const rawIncomingTools = mode === 'spec' ? profile?.spec?.customTools : profile?.customTools;
+            const nonDefaultTools = getNonDefaultCustomTools(rawIncomingTools);
+            let approvedIncomingTools = false;
+            if (nonDefaultTools.length > 0) {
+                const reviewer = typeof reviewTools === 'function'
+                    ? reviewTools
+                    : (tools) => reviewIncomingCustomTools({ tools, t: i18n, source: 'preset' });
+                const decision = await reviewer(nonDefaultTools);
+                if (decision === 'cancel') {
+                    return false;
+                }
+                if (decision === 'without') {
+                    profile = stripNonDefaultCustomToolsFromModeProfile(mode, profile);
+                } else if (decision === 'with') {
+                    approvedIncomingTools = true;
+                } else {
+                    throw new Error(`Invalid customTools review decision: ${String(decision)}`);
+                }
+            }
             const charSnap = scope === 'character' ? snapshotCharacterOrchestratorState(ctx, target.avatar) : null;
             const globalSnap = scope === 'global' ? snapshotGlobalPresetState(settings, mode) : null;
             const id = createPreset(settings, mode, scope, { name }, opts(ctx, target.avatar));
@@ -647,6 +677,9 @@ export function createPresetAccess(host) {
                 if (!await persistCharacterWithRollback(ctx, target.avatar, charSnap)) {
                     throw new WriteError('write', i18n('Failed to persist character override.'));
                 }
+                if (approvedIncomingTools && allowCardCustomTools(settings, target.avatar)) {
+                    ctx?.saveSettingsDebounced?.();
+                }
             } else if (!await persistGlobalWithRollback(ctx, settings, mode, globalSnap)) {
                 throw new WriteError('write', i18n('Failed to save the settings'));
             }
@@ -655,6 +688,7 @@ export function createPresetAccess(host) {
             if (envelope?.extensions) data.extensions = envelope.extensions;
             await emitOrchPresetImportReady(ctx, { data, mode, name });
             refreshed(ctx);
+            return true;
         },
 
         /** Copies the profile on screen over the global active preset. */
@@ -710,6 +744,10 @@ export function createPresetAccess(host) {
             if (index < 0) throw new WriteError('no-character', i18n('No character selected.'));
             const next = clearCharacterExtensionForMode(getCharacterExtensionDataByAvatar(ctx, target.avatar), target.mode);
             if (!await persistOrchestratorCharacterExtension(ctx, index, next)) throw new WriteError('write', i18n('Failed to persist character override.'));
+            const remainingTools = collectCustomToolsFromCardExtension(next).tools;
+            if (getNonDefaultCustomTools(remainingTools).length === 0 && revokeCardCustomToolsAllowance(settings, target.avatar)) {
+                ctx?.saveSettingsDebounced?.();
+            }
             try {
                 if (applyCharacterExecutionModeForAvatar(ctx, settings, target.avatar, { syncHandoff: false })) {
                     await syncOrchestratorMemoryHandoff(ctx, { settings });

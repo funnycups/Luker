@@ -21,7 +21,6 @@ import {
 } from './character-overrides.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { modeInfo } from './lens/i18n.js';
-import { createOrchWorkspace } from './lens/index.js';
 import { ORCH_PRESET_MODES } from './preset-modes.js';
 import {
     getActivePreset,
@@ -314,7 +313,7 @@ function describeStatus(s) {
     return preset ? i18nFormat('${0} · ${1}', modeInfo(mode).label, preset.label) : modeInfo(mode).label;
 }
 
-const workspace = createOrchWorkspace({ isEnabled: () => true, advancedOnly: false });
+let workspace = null;
 
 /** @type {import('../../lens-shared/settings-schema/core.js').SettingsDef} */
 export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
@@ -407,7 +406,13 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
             icon: 'diagram-project',
             workspace: 'orch',
             open: { chrome: 'focused' },
-            run: () => openWorkspaceInPopup(workspace, { title: i18n('Orchestration') }),
+            run: async () => {
+                if (!workspace) {
+                    const { createOrchWorkspace } = await import('./lens/index.js');
+                    workspace = createOrchWorkspace({ isEnabled: () => true, advancedOnly: false });
+                }
+                return openWorkspaceInPopup(workspace, { title: i18n('Orchestration') });
+            },
         },
         {
             id: 'orch-preset-pack',

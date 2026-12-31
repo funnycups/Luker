@@ -49,8 +49,10 @@ export const ORCH_EXECUTION_MODE_LOOP = 'loop';
 // script.js / lib bundle chain. Re-exported here so callers reading the
 // canonical defaults module still pick them up.
 export {
+    DIRECTOR_OWNED_KEYS,
     ORCH_EXECUTION_MODE_DIRECTOR,
     createDefaultDirectorProfile,
+    flattenLegacyDirectorProfile,
     getDirectorLimitBounds,
     sanitizeDirectorProfile,
 } from './director-defaults.js';
@@ -227,6 +229,7 @@ export const defaultSettings = {
     presetLibraries: makeModeMap(() => ({})),
     activePresetIds: makeModeMap(() => ''),
     presetLibrariesMigrationDone: 0,
+    allowedCardCustomTools: [],
     chatOverrides: {},
     rpmLimit: 0,
 };

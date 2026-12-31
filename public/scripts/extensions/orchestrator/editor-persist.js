@@ -36,6 +36,7 @@ const __ctx = Luker.getContext();
 const saveSettings = __ctx.saveSettings;
 const UNSET_VALUE = __ctx.constants.unset;
 import {
+    DIRECTOR_OWNED_KEYS,
     ORCH_EXECUTION_MODE_AGENDA,
     ORCH_EXECUTION_MODE_DIRECTOR,
     ORCH_EXECUTION_MODE_LOOP,
@@ -48,6 +49,7 @@ import {
     getCharacterPresetLibrary,
     getCharacterSavedExecutionModeByAvatar,
 } from './character-overrides.js';
+import { allowCardCustomTools } from './custom-tools-trust.js';
 import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
 import {
     serializeEditorPresetMap,
@@ -211,7 +213,23 @@ function nextOverridePin(previous, mode) {
     return previousOverride;
 }
 
-async function persistCharacterModeEditor(context, avatar, mode, sanitizedPayload) {
+function syncLocalCharacterCustomToolsAllowance(context, settings, avatar) {
+    const target = String(avatar || '').trim();
+    const targetSettings = (settings && typeof settings === 'object')
+        ? settings
+        : context?.extensionSettings?.[MODULE_NAME];
+    if (!target || !targetSettings || typeof targetSettings !== 'object') return;
+    if (allowCardCustomTools(targetSettings, target)) {
+        const scheduleSave = typeof context?.saveSettingsDebounced === 'function'
+            ? context.saveSettingsDebounced
+            : __ctx?.saveSettingsDebounced;
+        if (typeof scheduleSave === 'function') {
+            scheduleSave();
+        }
+    }
+}
+
+async function persistCharacterModeEditor(context, settings, avatar, mode, sanitizedPayload) {
     const target = String(avatar || '');
     if (!target) {
         return false;
@@ -220,7 +238,7 @@ async function persistCharacterModeEditor(context, avatar, mode, sanitizedPayloa
     if (characterIndex < 0) {
         return false;
     }
-    return await persistOrchestratorCharacterExtension(context, characterIndex, (current) => {
+    const ok = await persistOrchestratorCharacterExtension(context, characterIndex, (current) => {
         const previous = current && typeof current === 'object' ? current : {};
         const { libraries, activeIds } = clonePreviousLibrariesAndIds(previous);
         writeModeLibrarySlot(libraries, activeIds, mode, sanitizedPayload);
@@ -231,27 +249,29 @@ async function persistCharacterModeEditor(context, avatar, mode, sanitizedPayloa
             activePresetIds: activeIds,
         };
     });
+    if (ok) {
+        syncLocalCharacterCustomToolsAllowance(context, settings, target);
+    }
+    return ok;
 }
 
 export async function persistCharacterEditor(context, settings, avatar, { editor } = {}) {
-    void settings;
     if (!String(avatar || '') || getCharacterIndexByAvatar(context, String(avatar || '')) < 0) {
         return false;
     }
     ensureEditorIntegrity(editor);
-    return await persistCharacterModeEditor(context, avatar, ORCH_EXECUTION_MODE_SPEC, {
+    return await persistCharacterModeEditor(context, settings, avatar, ORCH_EXECUTION_MODE_SPEC, {
         spec: serializeEditorSpec(editor.spec),
         presets: serializeEditorPresetMap(editor.presets),
     });
 }
 
 export async function persistCharacterAgendaEditor(context, settings, avatar, { editor } = {}) {
-    void settings;
     if (!String(avatar || '') || getCharacterIndexByAvatar(context, String(avatar || '')) < 0) {
         return false;
     }
     ensureAgendaEditorIntegrity(editor);
-    return await persistCharacterModeEditor(context, avatar, ORCH_EXECUTION_MODE_AGENDA, sanitizeAgendaWorkingProfile(editor));
+    return await persistCharacterModeEditor(context, settings, avatar, ORCH_EXECUTION_MODE_AGENDA, sanitizeAgendaWorkingProfile(editor));
 }
 
 /**
@@ -266,8 +286,7 @@ export async function persistCharacterAgendaEditor(context, settings, avatar, { 
  * the card has no library yet, a `default` slot is synthesized.
  */
 export async function persistCharacterLoopEditor(context, settings, avatar, { editor } = {}) {
-    void settings;
-    return await persistCharacterModeEditor(context, avatar, ORCH_EXECUTION_MODE_LOOP, sanitizeLoopProfile(editor));
+    return await persistCharacterModeEditor(context, settings, avatar, ORCH_EXECUTION_MODE_LOOP, sanitizeLoopProfile(editor));
 }
 
 /**
@@ -283,20 +302,16 @@ export async function persistCharacterLoopEditor(context, settings, avatar, { ed
  * entry's `name` is preserved across the rewrite.
  */
 export async function persistCharacterDirectorEditor(context, settings, avatar, { editor } = {}) {
-    void settings;
     const sanitizedProfile = sanitizeDirectorProfile(editor);
-    // Explicitly list the director payload fields so the on-card shape
-    // never accidentally carries editor passthrough (avatar / mode etc.).
-    return await persistCharacterModeEditor(context, avatar, ORCH_EXECUTION_MODE_DIRECTOR, {
-        mainAgent: sanitizedProfile.mainAgent,
-        subAgents: sanitizedProfile.subAgents,
-        maxRounds: sanitizedProfile.maxRounds,
-        maxConcurrentSubagents: sanitizedProfile.maxConcurrentSubagents,
-        maxTotalSubagentRuns: sanitizedProfile.maxTotalSubagentRuns,
-        tools: sanitizedProfile.tools,
-        discardOnAbort: sanitizedProfile.discardOnAbort,
-        lorebookFilter: sanitizedProfile.lorebookFilter,
-    });
+    // Copy every canonical director-owned field while omitting non-owned
+    // editor passthrough keys (avatar / mode / enabled etc.).
+    const payload = {};
+    for (const key of DIRECTOR_OWNED_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(sanitizedProfile, key)) {
+            payload[key] = sanitizedProfile[key];
+        }
+    }
+    return await persistCharacterModeEditor(context, settings, avatar, ORCH_EXECUTION_MODE_DIRECTOR, payload);
 }
 
 export async function persistOrchestratorCharacterExtension(context, characterIndex, modulePayload) {
@@ -497,9 +512,13 @@ export async function persistCustomToolsPatch(context, settings, mode, scope, cu
 
     if (scope === 'character') {
         const tools = JSON.parse(JSON.stringify(customTools));
-        return persistCharacterPresetMutation(context, avatar, mode, activePresetId, current => mode === ORCH_EXECUTION_MODE_SPEC
+        const ok = await persistCharacterPresetMutation(context, avatar, mode, activePresetId, current => mode === ORCH_EXECUTION_MODE_SPEC
             ? { ...current, spec: { ...current.spec, customTools: tools } }
             : { ...current, customTools: tools });
+        if (ok) {
+            syncLocalCharacterCustomToolsAllowance(context, settings, avatar);
+        }
+        return ok;
     }
 
     const current = getPreset(settings, mode, scope, activePresetId, { context, avatar });

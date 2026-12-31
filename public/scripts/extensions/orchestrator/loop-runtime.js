@@ -829,7 +829,7 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
 
     const trace = makeInMemoryTrace(context, payload, { mode: 'loop' });
 
-    const customToolRegistry = buildPerRunCustomToolRegistry(profile, trace, recordToTrace);
+    const customToolRegistry = buildPerRunCustomToolRegistry(profile, trace, recordToTrace, { settings: deps?.settings });
     toolContext.__customToolRegistry = customToolRegistry;
 
     // Open a new run on the panel store. `startRun` throws if a previous

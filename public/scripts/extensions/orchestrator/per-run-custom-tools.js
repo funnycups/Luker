@@ -3,6 +3,11 @@
  * { exec, simulate, mode, source, schema } shape that loop-tools.js
  * executeLoopTool can dispatch verbatim.
  *
+ * Character-card profiles (`profile.source === 'character'`) are additionally
+ * gated against `isCardCustomToolApproved` as a last-line defense so unapproved
+ * third-party JavaScript is never compiled even if a runtime is invoked
+ * directly without passing through the interactive pre-run review popup.
+ *
  * Compile failures (SyntaxError, etc.) skip the offending entry with a
  * console.warn + optional trace event. Other entries continue to work.
  *
@@ -14,12 +19,29 @@
  */
 
 import { compileCustomToolBody } from './custom-tools-sanitize.js';
+import { isCardCustomToolApproved } from './custom-tools-trust.js';
 
-export function buildPerRunCustomToolRegistry(profile, trace, recordEvent = null) {
+export function buildPerRunCustomToolRegistry(profile, trace, recordEvent = null, opts = null) {
     const out = new Map();
     const entries = Array.isArray(profile?.customTools) ? profile.customTools : [];
+    const isCharacterSource = profile?.source === 'character';
+    const avatar = isCharacterSource ? String(profile?.key || '').trim() : '';
+    const trustSettings = isCharacterSource
+        ? (opts?.settings ?? globalThis.Luker?.getContext?.()?.extensionSettings?.orchestrator ?? null)
+        : null;
+
     for (const entry of entries) {
         if (!entry || typeof entry !== 'object') continue;
+        if (isCharacterSource && !isCardCustomToolApproved(trustSettings, avatar, entry)) {
+            console.warn(`[orchestrator] custom tool '${entry.name}' from character '${avatar}' skipped: unapproved.`);
+            if (trace && typeof recordEvent === 'function') {
+                recordEvent(trace, 'custom_tool_unapproved_skipped', {
+                    name: String(entry.name || ''),
+                    avatar,
+                });
+            }
+            continue;
+        }
         try {
             const exec = compileCustomToolBody(entry.body);
             const simulateSource = String(entry.simulateBody || '');

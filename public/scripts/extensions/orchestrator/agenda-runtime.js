@@ -1268,7 +1268,7 @@ export async function runAgendaOrchestration(context, payload, messages, profile
     // dispatch options bag (NOT on `state`, which is structuredClone'd
     // into the runtime trace and would choke on the AsyncFunction refs
     // the registry holds).
-    const customToolRegistry = buildPerRunCustomToolRegistry(profile, trace, recordRuntimeEvent);
+    const customToolRegistry = buildPerRunCustomToolRegistry(profile, trace, recordRuntimeEvent, { settings });
     syncAgendaTrace(trace, state);
     const { plannerMaxRounds, maxTotalRuns } = resolveAgendaLimits(profile, settings);
     let finalizeReason = '';

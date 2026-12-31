@@ -636,6 +636,53 @@ function clampInt(value, { min, default: def }) {
     return Math.max(min, Math.floor(n));
 }
 
+export const DIRECTOR_OWNED_KEYS = Object.freeze([
+    'mainAgent',
+    'subAgents',
+    'maxRounds',
+    'maxConcurrentSubagents',
+    'maxTotalSubagentRuns',
+    'subAgentMaxRounds',
+    'tools',
+    'discardOnAbort',
+    'customTools',
+    'skills',
+    'lorebookFilter',
+]);
+
+/**
+ * Flatten legacy wrapped director profile (`{ director: { ... } }`) into
+ * the canonical flat top-level shape without running defaults/clamps.
+ *
+ * Shared by `sanitizeDirectorProfile` and card-extension normalization so
+ * runtime execution and import review resolve the exact same director payload
+ * without schema drift. Any deeper nested `.director` wrapper inside
+ * `profile.director` is dropped to match single-level unwrap semantics.
+ *
+ * @param {object} profile
+ * @returns {object}
+ */
+export function flattenLegacyDirectorProfile(profile) {
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
+        return profile;
+    }
+    const nested = profile.director;
+    if (!nested || typeof nested !== 'object' || Array.isArray(nested)) {
+        return profile;
+    }
+    const outer = { ...profile };
+    delete outer.director;
+    for (const key of DIRECTOR_OWNED_KEYS) {
+        delete outer[key];
+    }
+    const flatNested = { ...nested };
+    delete flatNested.director;
+    return {
+        ...outer,
+        ...flatNested,
+    };
+}
+
 /**
  * Sanitize a director-mode profile. Drops invalid sub-agents
  * (empty id, missing systemPrompt, non-object entries), dedupes
@@ -664,14 +711,8 @@ function clampInt(value, { min, default: def }) {
  */
 export function sanitizeDirectorProfile(profile) {
     const safeProfile = profile && typeof profile === 'object' ? profile : {};
-    // Auto-detect: legacy wrapped input nests director fields under
-    // `profile.director`; flat / bare input has them at top level.
-    const directorFields = safeProfile.director && typeof safeProfile.director === 'object'
-        ? safeProfile.director
-        : safeProfile;
-    // Drop the legacy `director:` key from passthrough so the flat output
-    // never carries the old wrapper alongside the new top-level fields.
-    const passthrough = { ...safeProfile };
+    const directorFields = flattenLegacyDirectorProfile(safeProfile);
+    const passthrough = { ...directorFields };
     delete passthrough.director;
     const bounds = getDirectorLimitBounds();
 
@@ -815,6 +856,9 @@ export function sanitizeDirectorProfile(profile) {
         maxRounds: clampInt(directorFields.maxRounds, bounds.maxRounds),
         maxConcurrentSubagents: clampInt(directorFields.maxConcurrentSubagents, bounds.maxConcurrentSubagents),
         maxTotalSubagentRuns: clampInt(directorFields.maxTotalSubagentRuns, bounds.maxTotalSubagentRuns),
+        ...(Object.prototype.hasOwnProperty.call(directorFields, 'subAgentMaxRounds')
+            ? { subAgentMaxRounds: clampSubMaxRounds(directorFields.subAgentMaxRounds) }
+            : {}),
         tools: sanitizedTools,
         discardOnAbort: Boolean(directorFields.discardOnAbort),
         // Director skips default-customTool seeding because the only

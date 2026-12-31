@@ -26,6 +26,7 @@ import { modeInfo } from './lens/i18n.js';
 import { syncOrchestratorMemoryHandoff } from './memory-handoff.js';
 import { ORCH_PRESET_MODES } from './preset-modes.js';
 import { sanitizePresetEntry } from './preset-library.js';
+import { sanitizeAllowedCardCustomToolsList } from './custom-tools-trust.js';
 import { notifyOrchSettingsChanged } from './settings-events.js';
 import { invalidateSkillInventory } from './skill-resolution.js';
 
@@ -390,8 +391,12 @@ function describeOrchestratorPackPayload(payload) {
 function exportOrchestratorBackup(_store, { stripped = [] } = {}) {
     const orch = ensureOrchSettings(ctx());
     const noTools = stripExecutableCustomTools(orch, MODULE_NAME, stripped);
+    const cleaned = deepStripSecrets(noTools, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true });
+    if (isPlainObject(cleaned) && Object.hasOwn(cleaned, 'allowedCardCustomTools')) {
+        delete cleaned.allowedCardCustomTools;
+    }
     return {
-        [MODULE_NAME]: deepStripSecrets(noTools, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true }),
+        [MODULE_NAME]: cleaned,
     };
 }
 
@@ -413,10 +418,14 @@ function normalizeOrchestratorBackup(raw, { errors = [], warnings = [], stripped
     if (customToolsStripped.length > 0) {
         warnings.push(i18nFormat('Stripped executable customTools for safety: ${0}', customToolsStripped.join(', ')));
     }
+    const cleaned = stripLegacyIterationAiKeys(
+        deepStripSecrets(noTools, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true }),
+    );
+    if (isPlainObject(cleaned) && Object.hasOwn(cleaned, 'allowedCardCustomTools')) {
+        delete cleaned.allowedCardCustomTools;
+    }
     return {
-        [MODULE_NAME]: stripLegacyIterationAiKeys(
-            deepStripSecrets(noTools, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true }),
-        ),
+        [MODULE_NAME]: cleaned,
     };
 }
 
@@ -424,10 +433,13 @@ async function importOrchestratorBackup(_store, normalized, { ctx: overrideCtx =
     if (!isPlainObject(normalized)) return;
     const liveCtx = overrideCtx || ctx();
     const orch = ensureOrchSettings(liveCtx);
+    const preservedAllowed = sanitizeAllowedCardCustomToolsList(orch.allowedCardCustomTools);
     const incoming = isPlainObject(normalized[MODULE_NAME]) ? normalized[MODULE_NAME] : normalized;
     const sanitizedIncoming = stripLegacyIterationAiKeys({ ...incoming });
+    delete sanitizedIncoming.allowedCardCustomTools;
     restoreObjectInPlace(orch, sanitizedIncoming, { preserveSecrets: true, preserveLocalBindings: true });
     stripLegacyIterationAiKeys(orch);
+    orch.allowedCardCustomTools = preservedAllowed;
     orch.singleAgentModeEnabled = String(orch.executionMode || '') === 'single';
     invalidateSkillInventory();
     notifyOrchSettingsChanged();

@@ -123,11 +123,19 @@ import {
 } from './register-custom-tool.js';
 import { invalidateSkillInventory } from './skill-resolution.js';
 import { registerSkillOrchestrationTools } from './skill-orchestration-tools.js';
-import { reviewIncomingCustomTools } from './character-import-tools-review.js';
 import {
-    collectCustomToolsFromCardExtension,
-    planImportedCardCustomToolsReview,
+    reviewIncomingCustomTools,
+    reviewPreRunCardCustomTools,
+} from './character-import-tools-review.js';
+import {
+    enforceCardCustomToolsGateBeforeRun,
+    reviewImportedCardCustomToolsFlow,
 } from './card-import-custom-tools.js';
+import {
+    renameCardCustomToolsAllowance,
+    revokeCardCustomToolsAllowance,
+    sanitizeAllowedCardCustomToolsList,
+} from './custom-tools-trust.js';
 const skillsApi = __ctx.skills;
 import { openSkillManagerPanel } from '../../skills/skill-manager-panel.js';
 import { maybeAttachSkillsToOrchPresetExport } from '../../skills/embed-export-hook.js';
@@ -348,6 +356,9 @@ export function ensureSettings() {
     if (!extension_settings[MODULE_NAME].chatOverrides || typeof extension_settings[MODULE_NAME].chatOverrides !== 'object') {
         extension_settings[MODULE_NAME].chatOverrides = {};
     }
+    extension_settings[MODULE_NAME].allowedCardCustomTools = sanitizeAllowedCardCustomToolsList(
+        extension_settings[MODULE_NAME].allowedCardCustomTools,
+    );
     return !existed || migratedIterationAi.mutated || JSON.stringify(extension_settings[MODULE_NAME]) !== beforeSerialized;
 }
 
@@ -422,32 +433,38 @@ function wirePresetLibraryMigrationPersist() {
 async function reviewImportedCardCustomTools(avatar, { previousExt = null } = {}) {
     const target = String(avatar || '').trim();
     if (!target) return;
-    const ctx = getContext();
-    const idx = getCharacterIndexByAvatar(ctx, target);
-    if (idx < 0) return;
-    const ext = getCharacterExtensionDataByAvatar(ctx, target);
-    if (!ext || typeof ext !== 'object') return;
-    const { tools } = collectCustomToolsFromCardExtension(ext);
-    if (tools.length === 0) return;
-    if (previousExt && typeof previousExt === 'object') {
-        const previousTools = collectCustomToolsFromCardExtension(previousExt).tools;
-        if (JSON.stringify(tools) === JSON.stringify(previousTools)) {
-            return;
-        }
-    }
-
-    const decision = await reviewIncomingCustomTools({ tools, t: i18n });
-    const plan = planImportedCardCustomToolsReview(ext, decision);
-    if (plan.action === 'keep') return;
+    ensureSettings();
     try {
-        if (plan.action === 'drop') {
-            await persistOrchestratorCharacterExtension(ctx, idx, null);
-        } else {
-            await persistOrchestratorCharacterExtension(ctx, idx, plan.nextExt);
-        }
+        await reviewImportedCardCustomToolsFlow({
+            context: getContext(),
+            settings: extension_settings[MODULE_NAME],
+            avatar: target,
+            previousExt,
+            reviewTools: (tools) => reviewIncomingCustomTools({ tools, t: i18n }),
+            persistExtension: persistOrchestratorCharacterExtension,
+            onSettingsChanged: saveSettingsDebounced,
+        });
     } catch (err) {
-        console.warn(`[${MODULE_NAME}] failed to persist customTools review (${plan.action}) for ${target}:`, err);
+        console.error(`[${MODULE_NAME}] failed to review imported card customTools for ${target}:`, err);
+        notifyError(i18nFormat('Failed to load full character card for custom tools review: ${0}', String(err?.message || err)));
     }
+}
+
+async function gateCharacterCardCustomToolsBeforeRun(context, profile) {
+    ensureSettings();
+    const { profile: gatedProfile } = await enforceCardCustomToolsGateBeforeRun({
+        context,
+        settings: extension_settings[MODULE_NAME],
+        profile,
+        reviewTools: (tools) => reviewPreRunCardCustomTools({ tools, t: i18n }),
+        onSettingsChanged: saveSettingsDebounced,
+        onSkippedUnapproved: () => {
+            if (typeof toastr !== 'undefined' && typeof toastr?.warning === 'function') {
+                toastr.warning(i18n('Skipped unapproved custom tools from this character card.'));
+            }
+        },
+    });
+    return gatedProfile;
 }
 
 function buildOrchestratorResultEventPayload(context, payload, status, options = {}) {
@@ -740,7 +757,11 @@ async function runOrchestration(context, payload, messages, profile) {
         // adapts it back to the spec-shaped `{ stageOutputs, ... }` so the
         // post-run capsule path (`buildCapsule` → `injectCapsuleToPayload`
         // → `storeCompletedOrchestrationSnapshot`) is reused unchanged.
-        const loopProfile = sanitizeLoopProfile(profile);
+        const loopProfile = {
+            ...sanitizeLoopProfile(profile),
+            source: profile.source,
+            key: profile.key,
+        };
         const { runLoopOrchestration } = await import('./loop-runtime.js');
         const loopRun = await runLoopOrchestration(context, payload, loopProfile, {
             settings: extension_settings[MODULE_NAME],
@@ -959,7 +980,7 @@ async function onWorldInfoFinalized(payload) {
     try {
         await loadOrchestratorChatState(context);
         throwIfAborted(orchestrationPayload?.signal, 'Orchestration aborted.');
-        const profile = getEffectiveProfile(context);
+        let profile = getEffectiveProfile(context);
         if (profile.mode === ORCH_EXECUTION_MODE_SINGLE) {
             const message = i18n('Fill in the prompt or reset it to the default.');
             requireStoredPrompt(profile.presets.single_agent.systemPrompt, message);
@@ -974,6 +995,8 @@ async function onWorldInfoFinalized(payload) {
             clearCapsulePrompt(context);
             return;
         }
+        profile = await gateCharacterCardCustomToolsBeforeRun(context, profile);
+        throwIfAborted(orchestrationPayload?.signal, 'Orchestration aborted.');
         const messages = structuredClone(Array.isArray(payload?.coreChat) ? payload.coreChat : []);
         if (messages.length === 0) {
             clearLatestOrchestrationRuntimeTrace(context);
@@ -1430,7 +1453,7 @@ jQuery(() => {
             try {
                 if (!extension_settings[MODULE_NAME]?.enabled) return;
 
-                const profile = getEffectiveProfile(context);
+                let profile = getEffectiveProfile(context);
                 if (!profile) return;
                 // Bail early when the active profile is not director —
                 // we used to fall through and `acquirePlaceholderMessageId`
@@ -1441,6 +1464,10 @@ jQuery(() => {
                 // spec / agenda / loop turn. The dispatch event must be
                 // a no-op for non-director profiles.
                 if (String(profile.mode || '') !== ORCH_EXECUTION_MODE_DIRECTOR) {
+                    return;
+                }
+                profile = await gateCharacterCardCustomToolsBeforeRun(context, profile);
+                if (eventData?.abortSignal?.aborted) {
                     return;
                 }
 
@@ -1730,6 +1757,26 @@ jQuery(() => {
                 await reviewImportedCardCustomTools(avatar, { previousExt });
             } catch (err) {
                 console.warn(`[${MODULE_NAME}] CHARACTER_REPLACED review failed:`, err);
+            }
+        });
+    }
+    if (context.eventTypes?.CHARACTER_RENAMED) {
+        context.eventSource.on(context.eventTypes.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+            ensureSettings();
+            if (renameCardCustomToolsAllowance(extension_settings[MODULE_NAME], oldAvatar, newAvatar)) {
+                saveSettingsDebounced();
+            }
+        });
+    }
+    if (context.eventTypes?.CHARACTER_DELETED) {
+        context.eventSource.on(context.eventTypes.CHARACTER_DELETED, (payload) => {
+            const deletedAvatar = typeof payload === 'string'
+                ? payload
+                : (payload?.character?.avatar || payload?.avatar || '');
+            if (!deletedAvatar) return;
+            ensureSettings();
+            if (revokeCardCustomToolsAllowance(extension_settings[MODULE_NAME], deletedAvatar)) {
+                saveSettingsDebounced();
             }
         });
     }

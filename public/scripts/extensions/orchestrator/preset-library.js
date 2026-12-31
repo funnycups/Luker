@@ -25,6 +25,7 @@ import {
     ORCH_EXECUTION_MODE_LOOP,
     ORCH_EXECUTION_MODE_SPEC,
     createFactoryPresetForMode,
+    flattenLegacyDirectorProfile,
     sanitizeDirectorProfile,
 } from './defaults.js';
 import { sanitizeAgendaWorkingProfile } from './agenda-profile.js';
@@ -313,67 +314,65 @@ export function setActivePresetId(settings, mode, scope, presetId, { context, av
     return true;
 }
 
-/**
- * One-shot in-place migration of a card's legacy `override.<mode>` payload
- * into `presetLibraries.<mode>.default`. Runs the first time a card is
- * touched after the upgrade; subsequent reads short-circuit because the
- * library entry now exists. The legacy fields are deleted from
- * `ext.override` in the same pass, and the legacy `enabled` flag is
- * translated into the new flat `overrideEnabled.<mode>` container so the
- * card's old "on/off" state survives the upgrade.
- *
- * Returns true when something was migrated (caller can use that to
- * trigger a debounced save), false otherwise. Pure-ish: only mutates
- * the supplied character's extension blob in place.
- */
-function migrateLegacyCardOverrideForMode(context, avatar, mode) {
-    if (!context || !avatar) return false;
-    const character = (context.characters || []).find(c => String(c?.avatar || '') === String(avatar));
-    if (!character) return false;
-    const ext = character.data?.extensions?.[MODULE_NAME];
-    if (!ext || typeof ext !== 'object') return false;
-    const override = ext.override && typeof ext.override === 'object' ? ext.override : null;
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function migrateLegacyOverrideIntoLibrariesInPlace(ext, mode, { sanitizeMigrated = true } = {}) {
+    const override = isPlainObject(ext.override) ? ext.override : null;
     if (!override) return false;
+
     let legacyPayload = null;
     let legacyEnabled = null;
     if (mode === ORCH_EXECUTION_MODE_SPEC) {
-        const hasSpecPayload = (override.spec && typeof override.spec === 'object')
-            || (override.presets && typeof override.presets === 'object')
-            || (override.presetPatch && typeof override.presetPatch === 'object');
+        const hasSpecPayload = isPlainObject(override.spec)
+            || isPlainObject(override.presets)
+            || isPlainObject(override.presetPatch);
         if (hasSpecPayload) {
-            legacyPayload = { spec: override.spec, presets: override.presets };
+            const rawSpec = isPlainObject(override.spec)
+                ? (override.spec.mode === ORCH_EXECUTION_MODE_DIRECTOR
+                    ? flattenLegacyDirectorProfile(override.spec)
+                    : { ...override.spec })
+                : {};
+            legacyPayload = {
+                spec: rawSpec,
+                ...(isPlainObject(override.presets) ? { presets: override.presets } : {}),
+            };
             legacyEnabled = typeof override.enabled === 'boolean' ? override.enabled : null;
         }
     } else {
         const sub = override[mode];
-        if (sub && typeof sub === 'object') {
+        if (isPlainObject(sub)) {
             // The agenda/loop/director sub-payload carried its own
             // `enabled` and `updatedAt` fields; strip those, keep the
             // profile body.
             const { enabled, updatedAt: _updatedAt, ...rest } = sub;
-            legacyPayload = rest;
+            legacyPayload = mode === ORCH_EXECUTION_MODE_DIRECTOR
+                ? flattenLegacyDirectorProfile(rest)
+                : rest;
             legacyEnabled = typeof enabled === 'boolean' ? enabled : null;
         }
     }
     if (!legacyPayload) return false;
-    if (!ext.presetLibraries || typeof ext.presetLibraries !== 'object') {
+
+    if (!isPlainObject(ext.presetLibraries)) {
         ext.presetLibraries = makeModeMap(() => ({}));
     }
-    if (!ext.activePresetIds || typeof ext.activePresetIds !== 'object') {
+    if (!isPlainObject(ext.activePresetIds)) {
         ext.activePresetIds = makeModeMap(() => '');
     }
-    if (!ext.presetLibraries[mode] || typeof ext.presetLibraries[mode] !== 'object') {
+    if (!isPlainObject(ext.presetLibraries[mode])) {
         ext.presetLibraries[mode] = {};
     }
     if (Object.keys(ext.presetLibraries[mode]).length === 0) {
-        ext.presetLibraries[mode][DEFAULT_PRESET_ID] = sanitizePresetEntry(mode, {
-            name: DEFAULT_PRESET_NAME,
-            ...legacyPayload,
-        });
+        const entry = { name: DEFAULT_PRESET_NAME, ...legacyPayload };
+        ext.presetLibraries[mode][DEFAULT_PRESET_ID] = sanitizeMigrated
+            ? sanitizePresetEntry(mode, entry)
+            : entry;
         ext.activePresetIds[mode] = DEFAULT_PRESET_ID;
     }
     if (legacyEnabled !== null) {
-        if (!ext.overrideEnabled || typeof ext.overrideEnabled !== 'object') {
+        if (!isPlainObject(ext.overrideEnabled)) {
             ext.overrideEnabled = {};
         }
         if (typeof ext.overrideEnabled[mode] !== 'boolean') {
@@ -403,6 +402,111 @@ function migrateLegacyCardOverrideForMode(context, avatar, mode) {
         delete override[mode];
     }
     return true;
+}
+
+function flattenModeLibraryEntriesInPlace(ext, mode) {
+    const lib = ext?.presetLibraries?.[mode];
+    if (!isPlainObject(lib)) return false;
+    let changed = false;
+    if (mode === ORCH_EXECUTION_MODE_DIRECTOR) {
+        for (const presetId of Object.keys(lib)) {
+            const entry = lib[presetId];
+            if (isPlainObject(entry) && isPlainObject(entry.director)) {
+                lib[presetId] = flattenLegacyDirectorProfile(entry);
+                changed = true;
+            }
+        }
+    } else if (mode === ORCH_EXECUTION_MODE_SPEC) {
+        for (const presetId of Object.keys(lib)) {
+            const entry = lib[presetId];
+            if (
+                isPlainObject(entry?.spec)
+                && entry.spec.mode === ORCH_EXECUTION_MODE_DIRECTOR
+                && isPlainObject(entry.spec.director)
+            ) {
+                lib[presetId] = {
+                    ...entry,
+                    spec: flattenLegacyDirectorProfile(entry.spec),
+                };
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+/**
+ * Unified card-extension migration and normalization:
+ *   1. Moves legacy `override.<mode>` payloads into `presetLibraries.<mode>.default`
+ *      (or discards stale legacy overrides when `presetLibraries.<mode>` is already
+ *      populated) and removes consumed legacy fields from `override`.
+ *   2. Flattens legacy wrapped director entries (`presetLibraries.director.<id>.director`,
+ *      `override.director.director`, and `spec.mode === 'director'` nested wrappers) into
+ *      the canonical flat shape.
+ *
+ * Shared by runtime lazy migration (`migrateLegacyCardOverrideForMode`) and
+ * card-import customTools review (`card-import-custom-tools.js`) so both paths
+ * operate on the exact same canonical schema.
+ *
+ * @param {object} ext — `character.data.extensions.orchestrator` blob.
+ * @param {object} [opts]
+ * @param {readonly string[]} [opts.modes=ORCH_PRESET_MODES]
+ * @param {boolean} [opts.sanitizeMigrated=true]
+ * @returns {boolean} true if `ext` was mutated.
+ */
+export function migrateCardOrchestratorExtensionInPlace(ext, {
+    modes = ALL_MODES,
+    sanitizeMigrated = true,
+} = {}) {
+    if (!isPlainObject(ext)) return false;
+    let changed = false;
+    for (const mode of modes) {
+        if (migrateLegacyOverrideIntoLibrariesInPlace(ext, mode, { sanitizeMigrated })) {
+            changed = true;
+        }
+        if (flattenModeLibraryEntriesInPlace(ext, mode)) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+/**
+ * Return a normalized clone of `character.data.extensions.orchestrator` without
+ * mutating the input or seeding default customTools on clean profiles.
+ *
+ * @param {object|null|undefined} ext
+ * @returns {object|null}
+ */
+export function normalizeCardOrchestratorExtension(ext) {
+    if (!isPlainObject(ext)) return null;
+    const cloned = structuredClone(ext);
+    migrateCardOrchestratorExtensionInPlace(cloned, {
+        modes: ALL_MODES,
+        sanitizeMigrated: false,
+    });
+    return cloned;
+}
+
+/**
+ * One-shot in-place migration of a card's legacy `override.<mode>` payload
+ * and legacy wrapped director entries into the canonical preset-library
+ * shape. Runs the first time a card is touched after the upgrade; subsequent
+ * reads short-circuit because the library entry is already canonical.
+ *
+ * Returns true when something was migrated (caller can use that to
+ * trigger a debounced save), false otherwise.
+ */
+function migrateLegacyCardOverrideForMode(context, avatar, mode) {
+    if (!context || !avatar) return false;
+    const character = (context.characters || []).find(c => String(c?.avatar || '') === String(avatar));
+    if (!character) return false;
+    const ext = character.data?.extensions?.[MODULE_NAME];
+    if (!isPlainObject(ext)) return false;
+    return migrateCardOrchestratorExtensionInPlace(ext, {
+        modes: [mode],
+        sanitizeMigrated: true,
+    });
 }
 
 /**
