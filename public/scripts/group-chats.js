@@ -834,14 +834,13 @@ async function saveGroupChatInternal(groupId, shouldSaveGroup, force = false, re
 }
 
 async function saveGroupChat(groupId, shouldSaveGroup, force = false, retryAttempt = 0, context = null) {
-    if (isChatLoadFailed()) {
-        console.warn('[ChatWrite] Group save skipped: chat load failed.');
-        return false;
-    }
-
     const group = groups.find(x => String(x.id) === String(groupId));
     let saveContext = context;
     if (!saveContext) {
+        if (isChatLoadFailed()) {
+            console.warn('[ChatWrite] Group save skipped: chat load failed.');
+            return false;
+        }
         if (isChatSavesPaused()) {
             console.warn('[ChatWrite] Group save skipped: another character is selected for a moment.');
             return false;
