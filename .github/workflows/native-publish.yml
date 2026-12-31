@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Build and publish prebuilt @funnycups/luker-native-* platform packages via
+# npm OIDC Trusted Publishing. Triggered manually or on `native-v*` tags.
+
+name: Publish Native Core Packages
+
+on:
+  push:
+    tags:
+      - 'native-v*'
+  workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: npm dist-tag (latest, next, etc.)
+        required: false
+        default: latest
+        type: string
+      dry_run:
+        description: Build, test, and pack without publishing to npm
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  prepare:
+    if: github.repository == 'funnycups/Luker'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dist_tag: ${{ steps.meta.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve native package version
+        id: meta
+        shell: bash
+        run: |
+          NATIVE_VERSION="$(node -p "require('./native-core/package-version.json').version")"
+          if [[ "${GITHUB_REF}" == refs/tags/native-v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#native-v}"
+            if [[ "${TAG_VERSION}" != "${NATIVE_VERSION}" ]]; then
+              echo "Tag ${GITHUB_REF_NAME} (${TAG_VERSION}) does not match native-core/package-version.json (${NATIVE_VERSION})." >&2
+              exit 1
+            fi
+          fi
+          DIST_TAG="${{ inputs.dist_tag || 'latest' }}"
+          if [[ "${GITHUB_REF}" == refs/tags/native-v* && "${NATIVE_VERSION}" == *-* ]]; then
+            DIST_TAG="next"
+          fi
+          echo "version=${NATIVE_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "dist_tag=${DIST_TAG}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    if: github.repository == 'funnycups/Luker'
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest
+            container: ''
+            arch: arm64
+            cross: false
+          - target: darwin-x64
+            os: macos-latest
+            container: ''
+            arch: x64
+            cross: true
+          - target: linux-x64-gnu
+            os: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            arch: x64
+            cross: false
+          - target: linux-arm64-gnu
+            os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            arch: arm64
+            cross: false
+          - target: linux-x64-musl
+            os: ubuntu-latest
+            container: node:24-alpine3.21
+            arch: x64
+            cross: false
+          - target: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            container: node:24-alpine3.21
+            arch: arm64
+            cross: false
+          - target: win32-x64
+            os: windows-latest
+            container: ''
+            arch: x64
+            cross: false
+          - target: win32-arm64
+            os: windows-11-arm
+            container: ''
+            arch: arm64
+            cross: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build and verify macOS native addon (${{ matrix.target }})
+        if: startsWith(matrix.target, 'darwin-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          OSX_ARCH="arm64"
+          BUILD_TESTS="ON"
+          if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            OSX_ARCH="x86_64"
+            BUILD_TESTS="OFF"
+          fi
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="${OSX_ARCH}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS="${BUILD_TESTS}"
+          cmake --build native-core/build -j
+          lipo -archs native-core/build/luker_native.node | grep -q "${OSX_ARCH}"
+          if [[ "${BUILD_TESTS}" == "ON" ]]; then
+            ctest --test-dir native-core/build --output-on-failure
+            node -e 'const m = require("./native-core/build/luker_native.node"); if (m.abiVersion !== 1 || m.ping() !== "pong" || !Object.values(m.capabilities).every(Boolean)) process.exit(1); console.log(m.capabilities);'
+          fi
+
+      - name: Build and verify Linux glibc native addon (${{ matrix.target }})
+        if: endsWith(matrix.target, '-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${PWD}:/work" -w /work "${{ matrix.container }}" bash -euo pipefail -c '
+            cmake -S native-core -B native-core/build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLUKER_NATIVE_STATIC_STDLIB=ON \
+              -DLUKER_NATIVE_BUILD_STATIC=OFF \
+              -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+              -DLUKER_NATIVE_BUILD_TESTS=ON
+            cmake --build native-core/build -j
+            ctest --test-dir native-core/build --output-on-failure
+          '
+          node -e 'const m = require("./native-core/build/luker_native.node"); if (m.abiVersion !== 1 || m.ping() !== "pong" || !Object.values(m.capabilities).every(Boolean)) process.exit(1); console.log(m.capabilities);'
+
+      - name: Build and verify Linux musl native addon (${{ matrix.target }})
+        if: endsWith(matrix.target, '-musl')
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${PWD}:/work" -w /work "${{ matrix.container }}" sh -eu -c '
+            apk add --no-cache cmake g++ make
+            cmake -S native-core -B native-core/build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLUKER_NATIVE_STATIC_STDLIB=ON \
+              -DLUKER_NATIVE_BUILD_STATIC=OFF \
+              -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+              -DLUKER_NATIVE_BUILD_TESTS=ON
+            cmake --build native-core/build -j
+            ctest --test-dir native-core/build --output-on-failure
+            node -e "const m = require(\"./native-core/build/luker_native.node\"); if (m.abiVersion !== 1 || m.ping() !== \"pong\" || !Object.values(m.capabilities).every(Boolean)) process.exit(1); console.log(m.capabilities);"
+          '
+
+      - name: Build and verify Windows native addon (${{ matrix.target }})
+        if: startsWith(matrix.target, 'win32-')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archFlag = if ("${{ matrix.arch }}" -eq "arm64") { "ARM64" } else { "x64" }
+          cmake -S native-core -B native-core/build -A $archFlag `
+            -DLUKER_NATIVE_BUILD_STATIC=OFF `
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON `
+            -DLUKER_NATIVE_BUILD_TESTS=ON
+          cmake --build native-core/build --config Release --parallel
+          ctest --test-dir native-core/build -C Release --output-on-failure
+          node -e 'const m = require("./native-core/build/luker_native.node"); if (m.abiVersion !== 1 || m.ping() !== "pong" || !Object.values(m.capabilities).every(Boolean)) process.exit(1); console.log(m.capabilities);'
+
+      - name: Stage npm platform package
+        shell: bash
+        run: |
+          node scripts/stage-native-packages.mjs \
+            --target "${{ matrix.target }}" \
+            --addon native-core/build/luker_native.node \
+            --output-dir "dist-native-pkg/${{ matrix.target }}" \
+            --version "${{ needs.prepare.outputs.version }}"
+          (cd "dist-native-pkg/${{ matrix.target }}" && npm pack --dry-run)
+
+      - name: Upload staged native package
+        uses: actions/upload-artifact@v4
+        with:
+          name: luker-native-pkg-${{ matrix.target }}
+          path: dist-native-pkg/${{ matrix.target }}
+          if-no-files-found: error
+
+  publish:
+    if: github.repository == 'funnycups/Luker' && inputs.dry_run != true
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+
+      - name: Download all staged platform packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: luker-native-pkg-*
+          path: staged-native-packages
+
+      - name: Publish platform packages to npm
+        env:
+          DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          for pkg_dir in staged-native-packages/luker-native-pkg-*; do
+            PKG_NAME="$(node -p "require('./${pkg_dir}/package.json').name")"
+            PKG_VER="$(node -p "require('./${pkg_dir}/package.json').version")"
+            if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
+              echo "${PKG_NAME}@${PKG_VER} already published; skipping."
+              continue
+            fi
+            (cd "${pkg_dir}" && npm publish --access public --tag "${DIST_TAG}")
+          done

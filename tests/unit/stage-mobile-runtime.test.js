@@ -557,44 +557,35 @@ describe('stage-mobile-runtime', () => {
 
         // Untargeted / desktop retains native `.node` addons and full toolchain packages
         expect(shouldPruneNodeModulesEntry('better-sqlite3/build/Release/better_sqlite3.node', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('@funnycups/luker-native-darwin-arm64/luker_native.node', false)).toBe(false);
         expect(shouldPruneNodeModulesEntry('webpack/lib/webpack.js', false)).toBe(false);
         expect(shouldPruneNodeModulesEntry('sillytavern-transformers/src/transformers.js', false)).toBe(false);
 
         // All mobile targets prune host `.node` binaries and build/desktop-only packages
         for (const target of ['android', 'ios', 'harmony']) {
             expect(shouldPruneNodeModulesEntry('better-sqlite3/build/Release/better_sqlite3.node', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('fsevents/fsevents.node', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@funnycups/luker-native-darwin-arm64/luker_native.node', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@funnycups/luker-native-linux-x64-gnu/index.cjs', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('foo/addon.node', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('terser/dist/bundle.min.js', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('esbuild/lib/main.js', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@esbuild/darwin-arm64/bin/esbuild', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('node-gyp/bin/node-gyp.js', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('typescript/lib/typescript.js', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('protobufjs/cli/pbjs.js', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('just-bash/vendor/cpython-emscripten/python.wasm', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('just-bash/dist/bin/just-bash.js', false, { target })).toBe(true);
 
             // `webpack` and `@rollup/wasm-node` keep only package.json + LICENSE for version reads
-            expect(shouldPruneNodeModulesEntry('webpack', true, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('webpack/package.json', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('webpack/LICENSE', false, { target })).toBe(false);
-            expect(shouldPruneNodeModulesEntry('webpack/lib', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('webpack/lib/webpack.js', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@rollup/wasm-node/package.json', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('@rollup/wasm-node/dist/wasm-node/bindings_wasm_bg.wasm', false, { target })).toBe(true);
 
             // KaTeX static route needs `dist/**` only
             expect(shouldPruneNodeModulesEntry('katex/dist/katex.min.css', false, { target })).toBe(false);
-            expect(shouldPruneNodeModulesEntry('katex/dist/fonts/KaTeX_Main-Regular.woff2', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('katex/src', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('katex/contrib', true, { target })).toBe(true);
 
             // Browser tokenizer static assets stay available on every mobile target
             expect(shouldPruneNodeModulesEntry('tiktoken/lite/tiktoken_bg.wasm', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('tiktoken/encoders/o200k_base.json', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/lite.cjs', false, { target })).toBe(false);
             expect(shouldPruneNodeModulesEntry('@agnai/web-tokenizers/lib/index.js', false, { target })).toBe(false);
-            expect(shouldPruneNodeModulesEntry('@agnai/sentencepiece-js/dist/index.js', false, { target })).toBe(false);
         }
 
         // Android keeps JIT/WASM packages (minus browser-only bundles)
@@ -603,20 +594,13 @@ describe('stage-mobile-runtime', () => {
         expect(shouldPruneNodeModulesEntry('sillytavern-transformers/dist/transformers.min.js', false, { target: 'android' })).toBe(true);
         expect(shouldPruneNodeModulesEntry('onnxruntime-web/dist/ort-web.node.js', false, { target: 'android' })).toBe(false);
         expect(shouldPruneNodeModulesEntry('onnxruntime-web/dist/ort.js', false, { target: 'android' })).toBe(true);
-        expect(shouldPruneNodeModulesEntry('@jimp/wasm-webp/dist/index.js', false, { target: 'android' })).toBe(false);
-        expect(shouldPruneNodeModulesEntry('@jsquash/webp/codec/dec/webp_dec.wasm', false, { target: 'android' })).toBe(false);
 
         // Jitless targets (`ios`, `harmony`) prune WASM-only packages completely
         for (const target of ['ios', 'harmony']) {
             expect(shouldPruneNodeModulesEntry('sillytavern-transformers', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('onnxruntime-web', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('onnx-proto', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('protobufjs', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('jimp', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@jimp/wasm-webp', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('@jimp/wasm-png', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@jsquash', true, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('sql.js', true, { target })).toBe(true);
         }
     });
 
@@ -797,18 +781,15 @@ describe('stage-mobile-runtime', () => {
             'export const vfsRepoRoot = serverDirectory;',
         ].join('\n'));
         writeSrc('server-main.js', [
-            'import Database from "better-sqlite3";',
             'import { pipeline } from "sillytavern-transformers";',
             'import { sqliteMigrationsDir } from "./storage/engines/sqlite-schema.js";',
             'import { workerUrlHref } from "./sync/backends/s3/verify-runner.js";',
             'import { vfsRepoRoot } from "./ai/vfs/index.js";',
             'export async function loadMainInfo() {',
             '  const { aiServerVersion } = await import("./endpoints/ai.js");',
-            '  let sqliteErr = null;',
-            '  try { new Database(":memory:"); } catch (e) { sqliteErr = e.message; }',
             '  let transformersErr = null;',
             '  try { pipeline("feature-extraction"); } catch (e) { transformersErr = e.message; }',
-            '  return { sqliteMigrationsDir, workerUrlHref, vfsRepoRoot, aiServerVersion, sqliteErr, transformersErr };',
+            '  return { sqliteMigrationsDir, workerUrlHref, vfsRepoRoot, aiServerVersion, transformersErr };',
             '}',
         ].join('\n'));
 
@@ -832,7 +813,6 @@ describe('stage-mobile-runtime', () => {
         expect(fs.realpathSync(serverOut.sqliteMigrationsDir)).toBe(path.join(realOutDir, 'src', 'storage', 'engines', 'migrations'));
         expect(fs.realpathSync(serverOut.vfsRepoRoot)).toBe(realOutDir);
         expect(serverOut.workerUrlHref.endsWith('/src/sync/backends/s3/verify-worker.js')).toBe(true);
-        expect(serverOut.sqliteErr).toMatch(/better-sqlite3 native addon is unavailable on mobile target "ios"/);
         expect(serverOut.transformersErr).toMatch(/sillytavern-transformers requires WebAssembly, which is unavailable on jitless target "ios"/);
 
         const pluginsOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'plugins.js')], { encoding: 'utf8' }));

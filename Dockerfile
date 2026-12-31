@@ -1,3 +1,19 @@
+FROM node:lts-alpine3.24 AS native-builder
+
+WORKDIR /native-build
+RUN apk add --no-cache cmake g++ make
+
+COPY native-core ./native-core
+
+RUN \
+  cmake -S native-core -B native-core/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLUKER_NATIVE_BUILD_STATIC=OFF \
+    -DLUKER_NATIVE_BUILD_SHARED=OFF \
+    -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+    -DLUKER_NATIVE_BUILD_TESTS=OFF && \
+  cmake --build native-core/build -j
+
 FROM node:lts-alpine3.24
 
 # Arguments
@@ -16,16 +32,16 @@ ENV NODE_ENV=production
 
 # Bundle app source and set ownership
 COPY --chown=node:node . ./
+COPY --from=native-builder --chown=node:node /native-build/native-core/build/luker_native.node ./native-core/build/luker_native.node
 
 RUN \
   echo "*** Install npm packages ***" && \
   npm ci --no-audit --no-fund --loglevel=error --no-progress --omit=dev --ignore-scripts && \
-  npm run storage:install-sqlite && \
   npm cache clean --force
 
-# A rebuild that silently skips its script would leave the SQLite backend broken
-# until the first migration. Fail the image build instead.
-RUN node --input-type=module -e "import Database from 'better-sqlite3'; new Database(':memory:').close()"
+# Verify the embedded native-core addon and SQLite engine load cleanly before
+# shipping the image.
+RUN node --input-type=module -e "import { getNativeBinding } from './src/native/binding.js'; import { resolveSqliteDriver } from './src/storage/engines/sqlite-driver.js'; const b = getNativeBinding(); if (!b || b.ping() !== 'pong') throw new Error('native-core unavailable'); for (const [k, v] of Object.entries(b.capabilities)) { if (!v) throw new Error('missing native capability: ' + k); } const { Database, driver } = resolveSqliteDriver(); if (driver !== 'native') throw new Error('expected native sqlite driver, got ' + driver); const db = new Database(':memory:'); db.close();"
 
 # Create config directory and link config.yaml. Added hardcoded dirs(constants.js?)
 # that must be present for Non-Root Mode and volumeless docker runs.

@@ -66,6 +66,7 @@ export const ALWAYS_EXTERNAL_PACKAGES = Object.freeze([
  * disabled optional dependencies.
  */
 export const MOBILE_EXCLUDED_EXTERNAL_PACKAGES = Object.freeze([
+    '@funnycups/luker-native-*',
     'better-sqlite3',
     'fsevents',
     'webpack',
@@ -169,13 +170,6 @@ function buildEsbuildExternalPatterns(target) {
         patterns.add(`${pkg}/*`);
     }
     for (const pkg of MOBILE_EXCLUDED_EXTERNAL_PACKAGES) {
-        // On mobile targets, `better-sqlite3` is statically imported by
-        // `src/storage/engines/sqlite-engine.js` (reached via `users-admin.js`),
-        // so it is intercepted by an explicit unavailable-error virtual module
-        // rather than failing static ESM link when the desktop addon is pruned.
-        if (target && pkg === 'better-sqlite3') {
-            continue;
-        }
         patterns.add(pkg);
         if (!pkg.includes('*')) {
             patterns.add(`${pkg}/*`);
@@ -383,7 +377,7 @@ export function assertNoUnsafeImportMeta(source, relPath, acorn) {
  * module-relative `import.meta` path resolution, collapses `just-bash` to its
  * single-file CJS bundle (avoiding ~200 tiny command chunks), provides local
  * `__filename`/`__dirname` bindings to the 3 CJS files inside `@npmcli`, and
- * guards `better-sqlite3` / `sillytavern-transformers` on mobile/jitless targets.
+ * guards WebAssembly-only modules on jitless targets.
  *
  * @param {string} repoRoot
  * @param {'android' | 'ios' | 'harmony' | null} target
@@ -404,24 +398,6 @@ function createMobileServerBundlePlugin(repoRoot, target, acorn) {
                 build.onResolve({ filter: /^just-bash$/ }, () => ({
                     path: justBashCjs,
                 }));
-            }
-
-            if (target) {
-                build.onResolve({ filter: /^better-sqlite3$/ }, () => ({
-                    path: 'better-sqlite3',
-                    namespace: 'luker-mobile-unavailable',
-                }));
-                build.onLoad({ filter: /^better-sqlite3$/, namespace: 'luker-mobile-unavailable' }, () => {
-                    const msg = `better-sqlite3 native addon is unavailable on mobile target "${target}".`;
-                    return {
-                        loader: 'js',
-                        contents: [
-                            'export default class BetterSqlite3Unavailable {',
-                            `    constructor() { throw new Error(${JSON.stringify(msg)}); }`,
-                            '}',
-                        ].join('\n'),
-                    };
-                });
             }
 
             if (jitless) {

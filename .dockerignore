@@ -25,6 +25,7 @@
 /colab
 /data
 /dist
+/native-core/build*
 /node_modules
 /tests
 

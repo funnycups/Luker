@@ -324,8 +324,14 @@ function shouldPruneMobileTargetEntry(segments, isDirectory, target) {
     const inner = getPackageInnerSegments(segments);
     const lowerBase = segments[segments.length - 1].toLowerCase();
 
-    // Never ship desktop/host-compiled native `.node` binaries into mobile runtimes.
+    // Never ship desktop/host-compiled native `.node` binaries or prebuilt desktop
+    // native packages into mobile runtimes (mobile hosts statically/independently
+    // link `luker_native` via `process._linkedBinding`).
     if (!isDirectory && lowerBase.endsWith('.node')) {
+        return true;
+    }
+
+    if (pkgKey.startsWith('@funnycups/luker-native-')) {
         return true;
     }
 
