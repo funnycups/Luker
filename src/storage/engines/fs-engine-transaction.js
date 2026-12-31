@@ -786,6 +786,7 @@ function registerSettingsHandler(tx) {
     // the delta. Keep the parsed rows only in this transaction. Recheck the file
     // identity after the await and reload if the file has changed.
     let snapshot = null;
+    const stampOf = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
     function readRows(handle) {
         const fp = filePath({ handle });
         const stat = fs.statSync(fp, { bigint: true, throwIfNoEntry: false });
@@ -793,12 +794,28 @@ function registerSettingsHandler(tx) {
             snapshot = null;
             return null;
         }
-        const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
-        if (snapshot?.fp === fp && snapshot.stamp === stamp) return snapshot.rows;
-        const doc = tx._handlers.get('settings').get({ handle });
-        const rows = doc == null ? null : settingsValueRows(doc);
-        snapshot = { fp, stamp, rows };
-        return rows;
+        if (snapshot?.fp === fp && snapshot.stamp === stampOf(stat)) return snapshot.rows;
+        let fd;
+        try {
+            fd = fs.openSync(fp, 'r');
+            const fdStat = fs.fstatSync(fd, { bigint: true });
+            const doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+            if (doc == null) {
+                snapshot = null;
+                return null;
+            }
+            const rows = settingsValueRows(doc);
+            snapshot = { fp, stamp: stampOf(fdStat), rows };
+            return rows;
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                snapshot = null;
+                return null;
+            }
+            throw error;
+        } finally {
+            if (fd !== undefined) fs.closeSync(fd);
+        }
     }
     tx._handlers.set('settings', {
         get(key) {
