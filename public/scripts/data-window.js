@@ -710,6 +710,24 @@ export class DataPages extends LukerWindow {
         return page.result.link(page.addr);
     }
 
+    snapPairQrSvgSize(slot) {
+        const svgEl = slot?.querySelector(':scope > svg[viewBox]');
+        if (!svgEl) return;
+        const parts = String(svgEl.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+        const total = parts[2];
+        if (!(total > 0)) return;
+        const style = globalThis.getComputedStyle?.(slot);
+        const padX = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 24;
+        const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 24;
+        const avail = Math.min((slot.clientWidth || 264) - padX, (slot.clientHeight || 264) - padY);
+        const modulePx = Math.floor(avail / total);
+        if (modulePx >= 2) {
+            const snapped = modulePx * total;
+            svgEl.style.width = `${snapped}px`;
+            svgEl.style.height = `${snapped}px`;
+        }
+    }
+
     mountPairQrSvg() {
         const page = this.top;
         const slot = this.root.querySelector('[data-qr-slot]');
@@ -718,6 +736,7 @@ export class DataPages extends LukerWindow {
         const key = `${page.result.peerId}|${link}`;
         if (page.qrKey === key && page.qrSvg) {
             slot.innerHTML = page.qrSvg;
+            this.snapPairQrSvgSize(slot);
             return;
         }
         if (page.qrKey === key && page.qrError) {
@@ -732,7 +751,10 @@ export class DataPages extends LukerWindow {
                 if (this.top !== page || page.qrKey !== key) return;
                 page.qrSvg = svg;
                 const liveSlot = this.root.querySelector('[data-qr-slot]');
-                if (liveSlot) liveSlot.innerHTML = svg;
+                if (liveSlot) {
+                    liveSlot.innerHTML = svg;
+                    this.snapPairQrSvgSize(liveSlot);
+                }
             },
             (err) => {
                 if (this.top !== page || page.qrKey !== key) return;
