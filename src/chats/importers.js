@@ -206,7 +206,7 @@ export function removeInjectFilters(data) {
 }
 
 /**
- * Parses a character JSONL import, validating the header shape and flattening
+ * Parses a character JSONL import, preserving headerless messages and flattening
  * nested Chub `mes` / `swipes` payloads.
  * @param {string} userName
  * @param {string} characterName
@@ -231,6 +231,13 @@ export function parseCharacterJsonlImport(userName, characterName, rawText) {
     }
 
     const flattened = parsedAll.map(flattenChubLineData);
+    // A legacy header can have a name, but it does not carry a message.
+    if (typeof flattened[0].mes === 'string'
+        && !Object.hasOwn(parsedHeader, 'chat_metadata')
+        && !Object.hasOwn(parsedHeader, 'user_name')
+        && !Object.hasOwn(parsedHeader, 'character_name')) {
+        return { header: createChatHeader(), body: flattened };
+    }
     return {
         header: flattened[0],
         body: flattened.slice(1),

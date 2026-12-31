@@ -466,6 +466,17 @@ describe('src/chats/importers.js', () => {
         expect(unsupportedErr.status).toBe(400);
     });
 
+    test('character JSONL recognizes a single Chub message without reclassifying legacy headers', () => {
+        const first = { name: 'Alice', is_user: false, mes: { message: 'Hello' } };
+        const single = parseCharacterJsonlImport('User', 'Alice', JSON.stringify(first));
+        expect(single.header).toEqual(createChatHeader());
+        expect(single.body).toEqual([{ ...first, mes: 'Hello' }]);
+
+        const legacy = { name: 'Legacy', chat_metadata: { note: 'keep' } };
+        const withHeader = parseCharacterJsonlImport('User', 'Alice', JSON.stringify(legacy));
+        expect(withHeader).toEqual({ header: legacy, body: [] });
+    });
+
     test('parseCharacterJsonlImport flattens Chub chats and rejects invalid JSONL', () => {
         const chubRaw = [
             JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: {} }),
