@@ -58,7 +58,10 @@ async function applyConfig(value) {
     setConfigFilePath(file);
 }
 
-const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body), headers: new Headers() });
+const jsonResponse = (body) => new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+});
 
 /**
  * Loads fresh modules with the given config value and serves a router.
@@ -145,7 +148,10 @@ describe('NanoGPT host selection', () => {
             fetchMock.mockResolvedValue(jsonResponse({ data: [] }));
             const base = await start(value, '../src/endpoints/backends/chat-completions.js', '/cc');
             expect((await post(`${base}/multimodal-models/nanogpt`)).status).toBe(200);
-            expect(fetchMock).toHaveBeenCalledWith(`${host}/api/v1/models?detailed=true`);
+            expect(fetchMock).toHaveBeenCalledWith(
+                `${host}/api/v1/models?detailed=true`,
+                expect.objectContaining({ signal: expect.any(AbortSignal) }),
+            );
         });
 
         test('chat status (model discovery)', async () => {

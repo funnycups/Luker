@@ -2,6 +2,7 @@ import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
+import { ResponseBodyTooLargeError, readResponseJson } from '../../net/read-response-body.js';
 import { redactError } from '../../util/redact.js';
 import { discardResponseBody, isAbortError, readJsonWithByteLimit } from './model-list-probe-utils.js';
 
@@ -85,8 +86,11 @@ export async function fetchGoogleModels(modelsUrl, fetchImpl = fetch, {
             data = await readJsonWithByteLimit(response, byteBudget, signal);
         } else {
             try {
-                data = await response.json();
+                data = await readResponseJson(response, { signal });
             } catch (cause) {
+                if (signal?.aborted || isAbortError(cause) || cause instanceof ResponseBodyTooLargeError) {
+                    throw cause;
+                }
                 throw new GoogleModelsResponseError(`Failed to parse Google AI Studio models page ${pageNumber}.`, { cause });
             }
         }

@@ -58,7 +58,10 @@ afterAll(async () => {
 
 beforeEach(() => {
     upstream.mockReset();
-    upstream.mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: 'Synthetic caption' } }] }) });
+    upstream.mockImplementation(async () => new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Synthetic caption' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+    ));
 });
 
 describe('self-hosted backend routes use the key of the backend they serve', () => {

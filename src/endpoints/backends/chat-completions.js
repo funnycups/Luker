@@ -99,6 +99,13 @@ import {
     parseDraftProbeAuth,
     readProbeJsonResponse,
 } from './model-list-probe-utils.js';
+import {
+    ResponseBodyTooLargeError,
+    createDisconnectAbortController,
+    destroyResponseBody,
+    readResponseJson,
+    readResponseText,
+} from '../../net/read-response-body.js';
 
 const API_OPENAI = 'https://api.openai.com/v1';
 const API_CLAUDE = 'https://api.anthropic.com/v1';
@@ -448,13 +455,7 @@ router.post('/status', async function (request, statusResponse) {
         return sendChatGPTModels(request, statusResponse);
     }
     const isDraftProbe = request.body?.draft_probe === true;
-    const abortController = new AbortController();
-    const onResponseClose = () => {
-        if (!statusResponse.writableEnded) {
-            abortController.abort();
-        }
-    };
-    statusResponse.on('close', onResponseClose);
+    const { controller: abortController, cleanup: cleanupDisconnect } = createDisconnectAbortController(statusResponse);
     let proxyCleanup = () => {};
     let customAuth;
 
@@ -721,19 +722,24 @@ router.post('/status', async function (request, statusResponse) {
                     const response = await fetchImpl(modelsUrl, {
                         method: 'GET',
                         headers: fireworksHeaders,
+                        signal: abortController.signal,
                     });
 
                     if (response.ok) {
                         /** @type {any} */
-                        const data = await response.json();
+                        const data = await readResponseJson(response, { signal: abortController.signal });
                         const models = mapFireworksModels(data);
                         console.debug('Available Fireworks models:', models.map(m => m.id));
                         return statusResponse.send({ data: models });
                     } else {
+                        destroyResponseBody(response);
                         console.warn('Fireworks models endpoint failed:', response.status, response.statusText);
                         return statusResponse.send({ error: true, data: { data: [] } });
                     }
                 } catch (error) {
+                    if (abortController.signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                        throw error;
+                    }
                     console.error('Error fetching Fireworks models:', redactError(error));
                     return statusResponse.send({ error: true, data: { data: [] } });
                 }
@@ -778,11 +784,12 @@ router.post('/status', async function (request, statusResponse) {
                 const response = await fetchImpl(claudeModelsUrl, {
                     method: 'GET',
                     headers: claudeHeaders,
+                    signal: abortController.signal,
                 });
 
                 if (response.ok) {
                     /** @type {any} */
-                    const data = await response.json();
+                    const data = await readResponseJson(response, { signal: abortController.signal });
                     const models = (Array.isArray(data?.data) ? data.data : [])
                         .map(model => ({ id: String(model?.id || '').trim() }))
                         .filter(model => model.id.length > 0);
@@ -791,9 +798,13 @@ router.post('/status', async function (request, statusResponse) {
                     return statusResponse.send({ data: models });
                 }
 
+                destroyResponseBody(response);
                 console.warn('Claude models endpoint failed:', response.status, response.statusText);
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             } catch (error) {
+                if (abortController.signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                    throw error;
+                }
                 console.error('Error fetching Claude models:', redactError(error));
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             }
@@ -868,16 +879,16 @@ router.post('/status', async function (request, statusResponse) {
                 if (hasSelfSuppliedAuth && mode !== 'reverse_proxy') {
                     modelsUrl = buildVertexModelsUrl({ region, origin });
                 } else {
-                    const auth = await getVertexAIAuth(request);
+                    const auth = await getVertexAIAuth(request, { signal: abortController.signal });
                     ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));
                 }
                 applyStatusAdditionalHeaders(modelHeaders, request.body);
 
-                const models = await fetchVertexModels(modelsUrl, { headers: modelHeaders, fetchImpl });
+                const models = await fetchVertexModels(modelsUrl, { headers: modelHeaders, fetchImpl, signal: abortController.signal });
                 console.info('Available Vertex AI models:', models.map(m => m.id));
                 return statusResponse.send({ data: models });
             } catch (error) {
-                if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+                if (error instanceof ProbeError || error instanceof SecretResolutionError || abortController.signal.aborted || isAbortError(error)) {
                     throw error;
                 }
                 if (error instanceof VertexModelsHttpError) {
@@ -931,10 +942,13 @@ router.post('/status', async function (request, statusResponse) {
                 : `${apiUrl}/${apiVersion}/models?key=${encodeURIComponent(apiKey)}`;
 
             try {
-                const models = await fetchGoogleModels(modelsUrl, googleFetch);
+                const models = await fetchGoogleModels(modelsUrl, googleFetch, { signal: abortController.signal });
                 console.info('Available Google AI Studio models:', models.map(m => m.id));
                 return statusResponse.send({ data: models });
             } catch (error) {
+                if (abortController.signal.aborted || isAbortError(error)) {
+                    throw error;
+                }
                 if (error instanceof GoogleModelsHttpError) {
                     console.warn('Google AI Studio models endpoint failed:', error.status, error.statusText);
                     return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
@@ -1016,11 +1030,19 @@ router.post('/status', async function (request, statusResponse) {
                 const apiConfigTest = await fetchImpl(modelsUrl, {
                     method: 'GET',
                     headers: azureGetHeaders,
+                    signal: abortController.signal,
                 });
 
                 if (!apiConfigTest.ok) {
                     let errText = '';
-                    try { errText = await apiConfigTest.text(); } catch { /* response body may be empty */ }
+                    try {
+                        errText = await readResponseText(apiConfigTest, { signal: abortController.signal });
+                    } catch (err) {
+                        if (abortController.signal.aborted || isAbortError(err)) {
+                            throw err;
+                        }
+                        destroyResponseBody(apiConfigTest);
+                    }
 
                     console.warn('Azure OpenAI GET /models failed:', apiConfigTest.status, apiConfigTest.statusText, redactText(errText || ''));
 
@@ -1028,6 +1050,7 @@ router.post('/status', async function (request, statusResponse) {
                     const message = azureStatusErrorMap[apiConfigTest.status] ?? defaultMessage;
                     return statusResponse.status(apiConfigTest.status).send({ error: true, message });
                 }
+                destroyResponseBody(apiConfigTest);
 
                 // ---- B) POST /chat/completions: verify deployment + read underlying model ID ----
                 // Small, deterministic probe to minimize cost/latency
@@ -1041,12 +1064,16 @@ router.post('/status', async function (request, statusResponse) {
                     method: 'POST',
                     headers: azureChatHeaders,
                     body: JSON.stringify(modelPayload),
+                    signal: abortController.signal,
                 });
 
                 let modelResponse;
                 try {
-                    modelResponse = await modelRequest.json();
-                } catch {
+                    modelResponse = await readResponseJson(modelRequest, { signal: abortController.signal });
+                } catch (err) {
+                    if (abortController.signal.aborted || isAbortError(err) || err instanceof ResponseBodyTooLargeError) {
+                        throw err;
+                    }
                     modelResponse = { raw: 'Failed to parse JSON response from chat completions probe.' };
                 }
 
@@ -1062,6 +1089,9 @@ router.post('/status', async function (request, statusResponse) {
                 // Consistent response format: always an array of { id }
                 return statusResponse.send({ data: [{ id: modelId }] });
             } catch (error) {
+                if (abortController.signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                    throw error;
+                }
                 console.error('Azure OpenAI status check connection error:', redactError(error));
                 return statusResponse.status(500).send({ error: true, message: 'Failed to connect to the Azure endpoint.' });
             }
@@ -1130,11 +1160,12 @@ router.post('/status', async function (request, statusResponse) {
                     const response = await fetchImpl(modelsUrl, {
                         method: 'GET',
                         headers: workersAiHeaders,
+                        signal: abortController.signal,
                     });
 
                     if (response.ok) {
                         /** @type {any} */
-                        const data = await response.json();
+                        const data = await readResponseJson(response, { signal: abortController.signal });
                         const models = Array.isArray(data?.result)
                             ? data.result.map(model => ({ ...model, id: model.name }))
                             : [];
@@ -1142,10 +1173,14 @@ router.post('/status', async function (request, statusResponse) {
                         console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
                         return statusResponse.send({ data: models });
                     } else {
+                        destroyResponseBody(response);
                         console.warn('Cloudflare Workers AI models endpoint failed:', response.status, response.statusText);
                         return statusResponse.status(response.status).send({ error: true });
                     }
                 } catch (error) {
+                    if (abortController.signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                        throw error;
+                    }
                     console.error('Error fetching Cloudflare Workers AI models:', redactError(error));
                     return statusResponse.status(500).send({ error: true });
                 }
@@ -1191,7 +1226,7 @@ router.post('/status', async function (request, statusResponse) {
         const response = await fetchImpl(modelsUrl, {
             method: 'GET',
             headers: requestHeaders,
-            ...(isDraftProbe ? { signal: abortController.signal } : {}),
+            signal: abortController.signal,
             ...(customAuth?.redirect ? { redirect: customAuth.redirect } : {}),
         });
 
@@ -1211,7 +1246,7 @@ router.post('/status', async function (request, statusResponse) {
 
         if (response.ok) {
             /** @type {any} */
-            let data = await response.json();
+            let data = await readResponseJson(response, { signal: abortController.signal });
             data = normalizeCommonModelsResponse(source, data);
 
             statusResponse.send(data);
@@ -1246,9 +1281,14 @@ router.post('/status', async function (request, statusResponse) {
         } else {
             let bodySnippet = '';
             try {
-                const bodyText = await response.text();
+                const bodyText = await readResponseText(response, { signal: abortController.signal });
                 bodySnippet = bodyText.length > 500 ? bodyText.slice(0, 500) + '…' : bodyText;
-            } catch { /* body may already be consumed or unreadable */ }
+            } catch (err) {
+                if (abortController.signal.aborted || isAbortError(err)) {
+                    throw err;
+                }
+                destroyResponseBody(response);
+            }
             console.error(
                 `Chat Completion status check failed (GET ${sanitizeUrl(modelsUrl)} -> ${response.status} ${response.statusText}).`,
                 'Either Access Token is incorrect or API endpoint is down.',
@@ -1298,6 +1338,21 @@ router.post('/status', async function (request, statusResponse) {
             });
         }
 
+        if (abortController.signal.aborted || statusResponse.writableEnded || statusResponse.destroyed || isAbortError(e)) {
+            if (!statusResponse.headersSent && !statusResponse.writableEnded && !statusResponse.destroyed) {
+                statusResponse.status(499).end();
+            }
+            return;
+        }
+
+        if (e instanceof ResponseBodyTooLargeError) {
+            console.error(redactError(e));
+            if (!statusResponse.headersSent) {
+                return statusResponse.status(e.status).send({ error: true, message: e.message });
+            }
+            return statusResponse.end();
+        }
+
         console.error(redactError(e));
 
         if (!statusResponse.headersSent) {
@@ -1306,7 +1361,7 @@ router.post('/status', async function (request, statusResponse) {
             statusResponse.end();
         }
     } finally {
-        statusResponse.off('close', onResponseClose);
+        cleanupDisconnect();
         proxyCleanup();
     }
 });
@@ -1519,16 +1574,39 @@ router.post('/generate', async (req, res) => {
 
 const multimodalModels = express.Router();
 
+function handleMultimodalModelsError(error, res, signal) {
+    if (isInvalidUrlError(error)) {
+        return res.status(400).json({ error: 'invalid_url', message: error.message });
+    }
+    if (error instanceof SecretResolutionError) {
+        return res.status(error.status).json({ error: error.message });
+    }
+    if (signal?.aborted || isAbortError(error)) {
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+            return res.status(499).end();
+        }
+        return undefined;
+    }
+    if (error instanceof ResponseBodyTooLargeError) {
+        console.error(error);
+        return res.status(error.status).json({ error: error.message });
+    }
+    console.error(error);
+    return res.sendStatus(500);
+}
+
 multimodalModels.post('/pollinations', async (_req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
-        const response = await fetch('https://gen.pollinations.ai/models');
+        const response = await fetch('https://gen.pollinations.ai/models', { signal });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
 
         if (!Array.isArray(data)) {
             return res.json([]);
@@ -1540,21 +1618,24 @@ multimodalModels.post('/pollinations', async (_req, res) => {
             .map(m => m.name);
         return res.json(multimodalModels);
     } catch (error) {
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/aimlapi', async (_req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
-        const response = await fetch('https://api.aimlapi.com/v1/models');
+        const response = await fetch('https://api.aimlapi.com/v1/models', { signal });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
 
         if (!Array.isArray(data?.data)) {
             return res.json([]);
@@ -1563,21 +1644,24 @@ multimodalModels.post('/aimlapi', async (_req, res) => {
         const multimodalModels = data.data.filter(m => m?.features?.includes('openai/chat-completion.vision')).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/nanogpt', async (_req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
-        const response = await fetch(`${NANOGPT_HOST}/api/v1/models?detailed=true`);
+        const response = await fetch(`${NANOGPT_HOST}/api/v1/models?detailed=true`, { signal });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
 
         if (!Array.isArray(data?.data)) {
             return res.json([]);
@@ -1586,30 +1670,35 @@ multimodalModels.post('/nanogpt', async (_req, res) => {
         const multimodalModels = data.data.filter(m => m?.capabilities?.vision).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/electronhub', async (_req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
-        const response = await fetch('https://api.electronhub.ai/v1/models');
+        const response = await fetch('https://api.electronhub.ai/v1/models', { signal });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
         const multimodalModels = data.data.filter(m => m.metadata?.vision).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/chutes', async (req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
         const key = resolveRequestSecret(req, SECRET_KEYS.CHUTES);
 
@@ -1621,13 +1710,15 @@ multimodalModels.post('/chutes', async (req, res) => {
             headers: {
                 'Authorization': `Bearer ${key}`,
             },
+            signal,
         });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
 
         const modelsData = /** @type {{object: string, data: Array<{id: string, input_modalities?: string[]}>}} */ (data);
         const multimodalModels = modelsData.data
@@ -1635,11 +1726,9 @@ multimodalModels.post('/chutes', async (req, res) => {
             .map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
@@ -1656,6 +1745,7 @@ function resolveMultimodalModelsEndpoint(req, { source, defaultUrl, secretKey })
 }
 
 multimodalModels.post('/mistral', async (req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
         const endpoint = resolveMultimodalModelsEndpoint(req, {
             source: 'mistral',
@@ -1670,32 +1760,30 @@ multimodalModels.post('/mistral', async (req, res) => {
 
         const response = await fetch(`${trimTrailingSlash(endpoint.url)}/models`, {
             headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+            signal,
         });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
         if (!Array.isArray(data?.data)) {
             return res.json([]);
         }
         const multimodalModels = data.data.filter(m => m?.capabilities?.vision).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        if (isInvalidUrlError(error)) {
-            return res.status(400).json({ error: 'invalid_url', message: error.message });
-        }
-        if (error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/xai', async (req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
         const endpoint = resolveMultimodalModelsEndpoint(req, {
             source: 'xai',
@@ -1711,14 +1799,16 @@ multimodalModels.post('/xai', async (req, res) => {
         // xAI's /models endpoint doesn't return modality info, so we must use /language-models instead
         const response = await fetch(`${trimTrailingSlash(endpoint.url)}/language-models`, {
             headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+            signal,
         });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
         if (!Array.isArray(data?.models)) {
             return res.json([]);
         }
@@ -1729,18 +1819,14 @@ multimodalModels.post('/xai', async (req, res) => {
         }
         return res.json(multimodalModels);
     } catch (error) {
-        if (isInvalidUrlError(error)) {
-            return res.status(400).json({ error: 'invalid_url', message: error.message });
-        }
-        if (error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/moonshot', async (req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
         const endpoint = resolveMultimodalModelsEndpoint(req, {
             source: 'moonshot',
@@ -1755,14 +1841,16 @@ multimodalModels.post('/moonshot', async (req, res) => {
 
         const response = await fetch(`${trimTrailingSlash(endpoint.url)}/models`, {
             headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+            signal,
         });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
         if (!Array.isArray(data?.data)) {
             return res.json([]);
         }
@@ -1770,18 +1858,14 @@ multimodalModels.post('/moonshot', async (req, res) => {
         const multimodalModels = data.data.filter(m => m?.supports_image_in).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
-        if (isInvalidUrlError(error)) {
-            return res.status(400).json({ error: 'invalid_url', message: error.message });
-        }
-        if (error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 
 multimodalModels.post('/workers_ai', async (req, res) => {
+    const { signal, cleanup } = createDisconnectAbortController(res);
     try {
         const key = resolveRequestSecret(req, SECRET_KEYS.WORKERS_AI);
         const accountId = String(req.body.workers_ai_account_id || '').trim();
@@ -1794,14 +1878,16 @@ multimodalModels.post('/workers_ai', async (req, res) => {
         const response = await fetch(apiUrl, {
             method: 'GET',
             headers: { 'Authorization': 'Bearer ' + key },
+            signal,
         });
 
         if (!response.ok) {
+            destroyResponseBody(response);
             return res.json([]);
         }
 
         /** @type {any} */
-        const data = await response.json();
+        const data = await readResponseJson(response, { signal });
         const models = Array.isArray(data?.result)
             ? data.result
                 .filter(m => Array.isArray(m.properties) && m.properties.some(p => p.property_id === 'vision' && p.value === 'true'))
@@ -1809,11 +1895,9 @@ multimodalModels.post('/workers_ai', async (req, res) => {
             : [];
         return res.json(models);
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+        return handleMultimodalModelsError(error, res, signal);
+    } finally {
+        cleanup();
     }
 });
 

@@ -1,6 +1,19 @@
 import express from 'express';
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import {
+    ResponseBodyTooLargeError,
+    createDisconnectAbortController,
+    destroyResponseBody,
+    isAbortError,
+    readResponseBuffer,
+    readResponseJson,
+    readResponseText,
+} from '../net/read-response-body.js';
+import { getUntrustedRequestAgent } from '../private-request-filter.js';
+import { guardAbortedFetch } from '../util/node-fetch.js';
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 export const router = express.Router();
 
@@ -17,6 +30,7 @@ const getAudioMimeType = (format) => {
 };
 
 router.post('/generate-voice', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const {
             text,
@@ -78,42 +92,44 @@ router.post('/generate-voice', async (request, response) => {
                 'MM-API-Source': 'Luker-TTS',
             },
             body: JSON.stringify(requestBody),
+            signal,
         });
 
         if (!apiResponse.ok) {
             let errorMessage = `HTTP ${apiResponse.status}`;
 
             try {
-                // Try to parse JSON error response
-                /** @type {any} */
-                const errorData = await apiResponse.json();
-                console.error('MiniMax TTS API error (JSON):', errorData);
-
-                // Check for MiniMax specific error format
-                const baseResp = errorData?.base_resp;
-                if (baseResp && baseResp.status_code !== 0) {
-                    if (baseResp.status_code === 1004) {
-                        errorMessage = 'Authentication failed - Please check your API key and API host';
-                    } else {
-                        errorMessage = `API Error: ${baseResp.status_msg}`;
-                    }
-                } else {
-                    errorMessage = errorData.error?.message || errorData.message || errorData.detail || `HTTP ${apiResponse.status}`;
-                }
-            } catch (jsonError) {
-                // If not JSON, try to read text
+                const errorText = await readResponseText(apiResponse, { signal });
                 try {
-                    const errorText = await apiResponse.text();
+                    /** @type {any} */
+                    const errorData = JSON.parse(errorText);
+                    console.error('MiniMax TTS API error (JSON):', errorData);
+
+                    const baseResp = errorData?.base_resp;
+                    if (baseResp && baseResp.status_code !== 0) {
+                        if (baseResp.status_code === 1004) {
+                            errorMessage = 'Authentication failed - Please check your API key and API host';
+                        } else {
+                            errorMessage = `API Error: ${baseResp.status_msg}`;
+                        }
+                    } else {
+                        errorMessage = errorData.error?.message || errorData.message || errorData.detail || `HTTP ${apiResponse.status}`;
+                    }
+                } catch {
                     console.error('MiniMax TTS API error (Text):', errorText);
                     if (errorText && errorText.length > 500) {
                         errorMessage = `HTTP ${apiResponse.status}: Response too large (${errorText.length} characters)`;
                     } else {
                         errorMessage = errorText || `HTTP ${apiResponse.status}`;
                     }
-                } catch (textError) {
-                    console.error('MiniMax TTS: Failed to read error response:', textError);
-                    errorMessage = `HTTP ${apiResponse.status}: Unable to read error details`;
                 }
+            } catch (readError) {
+                if (signal.aborted || isAbortError(readError)) {
+                    throw readError;
+                }
+                destroyResponseBody(apiResponse);
+                console.error('MiniMax TTS: Failed to read error response:', readError);
+                errorMessage = `HTTP ${apiResponse.status}: Unable to read error details`;
             }
 
             console.error('MiniMax TTS API request failed:', errorMessage);
@@ -124,9 +140,12 @@ router.post('/generate-voice', async (request, response) => {
         /** @type {any} */
         let responseData;
         try {
-            responseData = await apiResponse.json();
+            responseData = await readResponseJson(apiResponse, { signal });
             console.debug('MiniMax TTS Response received');
         } catch (jsonError) {
+            if (signal.aborted || isAbortError(jsonError) || jsonError instanceof ResponseBodyTooLargeError) {
+                throw jsonError;
+            }
             console.error('MiniMax TTS: Failed to parse response as JSON:', jsonError);
             return response.status(500).json({ error: 'Invalid response format from MiniMax API' });
         }
@@ -197,20 +216,27 @@ router.post('/generate-voice', async (request, response) => {
             console.debug('MiniMax TTS: Received audio URL:', responseData.data.url);
 
             try {
-                const audioResponse = await fetch(responseData.data.url);
+                const audioResponse = await fetch(responseData.data.url, {
+                    agent: getUntrustedRequestAgent(),
+                    signal,
+                });
                 if (!audioResponse.ok) {
+                    destroyResponseBody(audioResponse);
                     console.error('MiniMax TTS: Failed to fetch audio from URL:', audioResponse.status);
                     return response.status(500).json({ error: `Failed to fetch audio from URL: ${audioResponse.status}` });
                 }
 
-                const audioBuffer = await audioResponse.arrayBuffer();
+                const audioBuffer = await readResponseBuffer(audioResponse, { signal });
                 const mimeType = getAudioMimeType(format);
 
                 response.setHeader('Content-Type', mimeType);
                 response.setHeader('Content-Length', audioBuffer.byteLength);
 
-                return response.send(Buffer.from(audioBuffer));
+                return response.send(audioBuffer);
             } catch (urlError) {
+                if (signal.aborted || isAbortError(urlError) || urlError instanceof ResponseBodyTooLargeError) {
+                    throw urlError;
+                }
                 console.error('MiniMax TTS: Error fetching audio from URL:', urlError);
                 return response.status(500).json({ error: `Failed to fetch audio: ${urlError.message}` });
             }
@@ -224,7 +250,19 @@ router.post('/generate-voice', async (request, response) => {
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
+        if (signal.aborted || isAbortError(error)) {
+            if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+                return response.status(499).end();
+            }
+            return;
+        }
+        if (error instanceof ResponseBodyTooLargeError) {
+            console.error('MiniMax TTS generation failed:', error.message);
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('MiniMax TTS generation failed:', error);
         return response.status(500).json({ error: 'Internal server error' });
+    } finally {
+        cleanup();
     }
 });

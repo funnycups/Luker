@@ -87,10 +87,10 @@ describe('backend misc fixes', () => {
     });
 
     test('/api/backends/text-completions/props omits chat_template_hash instead of throwing 500 when chat_template is missing', async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ default_generation_settings: { n_ctx: 4096 } }),
-        });
+        fetchMock.mockResolvedValueOnce(new Response(
+            JSON.stringify({ default_generation_settings: { n_ctx: 4096 } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+        ));
 
         const res = await request(app)
             .post('/api/backends/text-completions/props')
@@ -108,12 +108,12 @@ describe('backend misc fixes', () => {
         fetchMock.mockImplementation(async (url) => {
             const s = String(url);
             if (s.endsWith('/v1/info/version')) {
-                return { ok: true, json: async () => ({ result: '1.2.3' }) };
+                return new Response(JSON.stringify({ result: '1.2.3' }), { status: 200, headers: { 'content-type': 'application/json' } });
             }
             if (s.endsWith('/extra/version')) {
-                return { ok: true, json: async () => ({ result: '1.80' }) };
+                return new Response(JSON.stringify({ result: '1.80' }), { status: 200, headers: { 'content-type': 'application/json' } });
             }
-            return { ok: true, json: async () => ({ result: 'kobold-model' }) };
+            return new Response(JSON.stringify({ result: 'kobold-model' }), { status: 200, headers: { 'content-type': 'application/json' } });
         });
 
         const res = await request(app)

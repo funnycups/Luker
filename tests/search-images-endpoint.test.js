@@ -55,6 +55,20 @@ beforeEach(() => {
     fetchMock.mockReset();
 });
 
+function jsonStreamResponse(data, status = 200) {
+    return new Response(JSON.stringify(data), {
+        status,
+        headers: { 'content-type': 'application/json' },
+    });
+}
+
+function htmlStreamResponse(html, status = 200) {
+    return new Response(html, {
+        status,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+}
+
 function postJson(pathname, body) {
     return fetch(`${baseUrl}${pathname}`, {
         method: 'POST',
@@ -76,23 +90,18 @@ describe('POST /api/search/images', () => {
     );
 
     test('normalizes Serper /images results', async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'application/json' },
-            json: async () => ({
-                images: [
-                    {
-                        title: 'Heroine Full Art',
-                        imageUrl: 'https://cdn.example.com/art/heroine_full.png',
-                        thumbnailUrl: 'https://cdn.example.com/art/heroine_thumb.jpg',
-                        link: 'https://wiki.example.com/Heroine',
-                        imageWidth: 1200,
-                        imageHeight: 1800,
-                    },
-                ],
-            }),
-        });
+        fetchMock.mockResolvedValueOnce(jsonStreamResponse({
+            images: [
+                {
+                    title: 'Heroine Full Art',
+                    imageUrl: 'https://cdn.example.com/art/heroine_full.png',
+                    thumbnailUrl: 'https://cdn.example.com/art/heroine_thumb.jpg',
+                    link: 'https://wiki.example.com/Heroine',
+                    imageWidth: 1200,
+                    imageHeight: 1800,
+                },
+            ],
+        }));
 
         const res = await postJson('/api/search/images', {
             provider: 'serper',
@@ -125,23 +134,18 @@ describe('POST /api/search/images', () => {
 
     test('normalizes SerpApi google_images, Brave images, Tavily images, SearXNG images, and DuckDuckGo images', async () => {
         // 1. SerpApi
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'application/json' },
-            json: async () => ({
-                images_results: [
-                    {
-                        title: 'SerpApi Character Sheet',
-                        original: 'https://img.example.org/sheet.png',
-                        thumbnail: 'https://img.example.org/sheet_s.png',
-                        link: 'https://img.example.org/page',
-                        original_width: 1024,
-                        original_height: 1536,
-                    },
-                ],
-            }),
-        });
+        fetchMock.mockResolvedValueOnce(jsonStreamResponse({
+            images_results: [
+                {
+                    title: 'SerpApi Character Sheet',
+                    original: 'https://img.example.org/sheet.png',
+                    thumbnail: 'https://img.example.org/sheet_s.png',
+                    link: 'https://img.example.org/page',
+                    original_width: 1024,
+                    original_height: 1536,
+                },
+            ],
+        }));
         const serpRes = await postJson('/api/search/images', { provider: 'serpapi', query: 'sheet' });
         expect(serpRes.status).toBe(200);
         expect((await serpRes.json()).results[0]).toMatchObject({
@@ -154,21 +158,16 @@ describe('POST /api/search/images', () => {
         });
 
         // 2. Brave
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'application/json' },
-            json: async () => ({
-                results: [
-                    {
-                        title: 'Brave Illustration',
-                        url: 'https://gallery.example.org/post/1',
-                        thumbnail: { src: 'https://thumbs.example.org/1.jpg' },
-                        properties: { url: 'https://gallery.example.org/full/1.png', width: 900, height: 1400 },
-                    },
-                ],
-            }),
-        });
+        fetchMock.mockResolvedValueOnce(jsonStreamResponse({
+            results: [
+                {
+                    title: 'Brave Illustration',
+                    url: 'https://gallery.example.org/post/1',
+                    thumbnail: { src: 'https://thumbs.example.org/1.jpg' },
+                    properties: { url: 'https://gallery.example.org/full/1.png', width: 900, height: 1400 },
+                },
+            ],
+        }));
         const braveRes = await postJson('/api/search/images', { provider: 'brave', query: 'illustration' });
         expect(braveRes.status).toBe(200);
         expect((await braveRes.json()).results[0]).toMatchObject({
@@ -182,15 +181,10 @@ describe('POST /api/search/images', () => {
         });
 
         // 3. Tavily
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'application/json' },
-            json: async () => ({
-                images: [{ url: 'https://tavily.example.org/char.webp', description: 'Character concept art' }],
-                results: [{ title: 'Concept Page', url: 'https://tavily.example.org/article', content: '...' }],
-            }),
-        });
+        fetchMock.mockResolvedValueOnce(jsonStreamResponse({
+            images: [{ url: 'https://tavily.example.org/char.webp', description: 'Character concept art' }],
+            results: [{ title: 'Concept Page', url: 'https://tavily.example.org/article', content: '...' }],
+        }));
         const tavilyRes = await postJson('/api/search/images', { provider: 'tavily', query: 'concept' });
         expect(tavilyRes.status).toBe(200);
         expect((await tavilyRes.json()).results[0]).toMatchObject({
@@ -200,22 +194,17 @@ describe('POST /api/search/images', () => {
         });
 
         // 4. SearXNG
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'application/json' },
-            json: async () => ({
-                results: [
-                    {
-                        title: 'SearXNG Sprite',
-                        img_src: 'https://searx.example.org/full.png',
-                        thumbnail_src: 'https://searx.example.org/thumb.png',
-                        url: 'https://searx.example.org/wiki',
-                        resolution: '800x1200',
-                    },
-                ],
-            }),
-        });
+        fetchMock.mockResolvedValueOnce(jsonStreamResponse({
+            results: [
+                {
+                    title: 'SearXNG Sprite',
+                    img_src: 'https://searx.example.org/full.png',
+                    thumbnail_src: 'https://searx.example.org/thumb.png',
+                    url: 'https://searx.example.org/wiki',
+                    resolution: '800x1200',
+                },
+            ],
+        }));
         const searxRes = await postJson('/api/search/images', {
             provider: 'searxng',
             query: 'sprite',
@@ -232,29 +221,19 @@ describe('POST /api/search/images', () => {
 
         // 5. DuckDuckGo (vqd token + i.js)
         fetchMock
-            .mockResolvedValueOnce({
-                ok: true,
-                status: 200,
-                headers: { get: () => 'text/html' },
-                text: async () => '<html><script>vqd="4-1234567890abcdef";</script></html>',
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                status: 200,
-                headers: { get: () => 'application/json' },
-                json: async () => ({
-                    results: [
-                        {
-                            title: 'DDG Portrait',
-                            image: 'https://ddg.example.org/portrait.jpg',
-                            thumbnail: 'https://ddg.example.org/portrait_t.jpg',
-                            url: 'https://ddg.example.org/character',
-                            width: 768,
-                            height: 1152,
-                        },
-                    ],
-                }),
-            });
+            .mockResolvedValueOnce(htmlStreamResponse('<html><script>vqd="4-1234567890abcdef";</script></html>'))
+            .mockResolvedValueOnce(jsonStreamResponse({
+                results: [
+                    {
+                        title: 'DDG Portrait',
+                        image: 'https://ddg.example.org/portrait.jpg',
+                        thumbnail: 'https://ddg.example.org/portrait_t.jpg',
+                        url: 'https://ddg.example.org/character',
+                        width: 768,
+                        height: 1152,
+                    },
+                ],
+            }));
         const ddgRes = await postJson('/api/search/images', { provider: 'ddg', query: 'portrait' });
         expect(ddgRes.status).toBe(200);
         expect((await ddgRes.json()).results[0]).toMatchObject({
@@ -282,12 +261,9 @@ describe('POST /api/search/page-images', () => {
     });
 
     test('allows non-default ports and delegates address filtering to the untrusted request agent', async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'text/html; charset=utf-8' },
-            text: async () => '<html><head><title>Self-Hosted Wiki</title></head><body><img src="/art.png" width="512" height="512" /></body></html>',
-        });
+        fetchMock.mockResolvedValueOnce(htmlStreamResponse(
+            '<html><head><title>Self-Hosted Wiki</title></head><body><img src="/art.png" width="512" height="512" /></body></html>',
+        ));
 
         const res = await postJson('/api/search/page-images', {
             url: 'http://wiki.example.org:8080/characters/Astra',
@@ -333,12 +309,7 @@ describe('POST /api/search/page-images', () => {
             </html>
         `;
 
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            headers: { get: () => 'text/html; charset=utf-8' },
-            text: async () => html,
-        });
+        fetchMock.mockResolvedValueOnce(htmlStreamResponse(html));
 
         const res = await postJson('/api/search/page-images', {
             url: 'https://wiki.example.org/characters/Astra',

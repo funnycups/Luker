@@ -12,35 +12,17 @@
  */
 import nodeFetch from 'node-fetch';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
+import {
+    ResponseBodyTooLargeError,
+    destroyResponseBody,
+    readResponseText,
+} from '../net/read-response-body.js';
+import { createFetchAbortError } from '../util/node-fetch.js';
 
 // downstream-limit(storage): caps single imported SKILL.md payload buffered in memory (matches repository.js LIMITS.skillMd)
 const MAX_SKILL_MD_BYTES = 512 * 1024;
 // downstream-limit(protocol): matches standard client redirect loop bound
 const MAX_REDIRECTS = 20;
-
-async function readBoundedUtf8(res, maxBytes) {
-    if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
-        const chunks = [];
-        let total = 0;
-        for await (const chunk of res.body) {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            total += buf.byteLength;
-            if (total > maxBytes) {
-                if (typeof res.body.destroy === 'function') {
-                    res.body.destroy();
-                }
-                throw new Error(`fetched SKILL.md exceeds ${maxBytes} bytes`);
-            }
-            chunks.push(buf);
-        }
-        return Buffer.concat(chunks, total).toString('utf8');
-    }
-    const text = await res.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-        throw new Error(`fetched SKILL.md exceeds ${maxBytes} bytes`);
-    }
-    return text;
-}
 
 /**
  * Import a single SKILL.md file from an HTTP(S) raw URL.
@@ -49,9 +31,10 @@ async function readBoundedUtf8(res, maxBytes) {
  * @param {object} opts.targetScope - destination scope.
  * @param {object} opts.repository - SkillRepository instance.
  * @param {typeof nodeFetch} [opts.fetchImpl] - optional fetch implementation for tests.
+ * @param {AbortSignal | null} [opts.signal] - optional abort signal propagated to fetch and body reads.
  * @returns {Promise<{name:string, conflict:'new'|'same'|'different'}>}
  */
-export async function importFromUrl({ url, targetScope, repository, fetchImpl = nodeFetch }) {
+export async function importFromUrl({ url, targetScope, repository, fetchImpl = nodeFetch, signal = null }) {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
         throw new Error('only http:// and https:// URLs are allowed');
     }
@@ -59,6 +42,9 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
     let currentUrl = url;
     let res = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        if (signal?.aborted) {
+            throw createFetchAbortError(signal.reason);
+        }
         let parsed;
         try {
             parsed = new URL(currentUrl);
@@ -71,10 +57,11 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
         res = await fetchImpl(parsed.toString(), {
             agent: getUntrustedRequestAgent(),
             redirect: 'manual',
+            ...(signal ? { signal } : {}),
         });
         if (res.status >= 300 && res.status < 400) {
             const location = res.headers?.get?.('location');
-            res.body?.destroy?.();
+            destroyResponseBody(res);
             if (!location) {
                 throw new Error(`fetch failed: HTTP ${res.status} redirect missing Location header`);
             }
@@ -88,20 +75,18 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
     }
 
     if (!res.ok) {
-        res.body?.destroy?.();
+        destroyResponseBody(res);
         throw new Error(`fetch failed: HTTP ${res.status}`);
     }
-    const contentLengthHeader = res.headers?.get?.('content-length');
-    if (contentLengthHeader) {
-        const declared = Number(contentLengthHeader);
-        if (Number.isFinite(declared) && declared > MAX_SKILL_MD_BYTES) {
-            if (typeof res.body?.destroy === 'function') {
-                res.body.destroy();
-            }
-            throw new Error(`fetched SKILL.md exceeds ${MAX_SKILL_MD_BYTES} bytes`);
+    let text;
+    try {
+        text = await readResponseText(res, { maxBytes: MAX_SKILL_MD_BYTES, signal });
+    } catch (error) {
+        if (error instanceof ResponseBodyTooLargeError) {
+            throw new Error(`fetched SKILL.md exceeds ${MAX_SKILL_MD_BYTES} bytes`, { cause: error });
         }
+        throw error;
     }
-    const text = await readBoundedUtf8(res, MAX_SKILL_MD_BYTES);
     if (!text.startsWith('---\n') && !text.startsWith('---\r\n')) {
         throw new Error('URL did not return SKILL.md (no YAML frontmatter)');
     }

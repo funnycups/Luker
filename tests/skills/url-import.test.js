@@ -57,10 +57,7 @@ describe('url-import (body validation via fetch stub)', () => {
     });
 
     test('rejects non-frontmatter body', async () => {
-        const fetchImpl = async () => ({
-            ok: true, status: 200,
-            text: async () => '<html>not a skill</html>',
-        });
+        const fetchImpl = async () => new Response('<html>not a skill</html>', { status: 200 });
         await expect(importFromUrl({
             url: 'https://example.com/x.md',
             targetScope: { kind: 'global' },
@@ -71,10 +68,7 @@ describe('url-import (body validation via fetch stub)', () => {
 
     test('rejects oversized body', async () => {
         const huge = '---\nname: x\ndescription: y\n---\n' + 'x'.repeat(600 * 1024);
-        const fetchImpl = async () => ({
-            ok: true, status: 200,
-            text: async () => huge,
-        });
+        const fetchImpl = async () => new Response(huge, { status: 200 });
         await expect(importFromUrl({
             url: 'https://example.com/x.md',
             targetScope: { kind: 'global' },
@@ -100,10 +94,7 @@ describe('url-import (body validation via fetch stub)', () => {
         let seenOptions = null;
         const fetchImpl = async (_url, opts) => {
             seenOptions = opts;
-            return {
-                ok: true, status: 200,
-                text: async () => '---\nname: from-http-url\ndescription: imported over http\n---\nbody\n',
-            };
+            return new Response('---\nname: from-http-url\ndescription: imported over http\n---\nbody\n', { status: 200 });
         };
         const result = await importFromUrl({
             url: 'http://skills.internal:8080/SKILL.md',
@@ -146,11 +137,7 @@ describe('url-import (body validation via fetch stub)', () => {
                     body: { destroy: firstHopDestroy },
                 };
             }
-            return {
-                ok: true,
-                status: 200,
-                text: async () => '---\nname: redirected-skill\ndescription: followed 302\n---\nbody\n',
-            };
+            return new Response('---\nname: redirected-skill\ndescription: followed 302\n---\nbody\n', { status: 200 });
         };
 
         const result = await importFromUrl({
@@ -182,10 +169,7 @@ describe('url-import (body validation via fetch stub)', () => {
     });
 
     test('installs valid SKILL.md', async () => {
-        const fetchImpl = async () => ({
-            ok: true, status: 200,
-            text: async () => '---\nname: from-url\ndescription: imported\n---\nbody\n',
-        });
+        const fetchImpl = async () => new Response('---\nname: from-url\ndescription: imported\n---\nbody\n', { status: 200 });
         const result = await importFromUrl({
             url: 'https://example.com/skill.md',
             targetScope: { kind: 'global' },
@@ -196,5 +180,35 @@ describe('url-import (body validation via fetch stub)', () => {
         expect(result.conflict).toBe('new');
         const got = await repo.get('from-url', { kind: 'global' });
         expect(got).toBeTruthy();
+    });
+
+    test('forwards AbortSignal to fetchImpl and aborts immediately when signal is aborted', async () => {
+        const ac = new AbortController();
+        let capturedSignal = null;
+        const fetchImpl = async (_url, opts) => {
+            capturedSignal = opts.signal;
+            return new Response('---\nname: with-signal\ndescription: imported with signal\n---\nbody\n', { status: 200 });
+        };
+
+        const result = await importFromUrl({
+            url: 'https://example.com/signal.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl,
+            signal: ac.signal,
+        });
+        expect(result.name).toBe('with-signal');
+        expect(capturedSignal).toBe(ac.signal);
+
+        ac.abort();
+        const neverCalled = jest.fn();
+        await expect(importFromUrl({
+            url: 'https://example.com/aborted.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl: neverCalled,
+            signal: ac.signal,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(neverCalled).not.toHaveBeenCalled();
     });
 });

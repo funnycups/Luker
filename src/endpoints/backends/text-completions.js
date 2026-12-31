@@ -1,20 +1,49 @@
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
 import express from 'express';
 
 import {
     TEXTGEN_TYPES,
 } from '../../constants.js';
 import { trimV1 } from '../../util.js';
+import { guardAbortedFetch } from '../../util/node-fetch.js';
 import { setAdditionalHeaders } from '../../additional-headers.js';
 import { SecretResolutionError } from '../secrets.js';
 import { createHash } from 'node:crypto';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
 import { dispatchTextCompletions, resolveApiServer } from '../../luker-dispatch/providers/text-completions/dispatch.js';
+import {
+    ResponseBodyTooLargeError,
+    createDisconnectAbortController,
+    destroyResponseBody,
+    isAbortError,
+    readResponseJson,
+    readResponseText,
+} from '../../net/read-response-body.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 export { resolveApiServer };
 
 export const router = express.Router();
+
+function handleTextCompletionsError(error, response, signal) {
+    if (error instanceof SecretResolutionError) {
+        return response.status(error.status).json({ error: error.message });
+    }
+    if (signal?.aborted || isAbortError(error)) {
+        if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+            return response.status(499).end();
+        }
+        return undefined;
+    }
+    if (error instanceof ResponseBodyTooLargeError) {
+        console.error(error);
+        return response.status(error.status).json({ error: error.message });
+    }
+    console.error(error);
+    return response.sendStatus(500);
+}
 
 //************** Ooba/OpenAI text completions API
 router.post('/status', async function (request, response) {
@@ -24,6 +53,7 @@ router.post('/status', async function (request, response) {
     if (!apiServer) return response.sendStatus(400);
     request.body.api_server = apiServer;
 
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         if (request.body.api_server.indexOf('localhost') !== -1) {
             request.body.api_server = request.body.api_server.replace('localhost', '127.0.0.1');
@@ -34,6 +64,7 @@ router.post('/status', async function (request, response) {
 
         const args = {
             headers: { 'Content-Type': 'application/json' },
+            signal,
         };
 
         setAdditionalHeaders(request, args, baseUrl);
@@ -78,12 +109,13 @@ router.post('/status', async function (request, response) {
         const isPossiblyLmStudio = modelsReply.headers.get('x-powered-by') === 'Express';
 
         if (!modelsReply.ok) {
+            destroyResponseBody(modelsReply);
             console.error('Models endpoint is offline.');
             return response.sendStatus(400);
         }
 
         /** @type {any} */
-        let data = await modelsReply.json();
+        let data = await readResponseJson(modelsReply, { signal });
 
         // Rewrap to OAI-like response
         if (apiType === TEXTGEN_TYPES.TOGETHERAI && Array.isArray(data)) {
@@ -116,14 +148,19 @@ router.post('/status', async function (request, response) {
 
                 if (modelInfoReply.ok) {
                     /** @type {any} */
-                    const modelInfo = await modelInfoReply.json();
+                    const modelInfo = await readResponseJson(modelInfoReply, { signal });
                     console.debug('Ooba model info:', modelInfo);
 
                     const modelName = modelInfo?.model_name;
                     result = modelName || result;
                     response.setHeader('x-supports-tokenization', 'true');
+                } else {
+                    destroyResponseBody(modelInfoReply);
                 }
             } catch (error) {
+                if (signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                    throw error;
+                }
                 console.error(`Failed to get Ooba model info: ${error}`);
             }
         } else if (apiType === TEXTGEN_TYPES.TABBY) {
@@ -133,28 +170,30 @@ router.post('/status', async function (request, response) {
 
                 if (modelInfoReply.ok) {
                     /** @type {any} */
-                    const modelInfo = await modelInfoReply.json();
+                    const modelInfo = await readResponseJson(modelInfoReply, { signal });
                     console.debug('Tabby model info:', modelInfo);
 
                     const modelName = modelInfo?.id;
                     result = modelName || result;
                 } else {
+                    destroyResponseBody(modelInfoReply);
                     // TabbyAPI returns an error 400 if a model isn't loaded
 
                     result = 'None';
                 }
             } catch (error) {
+                if (signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                    throw error;
+                }
                 console.error(`Failed to get TabbyAPI model info: ${error}`);
             }
         }
 
         return response.send({ result, data: data.data });
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
@@ -162,10 +201,12 @@ router.post('/props', async function (request, response) {
     const apiServer = resolveApiServer(request.body?.api_type, request.body?.api_server);
     if (!apiServer) return response.sendStatus(400);
 
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const baseUrl = trimV1(apiServer);
         const args = {
             headers: {},
+            signal,
         };
 
         setAdditionalHeaders(request, args, baseUrl);
@@ -179,11 +220,12 @@ router.post('/props', async function (request, response) {
         const propsReply = await fetch(propsUrl, args);
 
         if (!propsReply.ok) {
+            destroyResponseBody(propsReply);
             return response.sendStatus(400);
         }
 
         /** @type {any} */
-        const props = await propsReply.json();
+        const props = await readResponseJson(propsReply, { signal });
         // TEMPORARY: llama.cpp's /props endpoint has a bug which replaces the last newline with a \0
         if (apiType === TEXTGEN_TYPES.LLAMACPP && props.chat_template && props.chat_template.endsWith('\u0000')) {
             props.chat_template = props.chat_template.slice(0, -1) + '\n';
@@ -194,11 +236,9 @@ router.post('/props', async function (request, response) {
         console.debug(`Model properties: ${JSON.stringify(props)}`);
         return response.send(props);
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
@@ -240,6 +280,7 @@ function withDefaultApiType(request, defaultApiType) {
 const ollama = express.Router();
 
 ollama.post('/download', async function (request, response) {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         if (!request.body.name || !request.body.api_server) return response.sendStatus(400);
 
@@ -254,28 +295,29 @@ ollama.post('/download', async function (request, response) {
                 name: name,
                 stream: false,
             }),
+            signal,
         };
         setAdditionalHeaders(withDefaultApiType(request, TEXTGEN_TYPES.OLLAMA), args, url);
 
         const fetchResponse = await fetch(`${url}/api/pull`, args);
 
         if (!fetchResponse.ok) {
+            destroyResponseBody(fetchResponse);
             console.error('Download error:', fetchResponse.status, fetchResponse.statusText);
             return response.status(500).send({ error: true });
         }
 
-        console.debug('Ollama pull response:', await fetchResponse.json());
+        console.debug('Ollama pull response:', await readResponseJson(fetchResponse, { signal }));
         return response.send({ ok: true });
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
 ollama.post('/caption-image', async function (request, response) {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         if (!request.body.server_url || !request.body.model) {
             return response.sendStatus(400);
@@ -293,19 +335,28 @@ ollama.post('/caption-image', async function (request, response) {
                 images: [request.body.image],
                 stream: false,
             }),
+            signal,
         };
         setAdditionalHeaders(withDefaultApiType(request, TEXTGEN_TYPES.OLLAMA), args, baseUrl);
 
         const fetchResponse = await fetch(`${baseUrl}/api/generate`, args);
 
         if (!fetchResponse.ok) {
-            const errorText = await fetchResponse.text();
+            let errorText = '';
+            try {
+                errorText = await readResponseText(fetchResponse, { signal });
+            } catch (err) {
+                if (signal.aborted || isAbortError(err)) {
+                    throw err;
+                }
+                destroyResponseBody(fetchResponse);
+            }
             console.error('Ollama caption error:', fetchResponse.status, fetchResponse.statusText, errorText);
             return response.status(500).send({ error: true });
         }
 
         /** @type {any} */
-        const data = await fetchResponse.json();
+        const data = await readResponseJson(fetchResponse, { signal });
         console.debug('Ollama caption response:', data);
 
         const caption = data?.response || '';
@@ -317,17 +368,16 @@ ollama.post('/caption-image', async function (request, response) {
 
         return response.send({ caption });
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
 const llamacpp = express.Router();
 
 llamacpp.post('/props', async function (request, response) {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         if (!request.body.server_url) {
             return response.sendStatus(400);
@@ -339,30 +389,31 @@ llamacpp.post('/props', async function (request, response) {
         const args = {
             method: 'GET',
             headers: {},
+            signal,
         };
         setAdditionalHeaders(withDefaultApiType(request, TEXTGEN_TYPES.LLAMACPP), args, baseUrl);
 
         const fetchResponse = await fetch(`${baseUrl}/props`, args);
 
         if (!fetchResponse.ok) {
+            destroyResponseBody(fetchResponse);
             console.error('LlamaCpp props error:', fetchResponse.status, fetchResponse.statusText);
             return response.status(500).send({ error: true });
         }
 
-        const data = await fetchResponse.json();
+        const data = await readResponseJson(fetchResponse, { signal });
         console.debug('LlamaCpp props response:', data);
 
         return response.send(data);
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
 llamacpp.post('/slots', async function (request, response) {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         if (!request.body.server_url) {
             return response.sendStatus(400);
@@ -380,6 +431,7 @@ llamacpp.post('/slots', async function (request, response) {
             const args = {
                 method: 'GET',
                 headers: {},
+                signal,
             };
             setAdditionalHeaders(typedRequest, args, baseUrl);
             fetchResponse = await fetch(`${baseUrl}/slots`, args);
@@ -397,32 +449,33 @@ llamacpp.post('/slots', async function (request, response) {
                 body: JSON.stringify({
                     filename: request.body.action !== 'erase' ? `${request.body.filename}` : undefined,
                 }),
+                signal,
             };
             setAdditionalHeaders(typedRequest, args, baseUrl);
             fetchResponse = await fetch(`${baseUrl}/slots/${request.body.id_slot}?action=${request.body.action}`, args);
         }
 
         if (!fetchResponse.ok) {
+            destroyResponseBody(fetchResponse);
             console.error('LlamaCpp slots error:', fetchResponse.status, fetchResponse.statusText);
             return response.status(500).send({ error: true });
         }
 
-        const data = await fetchResponse.json();
+        const data = await readResponseJson(fetchResponse, { signal });
         console.debug('LlamaCpp slots response:', data);
 
         return response.send(data);
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 
 const tabby = express.Router();
 
 tabby.post('/download', async function (request, response) {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const apiServer = resolveApiServer(request.body.api_type, request.body.api_server);
         if (!apiServer) return response.sendStatus(400);
@@ -434,6 +487,7 @@ tabby.post('/download', async function (request, response) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(request.body),
             timeout: 0,
+            signal,
         };
 
         setAdditionalHeaders(request, args, baseUrl);
@@ -441,16 +495,18 @@ tabby.post('/download', async function (request, response) {
         // Check key permissions
         const permissionResponse = await fetch(`${baseUrl}/v1/auth/permission`, {
             headers: args.headers,
+            signal,
         });
 
         if (permissionResponse.ok) {
             /** @type {any} */
-            const permissionJson = await permissionResponse.json();
+            const permissionJson = await readResponseJson(permissionResponse, { signal });
 
             if (permissionJson.permission !== 'admin') {
                 return response.status(403).send({ error: true });
             }
         } else {
+            destroyResponseBody(permissionResponse);
             console.error('API Permission error:', permissionResponse.status, permissionResponse.statusText);
             return response.status(500).send({ error: true });
         }
@@ -458,17 +514,17 @@ tabby.post('/download', async function (request, response) {
         const fetchResponse = await fetch(`${baseUrl}/v1/download`, args);
 
         if (!fetchResponse.ok) {
+            destroyResponseBody(fetchResponse);
             console.error('Download error:', fetchResponse.status, fetchResponse.statusText);
             return response.status(500).send({ error: true });
         }
+        destroyResponseBody(fetchResponse);
 
         return response.send({ ok: true });
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: error.message });
-        }
-        console.error(error);
-        return response.sendStatus(500);
+        return handleTextCompletionsError(error, response, signal);
+    } finally {
+        cleanup();
     }
 });
 

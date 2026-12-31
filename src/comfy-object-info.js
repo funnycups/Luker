@@ -10,6 +10,13 @@ import { getBasicAuthHeader } from './util.js';
 import { ByteBoundedLruMap } from './util/byte-budget.js';
 import { computeServerMemoryBudgets } from './util/memory-budget.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from './request-proxy.js';
+import {
+    ResponseBodyTooLargeError,
+    destroyResponseBody,
+    isAbortError,
+    readResponseJson,
+    readResponseText,
+} from './net/read-response-body.js';
 
 // Cache full ComfyUI /object_info payloads briefly per endpoint so sequential
 // search + inspect tool calls within one AI iteration turn avoid re-downloading
@@ -155,15 +162,29 @@ export async function fetchComfyObjectInfo({
     }
 
     if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
+        let errText = '';
+        try {
+            errText = await readResponseText(resp, { signal });
+        } catch (err) {
+            if (signal?.aborted || isAbortError(err)) {
+                throw err;
+            }
+            destroyResponseBody(resp);
+        }
         const detail = errText.trim() || resp.statusText || 'Unknown error';
         throw createHttpError(502, `ComfyUI /object_info returned HTTP ${resp.status}: ${detail}`);
     }
 
     let data;
     try {
-        data = await resp.json();
+        data = await readResponseJson(resp, { signal });
     } catch (err) {
+        if (signal?.aborted || isAbortError(err)) {
+            throw err;
+        }
+        if (err instanceof ResponseBodyTooLargeError) {
+            throw createHttpError(502, `ComfyUI /object_info response exceeded size limit: ${err.message}`);
+        }
         throw createHttpError(502, `ComfyUI /object_info returned invalid JSON: ${err?.message || err}`);
     }
 

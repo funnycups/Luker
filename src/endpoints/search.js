@@ -1,4 +1,4 @@
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
 import express from 'express';
 import { load } from 'cheerio';
 
@@ -6,10 +6,22 @@ import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { ProbeError, assertNoUrlCredentials } from './backends/model-list-probe-utils.js';
 import { trimV1 } from '../util.js';
+import { guardAbortedFetch } from '../util/node-fetch.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
+import {
+    ResponseBodyTooLargeError,
+    createDisconnectAbortController,
+    destroyResponseBody,
+    isAbortError,
+    readResponseBuffer,
+    readResponseJson,
+    readResponseText,
+} from '../net/read-response-body.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 export const router = express.Router();
 
@@ -46,18 +58,40 @@ function requireCustomSearchUrl(rawUrl) {
     return parsed;
 }
 
-async function fetchProviderJson(url, init, label) {
+async function readErrorBodySafe(result, signal) {
+    try {
+        return await readResponseText(result, { signal });
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        destroyResponseBody(result);
+        return '';
+    }
+}
+
+function endAbortedResponse(response) {
+    if (!response.headersSent && !response.writableEnded && !response.destroyed) {
+        return response.status(499).end();
+    }
+    return undefined;
+}
+
+async function fetchProviderJson(url, init, label, signal = null) {
     let result;
     try {
-        result = await fetch(url, init);
+        result = await fetch(url, signal ? { ...init, signal } : init);
     } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
         throw redactError(error);
     }
     if (!result.ok) {
-        const text = redactText(await result.text().catch(() => ''));
+        const text = redactText(await readErrorBodySafe(result, signal));
         throw new HttpError(result.status >= 500 ? 502 : result.status, `${label} request failed: ${result.status} ${result.statusText}. ${text}`.trim());
     }
-    return await result.json();
+    return await readResponseJson(result, { signal });
 }
 
 function normalizeWhitespace(text) {
@@ -560,7 +594,7 @@ function normalizeDeepseekResults(raw, maxResults = 8) {
     }, maxResults);
 }
 
-async function fetchDdgResults({ query, maxResults, safeSearch, timeRange, region }) {
+async function fetchDdgResults({ query, maxResults, safeSearch, timeRange, region, signal = null }) {
     const safeSearchMap = { off: '-2', moderate: '-1', strict: '1' };
     const timeRangeMap = { day: 'd', week: 'w', month: 'm', year: 'y' };
     const searchUrl = new URL('https://duckduckgo.com/html/');
@@ -572,15 +606,15 @@ async function fetchDdgResults({ query, maxResults, safeSearch, timeRange, regio
     if (timeRangeMap[timeRange]) {
         searchUrl.searchParams.set('df', timeRangeMap[timeRange]);
     }
-    const result = await fetch(searchUrl, { headers: visitHeaders });
+    const result = await fetch(searchUrl, { headers: visitHeaders, ...(signal ? { signal } : {}) });
     if (!result.ok) {
-        const text = await result.text().catch(() => '');
+        const text = await readErrorBodySafe(result, signal);
         throw new HttpError(502, `DDG request failed: ${result.statusText} ${text}`.trim());
     }
-    return parseDuckDuckGoHtml(await result.text(), maxResults);
+    return parseDuckDuckGoHtml(await readResponseText(result, { signal }), maxResults);
 }
 
-async function fetchBraveResults({ query, maxResults, safeSearch, timeRange, apiKey }) {
+async function fetchBraveResults({ query, maxResults, safeSearch, timeRange, apiKey, signal = null }) {
     const safeSearchMap = { off: 'off', moderate: 'moderate', strict: 'strict' };
     const freshnessMap = { day: 'pd', week: 'pw', month: 'pm', year: 'py' };
     const searchUrl = new URL('https://api.search.brave.com/res/v1/web/search');
@@ -592,11 +626,11 @@ async function fetchBraveResults({ query, maxResults, safeSearch, timeRange, api
     }
     const raw = await fetchProviderJson(searchUrl, {
         headers: { 'Accept': 'application/json', 'Accept-Encoding': 'gzip', 'X-Subscription-Token': apiKey },
-    }, 'Brave Search');
+    }, 'Brave Search', signal);
     return normalizeBraveApiResults(raw?.web?.results, maxResults);
 }
 
-async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, options = {} }) {
+async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, options = {}, signal = null }) {
     const baseUrl = normalizeWhitespace(options.baseUrl || '');
     if (!baseUrl) {
         throw new HttpError(400, 'SearXNG instance URL is required.');
@@ -623,16 +657,23 @@ async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, o
         }
         return url;
     };
-    const jsonResult = await fetch(buildUrl({ json: true }), { headers: { ...visitHeaders, 'Accept': 'application/json' } });
+    const jsonResult = await fetch(buildUrl({ json: true }), {
+        headers: { ...visitHeaders, 'Accept': 'application/json' },
+        ...(signal ? { signal } : {}),
+    });
     if (jsonResult.ok && String(jsonResult.headers.get('content-type') || '').includes('application/json')) {
-        return normalizeSearxngApiResults((await jsonResult.json())?.results, maxResults);
+        return normalizeSearxngApiResults((await readResponseJson(jsonResult, { signal }))?.results, maxResults);
     }
-    const searchResult = await fetch(buildUrl(), { headers: visitHeaders });
+    destroyResponseBody(jsonResult);
+    const searchResult = await fetch(buildUrl(), {
+        headers: visitHeaders,
+        ...(signal ? { signal } : {}),
+    });
     if (!searchResult.ok) {
-        const text = await searchResult.text().catch(() => '');
+        const text = await readErrorBodySafe(searchResult, signal);
         throw new HttpError(502, `SearXNG request failed: ${searchResult.statusText} ${text}`.trim());
     }
-    return parseSearxngHtml(await searchResult.text(), normalizedBaseUrl, maxResults);
+    return parseSearxngHtml(await readResponseText(searchResult, { signal }), normalizedBaseUrl, maxResults);
 }
 
 const SEARCH_ADAPTERS = {
@@ -656,7 +697,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.TAVILY, { required: true });
             const { url, init } = buildTavilyRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'Tavily');
+            const raw = await fetchProviderJson(url, init, 'Tavily', ctx.signal);
             return { raw, results: normalizeTavilyResults(raw, ctx.maxResults) };
         },
     },
@@ -664,7 +705,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.EXA, { required: true });
             const { url, init } = buildExaRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'Exa');
+            const raw = await fetchProviderJson(url, init, 'Exa', ctx.signal);
             return { raw, results: normalizeExaResults(raw, ctx.maxResults) };
         },
     },
@@ -672,7 +713,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPER, { required: true });
             const { url, init } = buildSerperRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'Serper');
+            const raw = await fetchProviderJson(url, init, 'Serper', ctx.signal);
             return { raw, results: normalizeSerperResults(raw, ctx.maxResults, ctx.options?.resultType || 'web') };
         },
     },
@@ -680,7 +721,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPAPI, { required: true });
             const { url, init } = buildSerpapiRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'SerpApi');
+            const raw = await fetchProviderJson(url, init, 'SerpApi', ctx.signal);
             return { raw, results: normalizeSerpapiResults(raw, ctx.maxResults, ctx.options?.resultType || 'web') };
         },
     },
@@ -688,7 +729,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.ZAI_SEARCH, { required: true });
             const { url, init } = buildZaiRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'Z.AI');
+            const raw = await fetchProviderJson(url, init, 'Z.AI', ctx.signal);
             return { raw, results: normalizeZaiResults(raw, ctx.maxResults) };
         },
     },
@@ -696,7 +737,7 @@ const SEARCH_ADAPTERS = {
         async execute(ctx) {
             const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.DEEPSEEK_SEARCH, { required: true });
             const { url, init } = buildDeepseekRequest({ ...ctx, apiKey });
-            const raw = await fetchProviderJson(url, init, 'DeepSeek Search');
+            const raw = await fetchProviderJson(url, init, 'DeepSeek Search', ctx.signal);
             return { raw: null, results: normalizeDeepseekResults(raw, ctx.maxResults) };
         },
     },
@@ -790,17 +831,18 @@ function renderReaderHtml(title, content) {
     ].join('\n');
 }
 
-async function fetchViaJinaReader(url) {
+async function fetchViaJinaReader(url, { signal = null } = {}) {
     const readerUrl = `https://r.jina.ai/${url}`;
     const result = await fetch(readerUrl, {
         headers: {
             'Accept': 'text/plain, text/markdown;q=0.9, */*;q=0.1',
             'User-Agent': visitHeaders['User-Agent'],
         },
+        ...(signal ? { signal } : {}),
     });
 
     if (!result.ok) {
-        const bodyText = await result.text().catch(() => '');
+        const bodyText = await readErrorBodySafe(result, signal);
         const bodySummary = summarizeVisitErrorBody(bodyText);
         const message = bodySummary
             ? `Jina Reader failed: upstream returned ${result.status} ${result.statusText}. ${bodySummary}`
@@ -808,7 +850,7 @@ async function fetchViaJinaReader(url) {
         throw new Error(message);
     }
 
-    const text = await result.text();
+    const text = await readResponseText(result, { signal });
     const parsed = parseJinaReaderPayload(text);
     const content = String(parsed.content || '').trim();
 
@@ -826,9 +868,10 @@ async function fetchViaJinaReader(url) {
  * Extract the transcript of a YouTube video
  * @param {string} videoPageBody HTML of the video page
  * @param {string} lang Language code
+ * @param {{ signal?: AbortSignal | null }} [options]
  * @returns {Promise<string>} Transcript text
  */
-async function extractTranscript(videoPageBody, lang) {
+async function extractTranscript(videoPageBody, lang, { signal = null } = {}) {
     const RE_XML_TRANSCRIPT = /<text start="([^"]*)" dur="([^"]*)">([^<]*)<\/text>/g;
     const splittedHTML = videoPageBody.split('"captions":');
 
@@ -868,13 +911,15 @@ async function extractTranscript(videoPageBody, lang) {
             ...(lang && { 'Accept-Language': lang }),
             'User-Agent': visitHeaders['User-Agent'],
         },
+        ...(signal ? { signal } : {}),
     });
 
     if (!transcriptResponse.ok) {
+        destroyResponseBody(transcriptResponse);
         throw new Error('Transcript request failed');
     }
 
-    const transcriptBody = await transcriptResponse.text();
+    const transcriptBody = await readResponseText(transcriptResponse, { signal });
     const results = [...transcriptBody.matchAll(RE_XML_TRANSCRIPT)];
     const transcript = results.map((result) => ({
         text: result[3],
@@ -891,7 +936,7 @@ function normalizeMaxResults(value) {
     return Math.max(1, Math.floor(Number(value ?? 8) || 8));
 }
 
-function buildSearchContext(request, { query, provider, raw = false }) {
+function buildSearchContext(request, { query, provider, raw = false, signal = null }) {
     const body = request.body || {};
     return {
         provider,
@@ -905,10 +950,12 @@ function buildSearchContext(request, { query, provider, raw = false }) {
         request,
         raw,
         hasExplicitMaxResults: body.max_results != null || body.maxResults != null,
+        signal,
     };
 }
 
 router.post('/query', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const provider = String(request.body.provider || '').trim().toLowerCase();
         const adapter = SEARCH_ADAPTERS[provider];
@@ -919,7 +966,7 @@ router.post('/query', async (request, response) => {
         if (!query) {
             return response.status(400).send('Query is required');
         }
-        const ctx = buildSearchContext(request, { query, provider });
+        const ctx = buildSearchContext(request, { query, provider, signal });
         const { results } = await adapter.execute(ctx);
         return response.json({
             provider,
@@ -928,34 +975,46 @@ router.post('/query', async (request, response) => {
             results,
         });
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         const safeError = redactError(error);
         console.error('Search query failed', safeError);
         return response.status(safeError?.status || 500).send(safeError?.message || 'Search failed');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/serpapi', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'serpapi', raw: true });
+        const ctx = buildSearchContext(request, { query, provider: 'serpapi', raw: true, signal });
         const { raw } = await SEARCH_ADAPTERS.serpapi.execute(ctx);
         return response.json(raw);
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         const safeError = redactError(error);
         return response.status(safeError?.status || 500).send(safeError?.message || '');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/ddg', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'ddg' });
+        const ctx = buildSearchContext(request, { query, provider: 'ddg', signal });
         const { results } = await SEARCH_ADAPTERS.ddg.execute(ctx);
         return response.json({
             provider: 'ddg',
@@ -964,8 +1023,16 @@ router.post('/ddg', async (request, response) => {
             results,
         });
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
+        if (error instanceof ResponseBodyTooLargeError) {
+            return response.status(error.status).send(error.message);
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
@@ -974,6 +1041,7 @@ router.post('/ddg', async (request, response) => {
  * @copyright https://github.com/Kakulukian/youtube-transcript (MIT License)
  */
 router.post('/transcript', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const id = request.body.id;
         const lang = request.body.lang;
@@ -989,28 +1057,41 @@ router.post('/transcript', async (request, response) => {
                 ...(lang && { 'Accept-Language': lang }),
                 'User-Agent': visitHeaders['User-Agent'],
             },
+            signal,
         });
 
-        const videoPageBody = await videoPageResponse.text();
+        const videoPageBody = await readResponseText(videoPageResponse, { signal });
 
         try {
-            const transcriptText = await extractTranscript(videoPageBody, lang);
+            const transcriptText = await extractTranscript(videoPageBody, lang, { signal });
             return json
                 ? response.json({ transcript: transcriptText, html: videoPageBody })
                 : response.send(transcriptText);
         } catch (error) {
+            if (signal.aborted || isAbortError(error) || error instanceof ResponseBodyTooLargeError) {
+                throw error;
+            }
             if (json) {
                 return response.json({ html: videoPageBody, transcript: '' });
             }
             throw error;
         }
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
+        if (error instanceof ResponseBodyTooLargeError) {
+            return response.status(error.status).send(error.message);
+        }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/searxng', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const { baseUrl, query, preferences, categories } = request.body;
 
@@ -1022,20 +1103,22 @@ router.post('/searxng', async (request, response) => {
         console.debug('SearXNG query', baseUrl, query);
 
         const mainPageUrl = requireCustomSearchUrl(baseUrl);
-        const mainPageRequest = await fetch(mainPageUrl, { headers: visitHeaders });
+        const mainPageRequest = await fetch(mainPageUrl, { headers: visitHeaders, signal });
 
         if (!mainPageRequest.ok) {
+            destroyResponseBody(mainPageRequest);
             console.error('SearXNG request failed', mainPageRequest.statusText);
             return response.sendStatus(500);
         }
 
-        const mainPageText = await mainPageRequest.text();
+        const mainPageText = await readResponseText(mainPageRequest, { signal });
         const clientHref = mainPageText.match(/href="(\/client.+\.css)"/)?.[1];
 
         if (clientHref) {
             const clientUrl = new URL(clientHref, mainPageUrl);
             if (clientUrl.origin === mainPageUrl.origin) {
-                await fetch(clientUrl, { headers: visitHeaders });
+                const clientRes = await fetch(clientUrl, { headers: visitHeaders, signal });
+                destroyResponseBody(clientRes);
             }
         }
 
@@ -1050,42 +1133,54 @@ router.post('/searxng', async (request, response) => {
         }
         searchUrl.search = searchParams.toString();
 
-        const searchResult = await fetch(searchUrl, { headers: visitHeaders });
+        const searchResult = await fetch(searchUrl, { headers: visitHeaders, signal });
 
         if (!searchResult.ok) {
-            const text = await searchResult.text();
+            const text = await readErrorBodySafe(searchResult, signal);
             console.error('SearXNG request failed', searchResult.statusText, text);
             return response.sendStatus(500);
         }
 
-        const data = await searchResult.text();
+        const data = await readResponseText(searchResult, { signal });
         return response.send(data);
     } catch (error) {
-        if (error instanceof HttpError || error instanceof ProbeError) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
+        if (error instanceof HttpError || error instanceof ProbeError || error instanceof ResponseBodyTooLargeError) {
             return response.status(error.status).json({ error: error.message });
         }
         console.error('SearXNG request failed', error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/tavily', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'tavily', raw: true });
+        const ctx = buildSearchContext(request, { query, provider: 'tavily', raw: true, signal });
         ctx.options = { ...ctx.options, includeAnswer: true, includeImages: Boolean(request.body.include_images) };
         ctx.maxResults = normalizeMaxResults(request.body.max_results ?? request.body.maxResults ?? 10);
         const { raw } = await SEARCH_ADAPTERS.tavily.execute(ctx);
         return response.json(raw);
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         return response.status(error?.status || 500).send(error?.message || '');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/koboldcpp', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const { query, url } = request.body;
 
@@ -1106,22 +1201,26 @@ router.post('/koboldcpp', async (request, response) => {
             method: 'POST',
             headers: {},
             body: JSON.stringify({ q: query }),
+            signal,
         };
 
         setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request), strictSecretId);
         const result = await fetch(`${baseUrl}/api/extra/websearch`, args);
 
         if (!result.ok) {
-            const text = await result.text();
+            const text = await readErrorBodySafe(result, signal);
             console.error('KoboldCpp request failed', result.statusText, text);
             return response.status(500).send(text);
         }
 
-        const data = await result.json();
+        const data = await readResponseJson(result, { signal });
         console.debug('KoboldCpp search response', data);
         return response.json(data);
     } catch (error) {
-        if (error instanceof HttpError) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
+        if (error instanceof HttpError || error instanceof ResponseBodyTooLargeError) {
             return response.status(error.status).json({ error: error.message });
         }
         if (error instanceof ProbeError) {
@@ -1132,33 +1231,42 @@ router.post('/koboldcpp', async (request, response) => {
         }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/serper', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'serper', raw: true });
+        const ctx = buildSearchContext(request, { query, provider: 'serper', raw: true, signal });
         if (request.body.images) {
             ctx.options = { ...ctx.options, resultType: 'images' };
         }
         const { raw } = await SEARCH_ADAPTERS.serper.execute(ctx);
         return response.json(raw);
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         return response.status(error?.status || 500).send(error?.message || '');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/brave', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'brave' });
+        const ctx = buildSearchContext(request, { query, provider: 'brave', signal });
         const { results } = await SEARCH_ADAPTERS.brave.execute(ctx);
         return response.json({
             provider: 'brave',
@@ -1167,25 +1275,37 @@ router.post('/brave', async (request, response) => {
             results,
         });
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         return response.status(error?.status || 500).send(error?.message || '');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/zai', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const query = String(request.body.query || '').trim();
         if (!query) {
             return response.sendStatus(400);
         }
-        const ctx = buildSearchContext(request, { query, provider: 'zai', raw: true });
+        const ctx = buildSearchContext(request, { query, provider: 'zai', raw: true, signal });
         const { raw } = await SEARCH_ADAPTERS.zai.execute(ctx);
         return response.json(raw);
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         return response.status(error?.status || 500).send(error?.message || '');
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/visit', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const url = request.body.url;
         const html = Boolean(request.body.html ?? true);
@@ -1209,7 +1329,7 @@ router.post('/visit', async (request, response) => {
         let jinaFallbackWarning = '';
         if (reader === 'jina') {
             try {
-                const readerResult = await fetchViaJinaReader(url);
+                const readerResult = await fetchViaJinaReader(url, { signal });
 
                 if (html) {
                     response.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -1219,6 +1339,9 @@ router.post('/visit', async (request, response) => {
                 response.setHeader('Content-Type', 'text/plain; charset=utf-8');
                 return response.send(readerResult.content);
             } catch (error) {
+                if (signal.aborted || isAbortError(error)) {
+                    throw error;
+                }
                 const rawReason = summarizeVisitErrorBody(error?.message || '') || 'Jina Reader request failed';
                 jinaFallbackWarning = rawReason.replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7E]/g, '').trim() || 'Jina Reader request failed';
                 console.warn('Jina Reader request failed, falling back to direct visit', rawReason);
@@ -1228,10 +1351,10 @@ router.post('/visit', async (request, response) => {
         // The URL checks above only guard the literal input. The agent enforces the actual network
         // boundary: it blocks connections to private addresses after DNS resolution, on every redirect
         // hop, and pins the connection to the validated IP to prevent DNS rebinding.
-        const result = await fetch(url, { headers: visitHeaders, agent: getUntrustedRequestAgent() });
+        const result = await fetch(url, { headers: visitHeaders, agent: getUntrustedRequestAgent(), signal });
 
         if (!result.ok) {
-            const bodyText = await result.text().catch(() => '');
+            const bodyText = await readErrorBodySafe(result, signal);
             const bodySummary = summarizeVisitErrorBody(bodyText);
             const message = bodySummary
                 ? `Visit failed: upstream returned ${result.status} ${result.statusText}. ${bodySummary}`
@@ -1250,23 +1373,32 @@ router.post('/visit', async (request, response) => {
 
         if (html) {
             if (!isHtmlLikeContentType(contentType)) {
+                destroyResponseBody(result);
                 const message = `Visit failed: upstream content-type is ${contentType || 'unknown'}, expected HTML.`;
                 console.error(message);
                 return response.status(415).send(message);
             }
 
-            const text = await result.text();
+            const text = await readResponseText(result, { signal });
             return response.send(text);
         }
 
         response.setHeader('Content-Type', contentType || 'application/octet-stream');
-        const buffer = await result.arrayBuffer();
-        return response.send(Buffer.from(buffer));
+        const buffer = await readResponseBuffer(result, { signal });
+        return response.send(buffer);
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         console.error(error);
+        if (error instanceof ResponseBodyTooLargeError) {
+            return response.status(error.status).send(`Visit request failed: ${error.message}`);
+        }
         const message = summarizeVisitErrorBody(error?.message || '') || 'Visit request failed.';
         const isTimeout = String(error?.type || '').toLowerCase() === 'request-timeout' || /timeout/i.test(String(error?.message || ''));
         return response.status(isTimeout ? 504 : 502).send(`Visit request failed: ${message}`);
+    } finally {
+        cleanup();
     }
 });
 
@@ -1319,16 +1451,17 @@ function normalizeImageSearchRows(rawRows = [], accessors = {}, maxResults = 8, 
     return results;
 }
 
-async function fetchDdgImageResults({ query, maxResults, safeSearch, region }) {
+async function fetchDdgImageResults({ query, maxResults, safeSearch, region, signal = null }) {
     const landingUrl = new URL('https://duckduckgo.com/');
     landingUrl.searchParams.set('q', query);
     landingUrl.searchParams.set('iax', 'images');
     landingUrl.searchParams.set('ia', 'images');
-    const landingRes = await fetch(landingUrl, { headers: visitHeaders });
+    const landingRes = await fetch(landingUrl, { headers: visitHeaders, ...(signal ? { signal } : {}) });
     if (!landingRes.ok) {
+        destroyResponseBody(landingRes);
         throw new HttpError(502, `DuckDuckGo image token request failed (${landingRes.status}).`);
     }
-    const landingHtml = await landingRes.text();
+    const landingHtml = await readResponseText(landingRes, { signal });
     const vqdMatch = /vqd=['"]?([0-9]+-[0-9a-zA-Z_-]+)['"]?/.exec(landingHtml);
     if (!vqdMatch) {
         throw new HttpError(502, 'DuckDuckGo image search did not return a query token.');
@@ -1344,7 +1477,7 @@ async function fetchDdgImageResults({ query, maxResults, safeSearch, region }) {
 
     const raw = await fetchProviderJson(imageApiUrl, {
         headers: { ...visitHeaders, 'Accept': 'application/json', 'Referer': 'https://duckduckgo.com/' },
-    }, 'DuckDuckGo Images');
+    }, 'DuckDuckGo Images', signal);
 
     return normalizeImageSearchRows(raw?.results, {
         title: 'title',
@@ -1356,7 +1489,7 @@ async function fetchDdgImageResults({ query, maxResults, safeSearch, region }) {
     }, maxResults, 'ddg');
 }
 
-async function fetchBraveImageResults({ query, maxResults, safeSearch, apiKey }) {
+async function fetchBraveImageResults({ query, maxResults, safeSearch, apiKey, signal = null }) {
     const safeSearchMap = { off: 'off', moderate: 'strict', strict: 'strict' };
     const searchUrl = new URL('https://api.search.brave.com/res/v1/images/search');
     searchUrl.searchParams.set('q', query);
@@ -1364,7 +1497,7 @@ async function fetchBraveImageResults({ query, maxResults, safeSearch, apiKey })
     searchUrl.searchParams.set('safesearch', safeSearchMap[safeSearch] || 'strict');
     const raw = await fetchProviderJson(searchUrl, {
         headers: { 'Accept': 'application/json', 'Accept-Encoding': 'gzip', 'X-Subscription-Token': apiKey },
-    }, 'Brave Images');
+    }, 'Brave Images', signal);
 
     return normalizeImageSearchRows(raw?.results, {
         title: 'title',
@@ -1376,7 +1509,7 @@ async function fetchBraveImageResults({ query, maxResults, safeSearch, apiKey })
     }, maxResults, 'brave');
 }
 
-async function fetchSearxngImageResults({ query, maxResults, safeSearch, options = {} }) {
+async function fetchSearxngImageResults({ query, maxResults, safeSearch, options = {}, signal = null }) {
     const baseUrl = normalizeWhitespace(options.baseUrl || '');
     if (!baseUrl) {
         throw new HttpError(400, 'SearXNG instance URL is required.');
@@ -1397,7 +1530,7 @@ async function fetchSearxngImageResults({ query, maxResults, safeSearch, options
     }
     const raw = await fetchProviderJson(url, {
         headers: { ...visitHeaders, 'Accept': 'application/json' },
-    }, 'SearXNG Images');
+    }, 'SearXNG Images', signal);
 
     return normalizeImageSearchRows(raw?.results, {
         title: 'title',
@@ -1444,7 +1577,7 @@ const IMAGE_SEARCH_ADAPTERS = {
             parsedBody.include_images = true;
             parsedBody.include_image_descriptions = true;
             init.body = JSON.stringify(parsedBody);
-            const raw = await fetchProviderJson(url, init, 'Tavily Images');
+            const raw = await fetchProviderJson(url, init, 'Tavily Images', ctx.signal);
             const fallbackPageUrl = raw?.results?.[0]?.url || '';
             const rawImages = Array.isArray(raw?.images) ? raw.images : [];
             return normalizeImageSearchRows(rawImages, {
@@ -1464,7 +1597,7 @@ const IMAGE_SEARCH_ADAPTERS = {
                 hasExplicitMaxResults: true,
                 options: { ...ctx.options, resultType: 'images' },
             });
-            const raw = await fetchProviderJson(url, init, 'Serper Images');
+            const raw = await fetchProviderJson(url, init, 'Serper Images', ctx.signal);
             return normalizeImageSearchRows(raw?.images, {
                 title: 'title',
                 imageUrl: 'imageUrl',
@@ -1482,7 +1615,7 @@ const IMAGE_SEARCH_ADAPTERS = {
             const parsedUrl = new URL(reqSpec.url);
             parsedUrl.searchParams.set('engine', 'google_images');
             parsedUrl.searchParams.delete('tbm');
-            const raw = await fetchProviderJson(parsedUrl.toString(), reqSpec.init, 'SerpApi Images');
+            const raw = await fetchProviderJson(parsedUrl.toString(), reqSpec.init, 'SerpApi Images', ctx.signal);
             return normalizeImageSearchRows(raw?.images_results, {
                 title: 'title',
                 imageUrl: row => row?.original || row?.thumbnail,
@@ -1618,6 +1751,7 @@ function extractCandidateImagesFromHtml(html, pageUrl) {
 }
 
 router.post('/images', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const provider = String(request.body?.provider || '').trim().toLowerCase();
         if (IMAGE_SEARCH_UNSUPPORTED_PROVIDER_IDS.has(provider)) {
@@ -1642,7 +1776,7 @@ router.post('/images', async (request, response) => {
             });
         }
 
-        const ctx = buildSearchContext(request, { query, provider });
+        const ctx = buildSearchContext(request, { query, provider, signal });
         if (request.body?.baseUrl && !ctx.options.baseUrl) {
             ctx.options = { ...ctx.options, baseUrl: String(request.body.baseUrl).trim() };
         }
@@ -1655,15 +1789,21 @@ router.post('/images', async (request, response) => {
             results,
         });
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         const safeError = redactError(error);
         console.error('Image search failed', safeError);
         return response.status(safeError?.status || 500).json({
             error: safeError?.message || 'Image search failed',
         });
+    } finally {
+        cleanup();
     }
 });
 
 router.post('/page-images', async (request, response) => {
+    const { signal, cleanup } = createDisconnectAbortController(response);
     try {
         const url = String(request.body?.url || '').trim();
         if (!url) {
@@ -1680,10 +1820,11 @@ router.post('/page-images', async (request, response) => {
         const result = await fetch(url, {
             headers: visitHeaders,
             agent: getUntrustedRequestAgent(),
+            signal,
         });
 
         if (!result.ok) {
-            const bodyText = await result.text().catch(() => '');
+            const bodyText = await readErrorBodySafe(result, signal);
             const summary = summarizeVisitErrorBody(bodyText);
             const status = result.status >= 500 ? 502 : result.status;
             return response.status(status).json({
@@ -1695,17 +1836,26 @@ router.post('/page-images', async (request, response) => {
 
         const contentType = String(result.headers.get('content-type') || '');
         if (!isHtmlLikeContentType(contentType)) {
+            destroyResponseBody(result);
             return response.status(415).json({
                 error: `Expected HTML content-type, received ${contentType || 'unknown'}.`,
             });
         }
 
-        const html = await result.text();
+        const html = await readResponseText(result, { signal });
         return response.json(extractCandidateImagesFromHtml(html, url));
     } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+            return endAbortedResponse(response);
+        }
         console.error('Page image extraction failed', error);
+        if (error instanceof ResponseBodyTooLargeError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         const message = summarizeVisitErrorBody(error?.message || '') || 'Page image extraction failed.';
         return response.status(502).json({ error: message });
+    } finally {
+        cleanup();
     }
 });
 

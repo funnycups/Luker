@@ -36,11 +36,10 @@ afterAll(() => {
 
 beforeEach(() => {
     fetchMock.mockReset();
-    fetchMock.mockResolvedValue({
-        ok: true,
-        headers: { get: () => 'text/html' },
-        text: async () => '<html>ok</html>',
-    });
+    fetchMock.mockImplementation(async () => new Response('<html>ok</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+    }));
 });
 
 function visit(url) {
@@ -94,18 +93,15 @@ describe('POST /api/search/visit URL validation', () => {
 
     test('sets direct-fallback headers when Jina Reader fails and falls back to direct HTML fetch', async () => {
         fetchMock
-            .mockResolvedValueOnce({
-                ok: false,
+            .mockResolvedValueOnce(new Response('upstream overloaded\nretry later', {
                 status: 503,
                 statusText: 'Service Unavailable',
-                headers: { get: () => 'text/plain' },
-                text: async () => 'upstream overloaded\nretry later',
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                headers: { get: () => 'text/html' },
-                text: async () => '<html><body><p>Direct content</p></body></html>',
-            });
+                headers: { 'content-type': 'text/plain' },
+            }))
+            .mockResolvedValueOnce(new Response('<html><body><p>Direct content</p></body></html>', {
+                status: 200,
+                headers: { 'content-type': 'text/html' },
+            }));
 
         const response = await fetch(`${baseUrl}/api/search/visit`, {
             method: 'POST',
@@ -117,5 +113,30 @@ describe('POST /api/search/visit URL validation', () => {
         expect(response.headers.get('x-luker-visit-mode')).toBe('direct-fallback');
         expect(response.headers.get('x-luker-visit-reader-warning')).toContain('503');
         expect(await response.text()).toBe('<html><body><p>Direct content</p></body></html>');
+    });
+
+    test('passes an AbortSignal to fetch and returns 502 without truncation when upstream declares a body beyond the 64 MiB safety limit', async () => {
+        let destroyed = false;
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            headers: new Map([
+                ['content-type', 'text/html; charset=utf-8'],
+                ['content-length', String(80 * 1024 * 1024)],
+            ]),
+            body: {
+                destroy() { destroyed = true; },
+                on() {},
+                off() {},
+                pause() {},
+            },
+        });
+
+        const response = await visit('https://example.com/giant-page');
+        expect(response.status).toBe(502);
+        expect(await response.text()).toMatch(/exceeded/i);
+        expect(destroyed).toBe(true);
+        expect(fetchMock).toHaveBeenCalledWith('https://example.com/giant-page', expect.objectContaining({
+            signal: expect.any(AbortSignal),
+        }));
     });
 });

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { Buffer } from 'node:buffer';
 
+import {
+    ResponseBodyTooLargeError,
+    destroyResponseBody,
+    isAbortError,
+    readResponseText,
+} from '../../net/read-response-body.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../../request-proxy.js';
 import { redactText } from '../../util/redact.js';
+
+export { isAbortError };
 
 // downstream-limit(transport): cap buffered model catalog response at 10 MiB to prevent Node.js V8 heap OOM on misconfigured or untrusted streams
 export const MAX_MODEL_LIST_BYTES = 10 * 1024 * 1024;
@@ -41,25 +48,6 @@ export function createAbortError(reason) {
 }
 
 /**
- * @param {unknown} error
- * @returns {boolean}
- */
-export function isAbortError(error) {
-    const seen = new Set();
-    let cursor = error;
-    while (cursor && typeof cursor === 'object' && !seen.has(cursor)) {
-        seen.add(cursor);
-        // @ts-ignore — inspect error shape across wrapped causes.
-        if (cursor.name === 'AbortError' || cursor.code === 'ABORT_ERR' || cursor.type === 'aborted') {
-            return true;
-        }
-        // @ts-ignore
-        cursor = cursor.cause;
-    }
-    return false;
-}
-
-/**
  * Sleeps for `ms` milliseconds, rejecting immediately with an `AbortError` if
  * `signal` is already aborted or aborts during the wait.
  *
@@ -88,21 +76,7 @@ export function abortableDelay(ms, signal) {
  * @param {any} response
  */
 export function discardResponseBody(response) {
-    const body = response?.body;
-    if (!body) return;
-    if (typeof body.cancel === 'function') {
-        Promise.resolve(body.cancel()).catch(() => {});
-        return;
-    }
-    if (typeof body.on === 'function') {
-        body.on('error', () => {});
-    }
-    if (typeof body.pause === 'function') {
-        body.pause();
-    }
-    if (typeof body.destroy === 'function') {
-        body.destroy();
-    }
+    destroyResponseBody(response);
 }
 
 /**
@@ -191,162 +165,29 @@ export function parseDraftProbeAuth(request, urlFields = []) {
     return { isDraftProbe, draftApiKey, draftNoAuth };
 }
 
-function consumeBudgetBytes(budget, byteLength) {
-    budget.remaining -= byteLength;
-    return budget.remaining >= 0;
-}
-
 async function readResponseTextWithBudget(response, budget, signal) {
-    if (signal?.aborted) {
-        discardResponseBody(response);
-        throw createAbortError(signal.reason);
-    }
-
-    const rawContentLength = response?.headers?.get?.('content-length');
-    if (typeof rawContentLength === 'string') {
-        const trimmedLength = rawContentLength.trim();
-        if (/^\d+$/.test(trimmedLength)) {
-            const declaredBytes = Number(trimmedLength);
-            if (Number.isFinite(declaredBytes) && declaredBytes > budget.remaining) {
-                discardResponseBody(response);
-                throw new ProbeError(502, 'response_too_large', `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`);
-            }
-        }
-    }
-
-    const body = response?.body;
-    if (!body) {
-        if (typeof response?.text === 'function') {
-            const text = await response.text();
-            if (!consumeBudgetBytes(budget, Buffer.byteLength(text, 'utf8'))) {
-                throw new ProbeError(502, 'response_too_large', `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`);
-            }
-            return text;
-        }
-        if (typeof response?.json === 'function') {
-            const parsed = await response.json();
-            const text = JSON.stringify(parsed) ?? '';
-            if (!consumeBudgetBytes(budget, Buffer.byteLength(text, 'utf8'))) {
-                throw new ProbeError(502, 'response_too_large', `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`);
-            }
-            return text;
-        }
-        throw new ProbeError(502, 'invalid_json', 'Upstream model endpoint returned an empty response.');
-    }
-
-    if (typeof body.getReader === 'function') {
-        const reader = body.getReader();
-        const chunks = [];
-        let totalBytes = 0;
-        const onAbort = () => {
-            Promise.resolve(reader.cancel()).catch(() => {});
-        };
-        signal?.addEventListener?.('abort', onAbort, { once: true });
-        try {
-            while (true) {
-                if (signal?.aborted) {
-                    throw createAbortError(signal.reason);
-                }
-                const { done, value } = await reader.read();
-                if (signal?.aborted) {
-                    throw createAbortError(signal.reason);
-                }
-                if (done) break;
-                if (!value) continue;
-                const buf = Buffer.isBuffer(value)
-                    ? value
-                    : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-                if (!consumeBudgetBytes(budget, buf.byteLength)) {
-                    await Promise.resolve(reader.cancel()).catch(() => {});
-                    throw new ProbeError(502, 'response_too_large', `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`);
-                }
-                totalBytes += buf.byteLength;
-                chunks.push(buf);
-            }
-            return Buffer.concat(chunks, totalBytes).toString('utf8');
-        } finally {
-            signal?.removeEventListener?.('abort', onAbort);
-            try { reader.releaseLock(); } catch { /* ignore */ }
-        }
-    }
-
-    if (typeof body.on === 'function') {
-        return await new Promise((resolve, reject) => {
-            const chunks = [];
-            let totalBytes = 0;
-            let settled = false;
-
-            const cleanup = () => {
-                body.off?.('data', onData);
-                body.off?.('end', onEnd);
-                body.off?.('error', onError);
-                body.off?.('close', onClose);
-                signal?.removeEventListener?.('abort', onAbort);
-            };
-
-            const finishError = (err) => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                reject(err);
-            };
-
-            const onData = (chunk) => {
-                if (settled) return;
-                const buf = Buffer.isBuffer(chunk)
-                    ? chunk
-                    : typeof chunk === 'string'
-                        ? Buffer.from(chunk, 'utf8')
-                        : Buffer.from(chunk);
-                if (!consumeBudgetBytes(budget, buf.byteLength)) {
-                    finishError(new ProbeError(502, 'response_too_large', `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`));
-                    discardResponseBody(response);
-                    return;
-                }
-                totalBytes += buf.byteLength;
-                chunks.push(buf);
-            };
-
-            const onEnd = () => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                resolve(Buffer.concat(chunks, totalBytes).toString('utf8'));
-            };
-
-            const onError = (err) => {
-                if (signal?.aborted || isAbortError(err)) {
-                    finishError(createAbortError(signal?.reason ?? err));
-                    return;
-                }
-                finishError(err);
-            };
-
-            const onClose = () => {
-                if (settled) return;
-                if (signal?.aborted) {
-                    finishError(createAbortError(signal.reason));
-                    return;
-                }
-                if (!body.readableEnded) {
-                    finishError(new Error('Upstream response stream closed prematurely.'));
-                }
-            };
-
-            const onAbort = () => {
-                finishError(createAbortError(signal?.reason));
-                discardResponseBody(response);
-            };
-
-            body.on('data', onData);
-            body.on('end', onEnd);
-            body.on('error', onError);
-            body.on('close', onClose);
-            signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+        return await readResponseText(response, {
+            maxBytes: MAX_MODEL_LIST_BYTES,
+            budget,
+            signal,
         });
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+            throw isAbortError(error) ? error : createAbortError(signal?.reason);
+        }
+        if (error instanceof ResponseBodyTooLargeError) {
+            throw new ProbeError(
+                502,
+                'response_too_large',
+                `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`,
+            );
+        }
+        if (error instanceof TypeError) {
+            throw new ProbeError(502, 'connection_failed', 'Unsupported response body stream.');
+        }
+        throw error;
     }
-
-    throw new ProbeError(502, 'connection_failed', 'Unsupported response body stream.');
 }
 
 /**
@@ -410,7 +251,7 @@ export async function readProbeJsonResponse(response, budget, signal) {
 
 /**
  * Binds a probe fetch implementation to a validated `request-proxy` agent
- * (supporting normalized HTTP/HTTPS/SOCKS and `pac+` proxy URLs).
+ * (supporting normalized HTTP, HTTPS, and SOCKS proxy URLs).
  * Validates the proxy URL without echoing the raw string in error messages.
  *
  * @param {Function} baseFetch
@@ -459,6 +300,14 @@ export function classifyProbeError(error, signal) {
     }
     if (signal?.aborted || isAbortError(error)) {
         return isAbortError(error) ? /** @type {Error} */ (error) : createAbortError(signal?.reason);
+    }
+    // @ts-ignore
+    if (error instanceof ResponseBodyTooLargeError || error?.cause instanceof ResponseBodyTooLargeError) {
+        return new ProbeError(
+            502,
+            'response_too_large',
+            `Model list response exceeds the ${MAX_MODEL_LIST_BYTES}-byte size limit.`,
+        );
     }
     // @ts-ignore — inspect GoogleModelsHttpError / VertexModelsHttpError
     if ((error?.name === 'GoogleModelsHttpError' || error?.name === 'VertexModelsHttpError') && typeof error.status === 'number') {

@@ -10,13 +10,13 @@ import {
 import { getVertexApiHost } from '../src/endpoints/vertex-host.js';
 
 function createResponse(data, overrides = {}) {
-    return {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        json: async () => data,
-        ...overrides,
-    };
+    const status = overrides.status ?? (overrides.ok === false ? 500 : 200);
+    const statusText = overrides.statusText ?? 'OK';
+    return new Response(data === null ? null : JSON.stringify(data), {
+        status,
+        statusText,
+        headers: data === null ? {} : { 'content-type': 'application/json' },
+    });
 }
 
 describe('Vertex AI model list URL', () => {

@@ -103,13 +103,12 @@ afterAll(() => {
 });
 
 function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {}) {
-    return {
-        ok,
-        status,
+    const resolvedStatus = !ok && status >= 200 && status < 300 ? 500 : status;
+    return new Response(JSON.stringify(body), {
+        status: resolvedStatus,
         statusText,
-        text: async () => JSON.stringify(body),
-        json: async () => body,
-    };
+        headers: { 'content-type': 'application/json' },
+    });
 }
 
 function makeFetch(handler) {
@@ -819,12 +818,10 @@ describe('listModels — unsupported sources', () => {
 
 describe('listModels — error handling', () => {
     test('surfaces the upstream status and body', async () => {
-        const { fetchImpl } = makeFetch(() => ({
-            ok: false,
+        const { fetchImpl } = makeFetch(() => new Response('invalid api key', {
             status: 401,
             statusText: 'Unauthorized',
-            text: async () => 'invalid api key',
-            json: async () => ({}),
+            headers: { 'content-type': 'text/plain' },
         }));
 
         await expect(mod.listModels({

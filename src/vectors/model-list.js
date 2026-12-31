@@ -39,6 +39,11 @@ import {
     parseDraftProbeAuth,
     readProbeJsonResponse,
 } from '../endpoints/backends/model-list-probe-utils.js';
+import {
+    destroyResponseBody,
+    readResponseJson,
+    readResponseText,
+} from '../net/read-response-body.js';
 
 const DEFAULT_URLS = {
     openai: 'https://api.openai.com/v1',
@@ -97,13 +102,17 @@ async function fetchJson(url, { headers = {}, fetchImpl = fetch, probeContext } 
     if (!response.ok) {
         let detail = '';
         try {
-            detail = (await response.text()).slice(0, 300);
-        } catch {
+            detail = (await readResponseText(response, { signal: probeContext?.signal })).slice(0, 300);
+        } catch (err) {
+            if (probeContext?.signal?.aborted || isAbortError(err)) {
+                throw err;
+            }
+            destroyResponseBody(response);
             // Response body is optional in error reporting.
         }
         throw new Error(`Model list request failed (${response.status} ${response.statusText})${detail ? `: ${detail}` : ''}`);
     }
-    return response.json();
+    return readResponseJson(response, { signal: probeContext?.signal });
 }
 
 /**
