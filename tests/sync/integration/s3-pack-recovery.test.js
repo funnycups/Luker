@@ -109,7 +109,7 @@ test.each(['download-interrupted-mid-stream', 'pack-installed-before-index', 'in
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 }, 120_000);
 
-test.each(['pack-only', 'loose-only'])('real indexPack bridges an external REF_DELTA base from validated %s storage', async kind => {
+test.each(['pack-only', 'loose-only'])('indexes an incoming pack whose external REF_DELTA base lives in validated %s storage', async kind => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 's3-delta-'));
     try {
         const paths = await ensureShadowRepo({ userRoot: root, peerId: 's3-test' });
@@ -126,27 +126,16 @@ test.each(['pack-only', 'loose-only'])('real indexPack bridges an external REF_D
         const metadata = await buildPackFixture({ objects: [{ type: 'tree', body: result.treeBody }, { type: 'commit', body: result.commitBody }] });
         const delta = rawPack([refDelta(baseOid, Buffer.from([5, 6, 0x90, 5, 1, 33]))]);
         const packs = [await publish(metadata.pack), await publish(delta)];
-        let bridged = false;
-        await fetch(paths, headFor(result.commit, packs), async fn => {
-            const value = await fn();
-            // The candidate private ODB has been removed on settlement, but is
-            // observable before the local callback returns from publication.
-            for (const name of await fs.readdir(paths.peerDir)) {
-                if (!name.startsWith('.luker-staging-s3-')) continue;
-                const loose = path.join(paths.peerDir, name, 'repo.git/objects', baseOid.slice(0, 2), baseOid.slice(2));
-                try {
-                    await fs.stat(loose);
-                    const object = await git.readObject({ fs: { promises: fs }, dir: path.join(paths.peerDir, name, 'workdir'), gitdir: path.join(paths.peerDir, name, 'repo.git'), oid: baseOid, format: 'content', cache: {} });
-                    expect(object.type).toBe('blob');
-                    expect(Buffer.from(object.object)).toEqual(base);
-                    bridged = true;
-                } catch (error) { if (error.code !== 'ENOENT') throw error; }
-            }
-            return value;
-        });
-        expect(bridged).toBe(true);
+        await fetch(paths, headFor(result.commit, packs));
         expect(Buffer.from((await git.readBlob({ fs: { promises: fs }, dir: paths.workdir, gitdir: paths.gitDir, oid: result.blob })).blob).toString()).toBe('hello!');
-        expect(Object.keys((await readIndexedPacks(paths)).packs)).toHaveLength(2);
+        expect(await hasCompleteClosure({ dir: paths.workdir, gitdir: paths.gitDir, oid: result.commit, verify: true })).toBe(true);
+        const ledger = await readIndexedPacks(paths);
+        expect(Object.keys(ledger.packs)).toHaveLength(2);
+        for (const record of Object.values(ledger.packs)) {
+            await expect(fs.stat(path.join(paths.gitDir, 'objects/pack', record.filename))).resolves.toMatchObject({ size: expect.any(Number) });
+            await expect(fs.stat(path.join(paths.gitDir, 'objects/pack', record.filename.replace(/\.pack$/, '.idx')))).resolves.toMatchObject({ size: expect.any(Number) });
+        }
+        expect((await fs.readdir(paths.peerDir)).filter(name => name.startsWith('.luker-staging-s3-'))).toEqual([]);
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
