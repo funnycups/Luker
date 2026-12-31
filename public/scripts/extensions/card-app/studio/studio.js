@@ -75,6 +75,17 @@ async function reloadCardApp() {
     if (api?.reloadCardApp) await api.reloadCardApp();
 }
 
+/** Idempotently allow this character's CardApp in memory when authored locally. */
+function allowCardApp(charId) {
+    const api = getExtensionApi('card-app');
+    if (typeof api?.allowCardApp !== 'function') return;
+    try {
+        api.allowCardApp(charId);
+    } catch (err) {
+        console.error(`[${MODULE_NAME}] Failed to update CardApp allowance for ${charId}:`, err);
+    }
+}
+
 /**
  * Map a state-error envelope reason to a localized toastr message describing
  * why a CardApp Studio session-write failed. Covers all 9 closed-enum reasons
@@ -970,6 +981,7 @@ async function handleSaveCurrentFile() {
 
     try {
         await saveFileContent(currentCharId, currentFile, getCMContent());
+        allowCardApp(currentCharId);
         toastr.success(tFormat('Saved ${0}', currentFile));
         await reloadCardApp();
     } catch (err) {
@@ -1155,6 +1167,7 @@ export async function openCardAppStudio(charId) {
     chatSwitchGeneration += 1;
 
     try {
+        allowCardApp(charId);
         // Ensure skeleton files exist
         await ensureSkeletonFiles(charId);
 

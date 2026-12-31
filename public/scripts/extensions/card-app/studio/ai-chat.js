@@ -816,6 +816,18 @@ async function loadCardAppFilesLive(charId, edits) {
     return live;
 }
 
+function allowCardAppAfterLocalAuthoring(charId, ctx = getContext() || __ctx) {
+    const normalized = String(charId || '').trim();
+    if (!normalized) return;
+    const api = ctx?.getExtensionApi?.('card-app');
+    if (typeof api?.allowCardApp !== 'function') return;
+    try {
+        api.allowCardApp(normalized);
+    } catch (err) {
+        console.error(`[card-app/studio] Failed to update CardApp allowance for ${normalized}:`, err);
+    }
+}
+
 /**
  * Commit a clean batch of file-op edits to the server. The edits are the
  * output of applyEdits() (already drift-checked and ordered); each op
@@ -1791,10 +1803,21 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     return { ok: false, error: 'Failed to save CardApp activation' };
                 }
                 // Keep the editor checkbox in sync only if the same character is currently open in the editor.
-                if (resolvedTarget.ctx?.characterId === resolvedTarget.characterId) {
+                const isActiveTarget = resolvedTarget.ctx?.characterId === resolvedTarget.characterId;
+                if (isActiveTarget && typeof $ === 'function') {
                     const $checkbox = $('#card_app_enabled');
                     if ($checkbox.length > 0 && $checkbox.prop('checked') !== next) {
                         $checkbox.prop('checked', next);
+                    }
+                }
+                if (next) {
+                    const targetCharId = String(charId || '').trim() || resolvedTarget.avatar.replace(/\.png$/i, '');
+                    allowCardAppAfterLocalAuthoring(targetCharId, resolvedTarget.ctx || liveCtxSnapshot);
+                }
+                if (isActiveTarget && !deferWriteOps) {
+                    const cardAppApi = liveGetExtensionApi?.('card-app');
+                    if (typeof cardAppApi?.reloadCardApp === 'function') {
+                        await cardAppApi.reloadCardApp();
                     }
                 }
                 return {
@@ -1990,6 +2013,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             const pendingFileOpItems = [];
             const pendingToolWriteItems = [];
             const pendingCreatedBooks = new Set();
+            let cardAppEnablementToggledInRound = false;
 
             // Step (a): validate and execute tools
             let invalidCallCount = 0;
@@ -2055,6 +2079,9 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                         slot,
                     });
                 } else {
+                    if (name === TOOL_NAMES.CARDAPP_SET_ENABLED && toolResult?.ok) {
+                        cardAppEnablementToggledInRound = true;
+                    }
                     if (onToolCall) onToolCall(name, args, toolResult);
                     toolResults.push({
                         role: 'tool',
@@ -2222,6 +2249,9 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                                 batchOutcome = 'commit_failed';
                                 batchError = String(e?.message || e);
                             }
+                            if (batchOutcome === 'approved') {
+                                allowCardAppAfterLocalAuthoring(charId, ctx);
+                            }
                         } else {
                             batchOutcome = 'approved';
                         }
@@ -2292,6 +2322,16 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                         for (const p of extractPathsFromEdit(e)) {
                             if (p && !modifiedFiles.includes(p)) modifiedFiles.push(p);
                         }
+                    }
+                }
+            }
+
+            if (cardAppEnablementToggledInRound) {
+                const targetCheck = resolveStudioTargetCharacter(charId, character);
+                if (targetCheck && targetCheck.ctx?.characterId === targetCheck.characterId) {
+                    const cardAppApi = (ctx?.getExtensionApi || __ctx.getExtensionApi)?.('card-app');
+                    if (typeof cardAppApi?.reloadCardApp === 'function') {
+                        await cardAppApi.reloadCardApp();
                     }
                 }
             }

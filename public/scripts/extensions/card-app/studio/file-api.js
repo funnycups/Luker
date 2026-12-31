@@ -4,6 +4,8 @@
 // CardApp file API shared by the CardApp Studio shell (studio.js) and its
 // AI tool executor (ai-chat.js).
 
+import { encodeCardAppFilePath } from './file-path.js';
+
 function getRequestHeaders() {
     return Luker.getContext().getRequestHeaders();
 }
@@ -25,7 +27,7 @@ export async function fetchFileList(charId) {
 }
 
 export async function fetchFileContent(charId, filePath) {
-    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeURIComponent(filePath)}`, {
+    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeCardAppFilePath(filePath)}`, {
         headers: getRequestHeaders(),
         cache: 'no-cache',
     });
@@ -34,7 +36,7 @@ export async function fetchFileContent(charId, filePath) {
 }
 
 export async function saveFileContent(charId, filePath, content) {
-    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeURIComponent(filePath)}`, {
+    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeCardAppFilePath(filePath)}`, {
         method: 'PUT',
         headers: { ...getRequestHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ content }),
@@ -44,7 +46,7 @@ export async function saveFileContent(charId, filePath, content) {
 }
 
 export async function deleteFile(charId, filePath) {
-    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeURIComponent(filePath)}`, {
+    const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodeCardAppFilePath(filePath)}`, {
         method: 'DELETE',
         headers: getRequestHeaders(),
     });

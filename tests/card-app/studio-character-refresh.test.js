@@ -44,19 +44,6 @@ const mockCtx = {
     SlashCommandParser: { commands: {} },
     uuidv4: () => 'uuid-1',
     translate: (s) => String(s ?? ''),
-    edits: {
-        applyEdits: () => ({ clean: [], conflicts: [], newLive: {} }),
-        showConflictResolution: async () => null,
-    },
-    lib: {
-        DOMPurify: { sanitize: (html) => html },
-        DiffMatchPatch: class {},
-        showdown: {
-            Converter: class {
-                makeHtml(text) { return `<p>${text}</p>`; }
-            },
-        },
-    },
 };
 
 globalThis.Luker = { getContext: () => mockCtx };
@@ -174,5 +161,32 @@ describe('CardApp Studio live character refresh resolution', () => {
 
         const booksRes = await executeTool('alice', TOOL_NAMES.WORLDINFO_LIST_BOOKS, {}, { character: detachedAlice });
         expect(booksRes.ok).toBe(false);
+    });
+
+    test('cardapp_set_enabled authorizes local character idempotently and triggers reloadCardApp when active', async () => {
+        const allowCardAppMock = jest.fn();
+        const reloadCardAppMock = jest.fn(async () => {});
+        const origGetExtApi = mockCtx.getExtensionApi;
+        mockCtx.getExtensionApi = (name) => (name === 'card-app'
+            ? { allowCardApp: allowCardAppMock, reloadCardApp: reloadCardAppMock }
+            : null);
+        try {
+            const enableRes = await executeTool('alice', TOOL_NAMES.CARDAPP_SET_ENABLED, { enabled: true });
+            expect(enableRes).toMatchObject({ ok: true, was_enabled: false, is_enabled: true, changed: true });
+            expect(rawCharacters[0].data.extensions.card_app.enabled).toBe(true);
+            expect(allowCardAppMock).toHaveBeenCalledWith('alice');
+            expect(reloadCardAppMock).toHaveBeenCalledTimes(1);
+
+            // Toggling inactive character Bob updates Bob's extension and authorizes Bob without reloading Alice's active chat
+            allowCardAppMock.mockClear();
+            reloadCardAppMock.mockClear();
+            const bobRes = await executeTool('bob', TOOL_NAMES.CARDAPP_SET_ENABLED, { enabled: true });
+            expect(bobRes).toMatchObject({ ok: true, is_enabled: true });
+            expect(rawCharacters[1].data.extensions.card_app.enabled).toBe(true);
+            expect(allowCardAppMock).toHaveBeenCalledWith('bob');
+            expect(reloadCardAppMock).not.toHaveBeenCalled();
+        } finally {
+            mockCtx.getExtensionApi = origGetExtApi;
+        }
     });
 });

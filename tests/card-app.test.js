@@ -5,6 +5,7 @@ import os from 'node:os';
 import express from 'express';
 import request from 'supertest';
 import { router as cardAppRouter, extractCardAppFiles, packCardAppFiles, deleteCardAppFiles } from '../src/endpoints/card-app.js';
+import { encodeCardAppFilePath } from '../public/scripts/extensions/card-app/studio/file-path.js';
 import { initStorage, setReadOnly } from '../src/storage/index.js';
 
 // Use a temp directory for tests
@@ -590,6 +591,29 @@ describe('card-app HTTP routes security', () => {
         } finally {
             setReadOnly(false);
         }
+    });
+
+    test('serves PUT, GET, and DELETE on nested subdirectory paths encoded per segment', async () => {
+        const app = buildApp();
+        const charId = 'nested-char';
+        const encodedPath = encodeCardAppFilePath('views/sub dir/hero #1.js');
+
+        await request(app)
+            .put(`/api/card-app/${charId}/${encodedPath}`)
+            .send({ content: 'export const hero = 1;\n' })
+            .expect(200);
+
+        const getRes = await request(app)
+            .get(`/api/card-app/${charId}/${encodedPath}`)
+            .expect(200);
+        expect(getRes.text).toBe('export const hero = 1;\n');
+
+        await request(app)
+            .delete(`/api/card-app/${charId}/${encodedPath}`)
+            .expect(200);
+        await request(app)
+            .get(`/api/card-app/${charId}/${encodedPath}`)
+            .expect(404);
     });
 });
 

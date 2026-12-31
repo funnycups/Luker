@@ -2,9 +2,16 @@
  * CardApp Extension - enables character cards to carry custom frontend UI.
  */
 
-import { i18n as t } from './i18n.js';
+import { i18n as t, i18nFormat as tFormat } from './i18n.js';
 import { ensureCardAppSettingsLightweight } from './settings-defaults.js';
 import { STUDIO_SESSION_NAMESPACE, STUDIO_SESSION_VERSION, sessionBodyNamespace } from './studio-session-ns.js';
+import {
+    allowCardApp,
+    isCardAppAllowed,
+    normalizeCardAppKey,
+    renameCardAppAllowance,
+    revokeCardAppAllowance,
+} from './trust.js';
 import { readTaskAiAssignment, writeTaskAiAssignment } from '../../lens-shared/model/task-ai-assignment.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
@@ -29,6 +36,162 @@ let isContainerMounted = false;
 let activationGeneration = 0;
 let currentCtx = null;
 let loadedCardAppRuntime = null;
+let activeTrustPopup = null;
+let pendingCreatedCardApp = false;
+/** @type {Set<string> | null} */
+let knownCharsBeforeCreate = null;
+/** @type {Set<string>} Session-only dismissals keyed by normalized charId */
+const sessionDismissedChars = new Set();
+
+function cancelActiveTrustPopup() {
+    const popup = activeTrustPopup;
+    activeTrustPopup = null;
+    if (popup && typeof popup.completeCancelled === 'function') {
+        void popup.completeCancelled().catch(() => {});
+    }
+}
+
+function decodeTextIfUtf8(bytes) {
+    if (bytes.includes(0)) {
+        return { isBinary: true, text: null };
+    }
+    try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return { isBinary: false, text };
+    } catch {
+        return { isBinary: true, text: null };
+    }
+}
+
+/**
+ * Fetch the file metadata list for an untrusted CardApp before showing the
+ * confirmation popup. Does not download individual file contents.
+ *
+ * @param {string} charId
+ * @returns {Promise<Array<{ path: string, size: number }>>}
+ */
+async function fetchCardAppFileList(charId) {
+    const listResponse = await fetch(`/api/card-app/${encodeURIComponent(charId)}/files`, {
+        headers: getRequestHeaders(),
+        cache: 'no-cache',
+    });
+    if (!listResponse.ok) {
+        throw new Error(`Failed to list CardApp files (HTTP ${listResponse.status})`);
+    }
+    const payload = await listResponse.json();
+    const rawEntries = Array.isArray(payload?.files) ? payload.files : [];
+    return rawEntries
+        .filter(entry => entry && entry.type === 'file' && typeof entry.path === 'string' && entry.path.length > 0)
+        .map(entry => ({
+            path: entry.path,
+            size: Number.isFinite(entry.size) ? entry.size : 0,
+        }))
+        .sort((a, b) => (a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)));
+}
+
+/**
+ * Fetch and decode a single CardApp file on demand when expanded in the trust
+ * review dialog.
+ *
+ * @param {string} charId
+ * @param {string} filePath
+ * @returns {Promise<{ size: number, isBinary: boolean, text: string | null }>}
+ */
+async function fetchCardAppPreviewFile(charId, filePath) {
+    const encodedFilePath = String(filePath).split('/').map(encodeURIComponent).join('/');
+    const resp = await fetch(`/api/card-app/${encodeURIComponent(charId)}/${encodedFilePath}`, {
+        headers: getRequestHeaders(),
+        cache: 'no-cache',
+    });
+    if (!resp.ok) {
+        throw new Error(`Failed to read CardApp file "${filePath}" (HTTP ${resp.status})`);
+    }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const decoded = decodeTextIfUtf8(bytes);
+    return {
+        size: bytes.byteLength,
+        isBinary: decoded.isBinary,
+        text: decoded.text,
+    };
+}
+
+/**
+ * Check whether `charId` is currently allowed in persisted CardApp settings.
+ *
+ * @param {string} charId
+ * @returns {boolean}
+ */
+function isCardAppAllowedForChar(charId) {
+    const key = normalizeCardAppKey(charId);
+    if (!key) return false;
+    const context = getContext();
+    const settings = ensureCardAppSettingsLightweight(context);
+    return isCardAppAllowed(settings, key);
+}
+
+/**
+ * Idempotently authorize `charId` in memory and persist only when `allowedApps`
+ * actually changes. Zero network requests.
+ *
+ * @param {string} charId
+ * @returns {boolean} True when newly added to `allowedApps`
+ */
+function allowCardAppForChar(charId) {
+    const key = normalizeCardAppKey(charId);
+    if (!key) {
+        throw new Error('allowCardApp: non-empty charId is required');
+    }
+    const context = getContext();
+    const settings = ensureCardAppSettingsLightweight(context);
+    const changed = allowCardApp(settings, key);
+    sessionDismissedChars.delete(key);
+    if (changed) {
+        context?.saveSettingsDebounced?.();
+    }
+    return changed;
+}
+
+/**
+ * Revoke persisted allowance for `charId` and clear any session dismissal.
+ *
+ * @param {string} charId
+ * @returns {boolean}
+ */
+function revokeCardAppAllowanceForChar(charId) {
+    const key = normalizeCardAppKey(charId);
+    if (!key) return false;
+    sessionDismissedChars.delete(key);
+    const context = getContext();
+    const settings = ensureCardAppSettingsLightweight(context);
+    const removed = revokeCardAppAllowance(settings, key);
+    if (removed) {
+        context?.saveSettingsDebounced?.();
+    }
+    return removed;
+}
+
+/**
+ * Migrate persisted allowance and session dismissal across character renames.
+ *
+ * @param {string} oldCharId
+ * @param {string} newCharId
+ * @returns {boolean}
+ */
+function renameCardAppAllowanceForChar(oldCharId, newCharId) {
+    const oldKey = normalizeCardAppKey(oldCharId);
+    const newKey = normalizeCardAppKey(newCharId);
+    if (!oldKey || !newKey || oldKey === newKey) return false;
+    if (sessionDismissedChars.delete(oldKey)) {
+        sessionDismissedChars.add(newKey);
+    }
+    const context = getContext();
+    const settings = ensureCardAppSettingsLightweight(context);
+    const renamed = renameCardAppAllowance(settings, oldKey, newKey);
+    if (renamed) {
+        context?.saveSettingsDebounced?.();
+    }
+    return renamed;
+}
 
 async function loadCardAppRuntime() {
     if (!loadedCardAppRuntime) {
@@ -74,13 +237,36 @@ function getCharId() {
     if (!context.characterId && context.characterId !== 0) return null;
     const character = context.characters[context.characterId];
     if (!character?.avatar) return null;
-    return character.avatar.replace(/\.png$/i, '');
+    return normalizeCardAppKey(character.avatar) || null;
+}
+
+/**
+ * Find and fetch CSS files for a CardApp.
+ * @param {string} charId
+ * @returns {Promise<string[]>} Array of CSS content strings
+ */
+async function findCSSFiles(charId) {
+    const cssFiles = [];
+    try {
+        const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/style.css`, {
+            headers: getRequestHeaders(),
+            cache: 'no-cache',
+        });
+        if (response.ok) {
+            cssFiles.push(await response.text());
+        }
+    } catch {
+        // Optional style.css absent or unreachable
+    }
+    return cssFiles;
 }
 
 /**
  * Activate CardApp for the current character.
+ * @param {object} [options]
+ * @param {boolean} [options.ignoreSessionDismissal=false] Prompt again even if dismissed earlier in this session
  */
-async function activateCardApp() {
+async function activateCardApp({ ignoreSessionDismissal = false } = {}) {
     const generation = ++activationGeneration;
     const isCurrent = () => generation === activationGeneration;
 
@@ -89,7 +275,61 @@ async function activateCardApp() {
     if (!config || !charId) return;
 
     const contextSnapshot = getContext();
-    const avatar = String(contextSnapshot?.characters?.[contextSnapshot.characterId]?.avatar || '').trim();
+    const character = contextSnapshot?.characters?.[contextSnapshot.characterId];
+    const avatar = String(character?.avatar || '').trim();
+    const characterName = String(character?.name || charId);
+    const entry = config.entry || 'index.js';
+
+    const settings = ensureCardAppSettingsLightweight(contextSnapshot);
+    if (!isCardAppAllowed(settings, charId)) {
+        if (!ignoreSessionDismissal && sessionDismissedChars.has(charId)) {
+            return;
+        }
+
+        let files;
+        try {
+            files = await fetchCardAppFileList(charId);
+        } catch (err) {
+            if (!isCurrent()) return;
+            console.error(`[${MODULE_NAME}] Failed to list CardApp files for ${charId}:`, err);
+            globalThis.toastr?.error?.(tFormat('Failed to verify CardApp files: ${0}', String(err?.message || err)));
+            return;
+        }
+        if (!isCurrent()) return;
+
+        const { promptCardAppTrust } = await import('./trust-review.js');
+        if (!isCurrent()) return;
+
+        const approved = await promptCardAppTrust({
+            context: getContext(),
+            characterName,
+            entry,
+            files,
+            readFile: (filePath) => fetchCardAppPreviewFile(charId, filePath),
+            onPopupCreated: (popup) => {
+                if (!isCurrent()) {
+                    void popup?.completeCancelled?.().catch(() => {});
+                    return;
+                }
+                activeTrustPopup = popup;
+            },
+            onPopupClosed: (popup) => {
+                if (activeTrustPopup === popup) {
+                    activeTrustPopup = null;
+                }
+            },
+        });
+        if (!isCurrent()) return;
+
+        if (!approved) {
+            sessionDismissedChars.add(charId);
+            return;
+        }
+
+        allowCardAppForChar(charId);
+    }
+
+    if (!isCurrent()) return;
 
     console.log(`[${MODULE_NAME}] Activating CardApp for character: ${charId}`);
 
@@ -100,16 +340,11 @@ async function activateCardApp() {
     const container = runtime.createContainer();
     isContainerMounted = true;
 
-    // 2. Load and inject scoped CSS (if any CSS files exist)
-    try {
-        const cssFiles = await findCSSFiles(charId, config);
-        if (!isCurrent()) return;
-        for (const cssContent of cssFiles) {
-            runtime.injectScopedCSS(cssContent);
-        }
-    } catch (err) {
-        if (!isCurrent()) return;
-        console.warn(`[${MODULE_NAME}] Failed to load CSS:`, err);
+    // 2. Load and inject scoped CSS (if style.css exists)
+    const cssFiles = await findCSSFiles(charId);
+    if (!isCurrent()) return;
+    for (const cssContent of cssFiles) {
+        runtime.injectScopedCSS(cssContent);
     }
 
     // 3. Build context object
@@ -117,7 +352,6 @@ async function activateCardApp() {
     currentCtx = ctx;
 
     // 4. Load entry JS module and call init(ctx)
-    const entry = config.entry || 'index.js';
     let initSucceeded = false;
     try {
         const module = await runtime.loadEntryModule(charId, entry);
@@ -394,36 +628,12 @@ function uninstallCardAppRuntimeErrorHooks() {
 }
 
 /**
- * Find and fetch CSS files for a CardApp.
- * @param {string} charId
- * @param {object} config
- * @returns {Promise<string[]>} Array of CSS content strings
- */
-async function findCSSFiles(charId, config) {
-    const cssFiles = [];
-
-    // Check for style.css by convention
-    try {
-        const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/style.css`, {
-            headers: getRequestHeaders(),
-            cache: 'no-cache',
-        });
-        if (response.ok) {
-            cssFiles.push(await response.text());
-        }
-    } catch {
-        // No style.css, that's fine
-    }
-
-    return cssFiles;
-}
-
-/**
  * Deactivate the current CardApp.
  */
 async function deactivateCardApp() {
     // Always invalidate any in-flight activateCardApp() before checking state.
     activationGeneration += 1;
+    cancelActiveTrustPopup();
     if (!isCardAppActive && !isContainerMounted && !currentCtx) return;
 
     console.log(`[${MODULE_NAME}] Deactivating CardApp`);
@@ -474,7 +684,7 @@ export async function reloadCardApp() {
     await deactivateCardApp();
     const config = getCardAppConfig();
     if (config) {
-        await activateCardApp();
+        await activateCardApp({ ignoreSessionDismissal: true });
     }
 }
 
@@ -486,8 +696,97 @@ export function isActive() {
     return isCardAppActive;
 }
 
+function handleExternalCharacterOverwrite(rawAvatar) {
+    pendingCreatedCardApp = false;
+    knownCharsBeforeCreate = null;
+    const key = normalizeCardAppKey(rawAvatar);
+    if (!key) return;
+    revokeCardAppAllowanceForChar(key);
+    if (key === getCharId() && (isCardAppActive || isContainerMounted || activeTrustPopup)) {
+        void reloadCardApp();
+    }
+}
+
 // Register event listeners
 eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
+
+if (event_types.CHARACTER_IMPORTED) {
+    eventSource.on(event_types.CHARACTER_IMPORTED, (payload) => {
+        const importedAvatar = typeof payload === 'string'
+            ? payload
+            : (payload?.avatar || payload?.character?.avatar || '');
+        handleExternalCharacterOverwrite(importedAvatar);
+    });
+}
+
+if (event_types.CHARACTER_REPLACED) {
+    eventSource.on(event_types.CHARACTER_REPLACED, (payload) => {
+        const replacedAvatar = payload?.detail?.character?.avatar || payload?.character?.avatar || '';
+        handleExternalCharacterOverwrite(replacedAvatar);
+    });
+}
+
+if (event_types.CHARACTER_RENAMED) {
+    eventSource.on(event_types.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+        renameCardAppAllowanceForChar(oldAvatar, newAvatar);
+    });
+}
+
+if (event_types.CHARACTER_DELETED) {
+    eventSource.on(event_types.CHARACTER_DELETED, (payload) => {
+        const deletedAvatar = typeof payload === 'string'
+            ? payload
+            : (payload?.character?.avatar || payload?.avatar || '');
+        if (deletedAvatar) {
+            revokeCardAppAllowanceForChar(deletedAvatar);
+        }
+    });
+}
+
+if (event_types.CHARACTER_PAGE_LOADED) {
+    eventSource.on(event_types.CHARACTER_PAGE_LOADED, () => {
+        const ctx = getContext();
+        if (!pendingCreatedCardApp || ctx?.menuType === 'create') return;
+        const priorKeys = knownCharsBeforeCreate;
+        pendingCreatedCardApp = false;
+        knownCharsBeforeCreate = null;
+        for (const character of (ctx?.characters || [])) {
+            const key = normalizeCardAppKey(character?.avatar);
+            if (key && !priorKeys?.has(key) && character?.data?.extensions?.card_app?.enabled) {
+                allowCardAppForChar(key);
+            }
+        }
+    });
+}
+
+// Respond to manual toggling of the character editor's CardApp enablement checkbox:
+// local character creation records pending auto-allowance via context.menuType;
+// editing an existing character auto-allows and activates when checked, or
+// deactivates immediately when unchecked.
+if (typeof document !== 'undefined') {
+    document.addEventListener('change', (event) => {
+        const target = event?.target;
+        if (!target || target.id !== 'card_app_enabled') return;
+        const ctx = getContext();
+        if (ctx?.menuType === 'create') {
+            pendingCreatedCardApp = Boolean(target.checked);
+            knownCharsBeforeCreate = pendingCreatedCardApp
+                ? new Set((ctx.characters || []).map(c => normalizeCardAppKey(c?.avatar)).filter(Boolean))
+                : null;
+            return;
+        }
+        const charId = getCharId();
+        if (!charId) return;
+        if (target.checked) {
+            allowCardAppForChar(charId);
+            if (!isCardAppActive) {
+                void activateCardApp({ ignoreSessionDismissal: true });
+            }
+        } else {
+            void deactivateCardApp();
+        }
+    });
+}
 
 // Expose public API for plugins (including CardApp Studio)
 registerExtensionApi('card-app', {
@@ -495,6 +794,9 @@ registerExtensionApi('card-app', {
     isActive,
     getCardAppConfig,
     getCharId,
+    isCardAppAllowed: isCardAppAllowedForChar,
+    allowCardApp: allowCardAppForChar,
+    revokeCardAppAllowance: revokeCardAppAllowanceForChar,
 });
 
 const initSettingsUi = async () => {
@@ -564,6 +866,12 @@ registerCardBindingSlot({
         }
         if (await context.writeExtensionField(characterId, 'card_app', next) === false) {
             throw new Error('Failed to save CardApp binding');
+        }
+        if (next.enabled) {
+            allowCardAppForChar(character.avatar);
+        }
+        if (context.characterId === characterId) {
+            await reloadCardApp();
         }
     },
 });

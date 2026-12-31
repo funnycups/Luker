@@ -62,3 +62,116 @@
     opacity: 1;
     transform: scale(1.1);
 }
+
+/* Informed-consent review popup for untrusted / modified CardApps */
+.card-app-trust-review {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    text-align: left;
+}
+
+.card-app-trust-title {
+    margin: 0;
+}
+
+.card-app-trust-warning {
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.12);
+    line-height: 1.5;
+}
+
+.card-app-trust-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 0.85em;
+    opacity: 0.85;
+}
+
+.card-app-trust-files-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.card-app-trust-toggle-all {
+    font-size: 0.85em;
+    padding: 4px 10px;
+}
+
+.card-app-trust-file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.card-app-trust-file {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(130, 130, 130, 0.5));
+    border-radius: 6px;
+    overflow: hidden;
+    content-visibility: auto;
+}
+
+.card-app-trust-file-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 8px 10px;
+    cursor: pointer;
+    user-select: none;
+    background: rgba(0, 0, 0, 0.12);
+}
+
+.card-app-trust-file-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.card-app-trust-badge {
+    font-size: 0.75em;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(130, 130, 130, 0.6));
+    opacity: 0.9;
+}
+
+.card-app-trust-file-meta {
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+
+.card-app-trust-file-body {
+    padding: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(130, 130, 130, 0.35));
+}
+
+.card-app-trust-pre {
+    margin: 0;
+    max-height: 45vh;
+    overflow: auto;
+    padding: 8px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.25);
+    font-size: 0.85em;
+    line-height: 1.45;
+    white-space: pre;
+    tab-size: 4;
+}
+
+.card-app-trust-empty {
+    font-size: 0.85em;
+    opacity: 0.75;
+    font-style: italic;
+    padding: 4px 2px;
+}

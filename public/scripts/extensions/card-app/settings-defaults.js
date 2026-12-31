@@ -9,12 +9,14 @@
  */
 
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
+import { sanitizeAllowedCardApps } from './trust.js';
 
 export const MODULE_NAME = 'card_app';
 
 export const LIGHTWEIGHT_DEFAULT_SETTINGS = Object.freeze({
     toolCallRetryMax: 2,
     autoApprove: false,
+    allowedApps: Object.freeze([]),
 });
 
 function isPlainObject(value) {
@@ -38,7 +40,10 @@ export function migrateLegacyCardAppSlotsLightweight(extensionSettings) {
     }
     let mutated = false;
     if (!isPlainObject(extensionSettings[MODULE_NAME])) {
-        extensionSettings[MODULE_NAME] = { ...LIGHTWEIGHT_DEFAULT_SETTINGS };
+        extensionSettings[MODULE_NAME] = {
+            ...LIGHTWEIGHT_DEFAULT_SETTINGS,
+            allowedApps: [],
+        };
         mutated = true;
     }
     const target = extensionSettings[MODULE_NAME];
@@ -147,7 +152,10 @@ export function migrateLegacyCardAppSlotsLightweight(extensionSettings) {
 export function ensureCardAppSettingsLightweight(ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null) {
     const extensionSettings = ctx?.extensionSettings;
     if (!isPlainObject(extensionSettings)) {
-        return { ...LIGHTWEIGHT_DEFAULT_SETTINGS };
+        return {
+            ...LIGHTWEIGHT_DEFAULT_SETTINGS,
+            allowedApps: [],
+        };
     }
     const hadBucket = isPlainObject(extensionSettings[MODULE_NAME]);
     const migrated = migrateLegacyCardAppSlotsLightweight(extensionSettings);
@@ -161,6 +169,13 @@ export function ensureCardAppSettingsLightweight(ctx = globalThis.Luker?.getCont
     }
     if (typeof settings.autoApprove !== 'boolean') {
         settings.autoApprove = Boolean(LIGHTWEIGHT_DEFAULT_SETTINGS.autoApprove);
+        mutated = true;
+    }
+    const sanitizedAllowed = sanitizeAllowedCardApps(settings.allowedApps);
+    if (!Array.isArray(settings.allowedApps)
+        || settings.allowedApps.length !== sanitizedAllowed.length
+        || settings.allowedApps.some((item, index) => item !== sanitizedAllowed[index])) {
+        settings.allowedApps = sanitizedAllowed;
         mutated = true;
     }
     if (mutated) {

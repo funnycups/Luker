@@ -14,3 +14,14 @@ export function parseCardAppFilePath(opPath) {
     }
     return path;
 }
+
+/**
+ * Encode each slash-delimited segment of a CardApp relative file path so nested
+ * subdirectories preserve `/` boundaries on wildcard backend routes.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
+export function encodeCardAppFilePath(filePath) {
+    return String(filePath).split('/').map(encodeURIComponent).join('/');
+}

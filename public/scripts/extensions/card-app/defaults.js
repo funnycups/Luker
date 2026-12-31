@@ -7,6 +7,7 @@
 
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
+import { sanitizeAllowedCardApps } from './trust.js';
 
 export const MODULE_NAME = 'card_app';
 
@@ -923,6 +924,7 @@ export const PROMPT_DEFAULTS = Object.freeze({
 export const defaultSettings = Object.freeze({
     toolCallRetryMax: 2,
     autoApprove: false,
+    allowedApps: Object.freeze([]),
     ...PROMPT_DEFAULTS,
 });
 
@@ -1076,6 +1078,13 @@ export function ensureCardAppSettings(ctx = globalThis.Luker?.getContext?.() ?? 
     }
     if (typeof settings.autoApprove !== 'boolean') {
         settings.autoApprove = Boolean(defaultSettings.autoApprove);
+        mutated = true;
+    }
+    const sanitizedAllowed = sanitizeAllowedCardApps(settings.allowedApps);
+    if (!Array.isArray(settings.allowedApps)
+        || settings.allowedApps.length !== sanitizedAllowed.length
+        || settings.allowedApps.some((item, index) => item !== sanitizedAllowed[index])) {
+        settings.allowedApps = sanitizedAllowed;
         mutated = true;
     }
     if (initializePromptDefaults(settings, PROMPT_DEFAULTS)) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { updateCharacterFields } from '../public/scripts/character/update-fields.js';
 
 const origLuker = globalThis.Luker;
 let currentContextProvider = () => ({
@@ -15,6 +16,23 @@ let buildContext;
 beforeAll(async () => {
     globalThis.Luker = {
         getContext: () => currentContextProvider(),
+    };
+    const origProvider = currentContextProvider;
+    currentContextProvider = () => {
+        const base = origProvider();
+        return {
+            ...base,
+            updateCharacterData: (...a) => currentContextProvider().updateCharacterData?.(...a),
+            writeExtensionField: (...a) => currentContextProvider().writeExtensionField?.(...a),
+            character: { updateFields: (...a) => currentContextProvider().character?.updateFields?.(...a) },
+            getCharacterState: (...a) => currentContextProvider().getCharacterState?.(...a),
+            setCharacterState: (...a) => currentContextProvider().setCharacterState?.(...a),
+            updateCharacterState: (...a) => currentContextProvider().updateCharacterState?.(...a),
+            deleteCharacterState: (...a) => currentContextProvider().deleteCharacterState?.(...a),
+            deleteCharacterChat: (...a) => currentContextProvider().deleteCharacterChat?.(...a),
+            getPastCharacterChats: (...a) => currentContextProvider().getPastCharacterChats?.(...a),
+            getCharaFilename: (...a) => currentContextProvider().getCharaFilename?.(...a),
+        };
     };
     ({ buildContext } = await import('../public/scripts/extensions/card-app/context.js'));
 });
@@ -299,5 +317,112 @@ describe('CardApp regex helpers plugin lanes', () => {
             pluginLanes: ['request', 'reply'],
         });
         expect(store[0]).not.toHaveProperty('pluginOnly');
+    });
+});
+
+describe('CardApp context character-switch binding and disposal isolation', () => {
+    let characters;
+    let activeCharacterId;
+    let updateCharacterDataMock;
+    let writeExtensionFieldMock;
+    let setCharacterStateMock;
+    let updateCharacterStateMock;
+    let deleteCharacterStateMock;
+    let deleteCharacterChatMock;
+
+    beforeEach(() => {
+        characters = [
+            {
+                name: 'Alice',
+                avatar: 'alice.png',
+                data: { name: 'Alice', description: 'Alice original', extensions: {} },
+            },
+            {
+                name: 'Bob',
+                avatar: 'bob.png',
+                data: { name: 'Bob', description: 'Bob original', extensions: {} },
+            },
+        ];
+        activeCharacterId = 0;
+        updateCharacterDataMock = jest.fn(async () => {});
+        writeExtensionFieldMock = jest.fn(async () => true);
+        setCharacterStateMock = jest.fn(async () => ({ ok: true, state: {} }));
+        updateCharacterStateMock = jest.fn(async () => ({ ok: true, state: {}, updated: true }));
+        deleteCharacterStateMock = jest.fn(async () => ({ ok: true }));
+        deleteCharacterChatMock = jest.fn(async () => {});
+
+        currentContextProvider = () => ({
+            get characterId() { return activeCharacterId; },
+            characters,
+            chat: [],
+            chatMetadata: {},
+            extensionSettings: {},
+            eventSource: { on() {}, removeListener() {}, async emit() {} },
+            eventTypes: {},
+            updateCharacterData: updateCharacterDataMock,
+            writeExtensionField: writeExtensionFieldMock,
+            character: { updateFields: updateCharacterFields },
+            getCharacterState: async () => ({ ok: true, state: null }),
+            setCharacterState: setCharacterStateMock,
+            updateCharacterState: updateCharacterStateMock,
+            deleteCharacterState: deleteCharacterStateMock,
+            deleteCharacterChat: deleteCharacterChatMock,
+            getPastCharacterChats: async () => [],
+            swipe: { right: () => {} },
+            worldInfoEntry: { create: () => ({}), delete: () => {} },
+            chatWorldInfo: { getNames: () => [], setSelection: () => {} },
+            presets: { listDocuments: () => [], readDocument: async () => null },
+            uuidv4: () => 'test-uuid',
+            getCharaFilename: (chid) => String(characters[chid]?.avatar || '').replace(/\.png$/i, ''),
+        });
+    });
+
+    test('character-scoped helpers stay bound to charId after active character switches', async () => {
+        const ctxAlice = buildContext({}, 'alice', {});
+        activeCharacterId = 1;
+
+        expect(ctxAlice.getCharacterData()?.avatar).toBe('alice.png');
+        await ctxAlice.updateCharacterFields({
+            description: 'Alice updated description',
+            talkativeness: 0.8,
+        });
+
+        expect(updateCharacterDataMock).toHaveBeenCalledTimes(1);
+        expect(updateCharacterDataMock).toHaveBeenCalledWith(0, { description: 'Alice updated description' }, { immediate: true });
+        expect(writeExtensionFieldMock).toHaveBeenCalledTimes(1);
+        expect(writeExtensionFieldMock).toHaveBeenCalledWith(0, 'talkativeness', 0.8);
+
+        await ctxAlice.setCharacterState('ns', { a: 1 });
+        expect(setCharacterStateMock).toHaveBeenCalledWith('alice.png', 'ns', { a: 1 });
+
+        await ctxAlice.updateCharacterState('ns', () => ({ a: 2 }));
+        expect(updateCharacterStateMock).toHaveBeenCalledWith('alice.png', 'ns', expect.any(Function), {});
+
+        await ctxAlice.deleteCharacterState('ns');
+        expect(deleteCharacterStateMock).toHaveBeenCalledWith('alice.png', 'ns');
+
+        await ctxAlice.deleteChat('chat-1');
+        expect(deleteCharacterChatMock).toHaveBeenCalledWith('0', 'chat-1');
+
+        ctxAlice._dispose();
+    });
+
+    test('disposed CardApp ctx rejects character writes without mutating any character', async () => {
+        const ctxAlice = buildContext({}, 'alice', {});
+        ctxAlice._dispose();
+        activeCharacterId = 1;
+
+        await expect(ctxAlice.updateCharacterFields({ description: 'stale write' })).rejects.toThrow(/disposed/i);
+        await expect(ctxAlice.setCharacterState('ns', { stale: true })).rejects.toThrow(/disposed/i);
+        await expect(ctxAlice.updateCharacterState('ns', () => ({ stale: true }))).rejects.toThrow(/disposed/i);
+        await expect(ctxAlice.deleteCharacterState('ns')).rejects.toThrow(/disposed/i);
+        await expect(ctxAlice.deleteChat('chat-1')).rejects.toThrow(/disposed/i);
+
+        expect(updateCharacterDataMock).not.toHaveBeenCalled();
+        expect(writeExtensionFieldMock).not.toHaveBeenCalled();
+        expect(setCharacterStateMock).not.toHaveBeenCalled();
+        expect(updateCharacterStateMock).not.toHaveBeenCalled();
+        expect(deleteCharacterStateMock).not.toHaveBeenCalled();
+        expect(deleteCharacterChatMock).not.toHaveBeenCalled();
     });
 });
