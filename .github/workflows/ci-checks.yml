@@ -1,4 +1,4 @@
-name: ✅ Pull Request Checks
+name: ✅ CI Checks
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
     types: [opened, synchronize, reopened]
 
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  group: ci-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   run-eslint:
-    name: ✅ Lint & Boundary Checks on PR
+    name: ✅ Lint & Boundary Checks
     runs-on: ubuntu-latest
 
     steps:
@@ -51,7 +51,7 @@ jobs:
         run: node scripts/check-arbitrary-caps.js --base "$PR_BASE_SHA"
 
   run-tests:
-    name: ✅ Run Unit & Local Storage Tests on PR
+    name: ✅ Run Unit & Local Storage Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -95,7 +95,7 @@ jobs:
         run: npm run test:storage:local --prefix tests -- --maxWorkers=3
 
   run-native-tests:
-    name: ✅ Run Native Core C++ & Parity Tests on PR
+    name: ✅ Run Native Core C++ & Parity Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -130,7 +130,7 @@ jobs:
         run: npm run test:native --prefix tests
 
   run-desktop-smoke:
-    name: ✅ Desktop Electron Smoke (Linux + native-core) on PR
+    name: ✅ Desktop Electron Smoke (Linux + native-core)
     runs-on: ubuntu-latest
 
     steps:
@@ -175,7 +175,7 @@ jobs:
         run: xvfb-run -a node tests/harness/run.js --profile desktop -- e2e/desktop/01-boot-and-first-turn.e2e.js
 
   run-runtime-smoke:
-    name: ✅ Runtime Smoke (${{ matrix.runtime }}) on PR
+    name: ✅ Runtime Smoke (${{ matrix.runtime }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -208,7 +208,7 @@ jobs:
         run: node scripts/smoke-runtime.mjs ${{ matrix.runtime }}
 
   run-storage-sql:
-    name: ✅ Run SQL Storage Integration Tests on PR
+    name: ✅ Run SQL Storage Integration Tests
     runs-on: ubuntu-latest
 
     services:
@@ -311,7 +311,7 @@ jobs:
         run: npm run test:storage:sql --prefix tests
 
   run-frontend-tests:
-    name: ✅ Browser Frontend Integration Tests on PR
+    name: ✅ Browser Frontend Integration Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -352,7 +352,7 @@ jobs:
           if-no-files-found: ignore
 
   run-e2e-tests:
-    name: ✅ Browser E2E Tests (${{ matrix.shard }}/6) on PR
+    name: ✅ Browser E2E Tests (${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
