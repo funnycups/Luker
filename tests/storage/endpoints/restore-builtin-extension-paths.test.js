@@ -28,7 +28,7 @@ import archiver from 'archiver';
 
 import { makeEndpointHarness, uploadArchiveToSession } from '../harness/endpoint-harness.js';
 import { router as usersPrivateRouter } from '../../../src/endpoints/users-private.js';
-import { setGlobalExtensionsDirectory } from '../../../src/constants.js';
+import { PUBLIC_DIRECTORIES, setGlobalExtensionsDirectory } from '../../../src/constants.js';
 
 function mountMulterShim(app, uploadsDir) {
     fs.mkdirSync(uploadsDir, { recursive: true });
@@ -116,6 +116,7 @@ describe('restore path classifier: built-in extension paths', () => {
     });
 
     test('global third-party extensions still restore into the global extensions directory', async () => {
+        const previousGlobalExtensions = PUBLIC_DIRECTORIES.globalExtensions;
         const globalExtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-global-ext-'));
         setGlobalExtensionsDirectory(globalExtDir);
         try {
@@ -151,6 +152,7 @@ describe('restore path classifier: built-in extension paths', () => {
             expect(fs.existsSync(path.join(harness.dirs.extensions, 'third-party'))).toBe(false);
             expect(fs.existsSync(path.join(harness.dirs.extensions, 'legit', 'manifest.json'))).toBe(true);
         } finally {
+            setGlobalExtensionsDirectory(previousGlobalExtensions);
             fs.rmSync(globalExtDir, { recursive: true, force: true });
         }
     });

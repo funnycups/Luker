@@ -135,7 +135,27 @@ export async function materializeSeed(scope, options = {}) {
         fs.mkdirSync(globalExtensionsPath, { recursive: true });
         configDocument.setIn(['globalExtensionsPath'], globalExtensionsPath);
     }
+    let serverPluginsPath = configChanges.serverPluginsPath;
+    if (serverPluginsPath === undefined) {
+        serverPluginsPath = path.join(owned.path, 'server-plugins');
+        fs.mkdirSync(serverPluginsPath, { recursive: true });
+        configDocument.setIn(['serverPluginsPath'], serverPluginsPath);
+    }
+    let backupsPath = configChanges.backupsPath;
+    if (backupsPath === undefined) {
+        backupsPath = path.join(owned.path, 'backups');
+        fs.mkdirSync(backupsPath, { recursive: true });
+        configDocument.setIn(['backupsPath'], backupsPath);
+    }
     fs.writeFileSync(configPath, configDocument.toString());
-    fs.writeFileSync(manifestPath, JSON.stringify({ format: 'test-seed-v1', fixture: fixture.kind, dataRoot, configPath, globalExtensionsPath }, null, 2) + '\n');
-    return { dataRoot, configPath, manifestPath, globalExtensionsPath, owner: owned, dataOwner };
+    fs.writeFileSync(manifestPath, JSON.stringify({
+        format: 'test-seed-v1',
+        fixture: fixture.kind,
+        dataRoot,
+        configPath,
+        globalExtensionsPath,
+        serverPluginsPath,
+        backupsPath,
+    }, null, 2) + '\n');
+    return { dataRoot, configPath, manifestPath, globalExtensionsPath, serverPluginsPath, backupsPath, owner: owned, dataOwner };
 }

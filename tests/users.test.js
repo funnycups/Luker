@@ -317,9 +317,9 @@ describe('getMigrationBackupDirectory', () => {
         constants.setBackupsDirectory(initialBackupsDirectory);
     });
 
-    test('defaults to the backups directory anchored under the server directory', () => {
+    test('uses the current PUBLIC_DIRECTORIES.backups root with the migration date subdirectory', () => {
         expect(getMigrationBackupDirectory(new Date('2026-10-19')))
-            .toBe(path.join(serverDirectory, 'backups', '_migration', '2026-10-19'));
+            .toBe(path.join(constants.PUBLIC_DIRECTORIES.backups, '_migration', '2026-10-19'));
     });
 
     test('resolves a relative backups override against serverDirectory and preserves an absolute override', () => {
