@@ -58,8 +58,13 @@ test('the packaged app bundles and activates its embedded native-core addon', as
         const bindingUrl = pathToFileURL(join(d.artifact.resourcesDir, 'luker', 'src', 'native', 'binding.js')).href;
         const sqliteDriverUrl = pathToFileURL(join(d.artifact.resourcesDir, 'luker', 'src', 'storage', 'engines', 'sqlite-driver.js')).href;
         const probe = await d.electronApp.evaluate(async (_electron, urls) => {
-            const { EXPECTED_NATIVE_ABI_VERSION, getNativeBinding } = await import(urls.bindingUrl);
-            const { resolveSqliteDriver } = await import(urls.sqliteDriverUrl);
+            const vm = process.getBuiltinModule('node:vm');
+            const dynamicImport = vm.runInThisContext(
+                '(specifier) => import(specifier)',
+                { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER },
+            );
+            const { EXPECTED_NATIVE_ABI_VERSION, getNativeBinding } = await dynamicImport(urls.bindingUrl);
+            const { resolveSqliteDriver } = await dynamicImport(urls.sqliteDriverUrl);
             const binding = getNativeBinding();
             if (!binding) {
                 return { loaded: false };
