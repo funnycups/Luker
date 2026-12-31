@@ -386,11 +386,14 @@ export async function ensureMessageInView(page, mesid) {
         const present = await page.locator(`.mes[mesid="${mesid}"]`).count();
         if (present > 0) break;
         const more = page.locator('#show_more_messages');
-        const moreExists = await more.count();
-        if (!moreExists) break;
-        await more.click({ force: true }).catch(() => {});
-        // displayChat is async; let the next frame settle before polling.
-        await page.waitForTimeout(150);
+        if (!(await more.isVisible().catch(() => false))) break;
+        const prevCount = await page.locator('#chat .mes').count();
+        await more.click();
+        await page.waitForFunction(
+            (prev) => document.querySelectorAll('#chat .mes').length > prev || !document.querySelector('#show_more_messages'),
+            prevCount,
+            { timeout: 5_000 },
+        );
     }
     await page.locator(`.mes[mesid="${mesid}"]`).waitFor({ state: 'attached', timeout: 10_000 });
     await page.evaluate((id) => {

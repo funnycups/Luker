@@ -23,5 +23,5 @@ export async function selectPersonaByName(page, name) {
     const card = page.locator('#persona-management-block .avatar-container, #persona-management-block .persona_select', { hasText: name }).first();
     await card.waitFor({ state: 'visible', timeout: 10_000 });
     await card.click();
-    await page.waitForTimeout(400);
+    await page.waitForFunction((wanted) => window.Luker?.getContext?.()?.name1 === wanted, name, { timeout: 5_000 });
 }

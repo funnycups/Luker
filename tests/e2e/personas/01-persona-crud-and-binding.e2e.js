@@ -118,12 +118,16 @@ async function selectCharacterCard(page, name) {
 async function bindPersonaToCurrentCharacter(page, personaName) {
     await openPersonaPanelViaJsClick(page);
     await selectPersonaByName(page, personaName);
-    await page.locator('#lock_persona_to_char').click({ force: true });
+    const savedMeta = page.waitForResponse(
+        r => (r.url().includes('/api/chats/') || r.url().includes('/api/settings/')) && r.request().method() === 'POST',
+        { timeout: 10_000 },
+    );
+    await page.locator('#lock_persona_to_char').click();
     const keepGlobalBtn = page.locator('.popup .persona-binding-popup-button', { hasText: /Keep Global/i }).first();
     await keepGlobalBtn.waitFor({ state: 'visible', timeout: 5000 });
     await keepGlobalBtn.click();
     await keepGlobalBtn.waitFor({ state: 'detached', timeout: 8_000 });
-    await page.waitForTimeout(400);
+    await savedMeta;
 }
 
 test.describe('#99 — persona switch propagates to user name and prompt', () => {

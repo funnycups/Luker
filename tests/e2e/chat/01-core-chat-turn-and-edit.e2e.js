@@ -141,18 +141,16 @@ async function waitForSwipeIdle(page, timeoutMs = 30_000) {
         const stop = document.querySelector('#mes_stop');
         const stopHidden = !stop || getComputedStyle(stop).display === 'none';
         const swiping = document.body.dataset.swiping === 'true';
-        return stopHidden && !swiping;
+        const generating = document.body.dataset.generating === 'true';
+        return stopHidden && !swiping && !generating;
     }, { timeout: timeoutMs });
-    await page.waitForTimeout(150);
 }
 
 async function swipeRightToVariant(page, targetCounter, marker, { timeoutMs = 30_000 } = {}) {
     await waitForSwipeIdle(page, timeoutMs);
-    await page.evaluate(() => {
-        const arrow = document.querySelector('#chat .last_mes .swipe_right');
-        if (!arrow) throw new Error('.swipe_right not in DOM');
-        arrow.click();
-    });
+    const lastMes = page.locator('#chat .last_mes');
+    await lastMes.hover();
+    await lastMes.locator('.swipe_right').first().click();
     await page.waitForFunction(
         ({ targetCounter, marker }) => {
             const stop = document.querySelector('#mes_stop');
@@ -393,7 +391,7 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
                 return counterText === '2/3' && (mes?.innerText || '').includes('Second variant');
             }, { timeout: 15_000 });
 
-            await page.waitForTimeout(1200);
+            await waitForSwipeIdle(page, 15_000);
 
             expect(await readSwipesCounter(page)).toBe('2/3');
             const renderedLast = (await getRenderedChatTexts(page)).at(-1);
@@ -558,7 +556,7 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             expect(renderedAfterDelete.some(t => /Reply 1/.test(t))).toBe(true);
             expect(renderedAfterDelete.some(t => /Reply 3/.test(t))).toBe(true);
 
-            await page.waitForTimeout(400);
+            await page.evaluate(() => window.Luker.getContext().saveChat?.());
 
             await server.restart();
             await reloadAndAwait(page, server.baseURL);
@@ -613,8 +611,6 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
                 }, { wantLen: id }, { timeout: 10_000 });
             }
 
-            await page.waitForTimeout(400);
-
             const renderedAfter = await getRenderedChatTexts(page);
             expect(renderedAfter).toHaveLength(truncateStart);
             expect(renderedAfter.some(t => /Turn 1 user/.test(t))).toBe(true);
@@ -664,7 +660,10 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             expect(beforeRendered).toContain('path bends');
 
             await continueViaUI(page);
-            await page.waitForTimeout(400);
+            await expect.poll(
+                () => page.locator(`.mes[mesid="${replyId}"] .mes_text`).innerText(),
+                { timeout: 15_000 },
+            ).toContain('headland');
 
             const afterCount = page.locator('#chat .mes');
             await expect(afterCount, `chat length should NOT grow on Continue; before=${beforeCount}`).toHaveCount(beforeCount);

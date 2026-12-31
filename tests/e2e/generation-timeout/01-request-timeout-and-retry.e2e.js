@@ -75,7 +75,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await page.locator('#send_textarea').fill('The lantern needs another turn before the tide shifts.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
             await page.waitForFunction(() => {
                 const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
@@ -86,7 +86,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
             }, { timeout: 20_000 });
 
             await expect.poll(() => abortRequests.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-            await page.waitForTimeout(500);
+            await expect.poll(() => abortResponses.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
 
             expect(abortRequests).toHaveLength(1);
             expect(abortRequests[0]).toMatch(/\/api\/generation\/[0-9a-f-]{8,}\/abort$/i);
@@ -139,10 +139,9 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await page.locator('#send_textarea').fill('Chart the reef line before dawn, no streaming.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
             await expect.poll(() => abortRequests.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-            await page.waitForTimeout(500);
             expect(abortRequests[0]).toMatch(/\/api\/generation\/[0-9a-f-]{8,}\/abort$/i);
 
             const withTimeout = generateBodies.filter(b => b?.luker_generation?.request_timeout_ms === 2000);
@@ -181,7 +180,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await page.locator('#send_textarea').fill('Describe the fog bank and take your time.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
             await page.waitForFunction(() => {
                 const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
@@ -253,7 +252,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
             await page.locator('#send_textarea').fill('Log the fog bank before the turn shifts.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
             await expect.poll(() => abortRequests.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
 
             await server.restart();
@@ -301,7 +300,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await page.locator('#send_textarea').fill('Chart the reef line before dawn, no streaming.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
             await expect.poll(
                 () => mock.requests.filter(r => (r.url || '').includes('/chat/completions')).length,
@@ -343,7 +342,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await page.locator('#send_textarea').fill('Chart the reef line before dawn.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
             await page.waitForFunction((needle) => {
                 const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
@@ -372,7 +371,7 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
             },
             stream: true,
             profileName: 'e2e-no-concurrent-upstream',
-            profileOverrides: { 'request-timeout': 3, 'max-request-retries': 2 },
+            profileOverrides: { 'request-timeout': 1, 'max-request-retries': 2 },
         });
         try {
             await awaitMainUI(page, server.baseURL);
@@ -380,11 +379,17 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
             await page.locator('#send_textarea').fill('Chart the reef line before dawn.');
             await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-            await page.evaluate(() => document.querySelector('#send_but').click());
+            await page.locator('#send_but').click();
 
-            await page.waitForTimeout(20_000);
+            await expect.poll(
+                () => mock.requests.filter(r => (r.url || '').includes('/chat/completions')).length,
+                { timeout: 25_000 },
+            ).toBe(3);
+            await page.waitForFunction(() => {
+                const el = document.querySelector('#send_but');
+                return !!el && !el.classList.contains('displayNone');
+            }, { timeout: 15_000 });
 
-            expect(mock.requests.filter(r => (r.url || '').includes('/chat/completions')).length).toBeGreaterThanOrEqual(2);
             expect(mock.getMaxConcurrentChatRequests()).toBe(1);
         } finally {
             await mock.stop();

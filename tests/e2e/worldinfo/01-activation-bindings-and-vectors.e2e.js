@@ -328,7 +328,7 @@ test.describe.serial('#27 — Bind WI to character → switch character', () => 
             return block && window.getComputedStyle(block).display !== 'none';
         });
         if (isEditorShown) {
-            await page.locator('#rm_button_characters').click({ force: true });
+            await page.locator('#rm_button_characters').click();
             await page.locator('#rm_print_characters_block').waitFor({ state: 'visible', timeout: 10_000 });
         }
         await selectCharacterByName(page, name);

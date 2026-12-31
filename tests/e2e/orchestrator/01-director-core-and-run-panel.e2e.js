@@ -135,13 +135,11 @@ test.describe('Director core roundtrip, run panel, and abort', () => {
                 },
             });
 
-            await page.evaluate(async (prompt) => {
-                const ta = document.getElementById('send_textarea');
-                ta.value = prompt;
-                ta.dispatchEvent(new Event('input', { bubbles: true }));
-                const btn = document.getElementById('send_but');
-                btn.click();
-            }, '*She steps to the rail, lantern raised against the salt-spray.* "What did the courier see?"');
+            await page.locator('#send_textarea').fill(
+                '*She steps to the rail, lantern raised against the salt-spray.* "What did the courier see?"',
+            );
+            await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 15_000 });
+            await page.locator('#send_but').click();
 
             const panel = page.locator('.rpdock.rp-dock');
             await expect(panel).toHaveAttribute('data-state', 'open', { timeout: 30_000 });

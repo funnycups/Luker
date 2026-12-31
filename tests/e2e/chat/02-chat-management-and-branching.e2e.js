@@ -166,7 +166,7 @@ test.describe('chat management, branching, backups, and pointer regression', () 
                 const cur = ctx.getCurrentChatId?.();
                 return cur && cur !== origId;
             }, originalChatId, { timeout: 15_000 });
-            await page.waitForTimeout(500);
+            await expect.poll(() => getRenderedChatTexts(page), { timeout: 10_000 }).toHaveLength(branchAt + 1);
 
             const renderedInBranch = await getRenderedChatTexts(page);
             expect(renderedInBranch, `branch chat should have prefix up to and including msg ${branchAt}`).toHaveLength(branchAt + 1);
@@ -260,7 +260,10 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             await page.waitForFunction((expected) => {
                 return window.Luker.getContext().getCurrentChatId() === expected;
             }, newName, { timeout: 15_000 });
-            await page.waitForTimeout(800);
+            await expect.poll(
+                () => readdirSync(chatsDir).filter(f => f.endsWith('.jsonl')),
+                { timeout: 10_000 },
+            ).toContain(`${newName}.jsonl`);
 
             const filesAfter = readdirSync(chatsDir).filter(f => f.endsWith('.jsonl'));
             expect(filesAfter, `disk rename should produce new filename; got ${JSON.stringify(filesAfter)}`)
@@ -426,7 +429,12 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             const importFile = page.locator('#chat_import_file');
             await importFile.setInputFiles({ name: 'roundtrip.jsonl', mimeType: 'application/x-ndjson', buffer: Buffer.from(exportedJsonl, 'utf8') });
 
-            await page.waitForTimeout(1500);
+            await expect.poll(
+                () => existsSync(iyanaChatsDir)
+                    ? readdirSync(iyanaChatsDir).filter(f => f.endsWith('.jsonl') && !filesBeforeImport.includes(f)).length
+                    : 0,
+                { timeout: 15_000 },
+            ).toBe(1);
             const filesAfterImport = readdirSync(iyanaChatsDir).filter(f => f.endsWith('.jsonl'));
             const newFiles = filesAfterImport.filter(f => !filesBeforeImport.includes(f));
             expect(newFiles, `expected exactly one new .jsonl in iyana chats after import; got ${JSON.stringify({ before: filesBeforeImport, after: filesAfterImport })}`).toHaveLength(1);
@@ -741,10 +749,12 @@ test.describe('chat management, branching, backups, and pointer regression', () 
                 const welcomeText = await welcomePanel.innerText().catch(() => '<no text>');
                 throw new Error(`Welcome panel did not list recent chat "${realChatName}". Panel text:\n${welcomeText}`);
             }
-            await recentEntry.click({ force: true });
+            await recentEntry.click();
 
-            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
-            await page.waitForTimeout(1500);
+            await page.waitForFunction(() => {
+                const ctx = window.Luker?.getContext?.();
+                return document.querySelectorAll('#chat .mes').length >= 2 && Boolean(ctx?.getCurrentChatId?.());
+            }, { timeout: 15_000 });
 
             const ashAfterClick = listCharChats(server.dataRoot, ASH_AVATAR);
             expect(
@@ -1298,8 +1308,9 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             const tailMes = page.locator(`.mes[mesid="${branchAt}"]`);
             await tailMes.hover();
             await tailMes.locator('.extraMesButtonsHint').first().click();
+            const failed503 = page.waitForResponse(r => r.status() === 503, { timeout: 10_000 });
             await tailMes.locator('.mes_create_branch').first().click();
-            await page.waitForTimeout(500);
+            await failed503;
 
             expect(branchCallsDuring503).toBe(0);
             expect(listCharChats(server.dataRoot, avatarFile)).toEqual(filesBefore503);

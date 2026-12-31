@@ -139,13 +139,7 @@ export async function createBlankCharacter(page, fields = {}) {
 
     // Submit via the visible label (the actual <input id="create_button">
     // is display:none in current builds).
-    const submit = page.locator('#create_button_label').first();
-    if (await submit.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await submit.click();
-    } else {
-        // Fallback to the input itself with force (older layouts).
-        await page.locator('#create_button').click({ force: true });
-    }
+    await page.locator('#create_button_label').first().click();
     if (fields.name) {
         const card = page.locator('#rm_print_characters_block .character_select', { hasText: fields.name }).first();
         await card.waitFor({ state: 'visible', timeout: 20_000 });
@@ -207,13 +201,17 @@ export async function uploadAvatarForSelected(page, avatarPath) {
     // input[type=file] so we don't have to know its exact id (which
     // varies across builds).
     const input = page.locator('#add_avatar_button input[type="file"], #add_avatar_button[type="file"]').first();
+    const savedPromise = page.waitForResponse(
+        r => r.url().includes('/api/characters/') && r.request().method() === 'POST',
+        { timeout: 15_000 },
+    );
     await input.setInputFiles(avatarPath);
     // Some builds open a crop popup; accept it if present.
     const popup = page.locator('.popup:visible, dialog.popup[open]').last();
     if (await popup.isVisible({ timeout: 1500 }).catch(() => false)) {
         await popup.locator('.popup-button-ok').first().click().catch(() => {});
     }
-    await page.waitForTimeout(800);
+    await savedPromise;
 }
 
 /**

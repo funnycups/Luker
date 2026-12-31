@@ -244,7 +244,6 @@ test.describe('Memory Graph — extract/import persist, floor anchor, branch iso
 
             await setMgSettings(page, { autoExtractionEnabled: false });
             await importMgGraph(page, importPath, { mode: 'bind-latest', closeAfter: true });
-            await page.waitForTimeout(500);
 
             await reloadAndAwait(page, server.baseURL);
             await selectCharacterByName(page, 'Seraphina');
@@ -269,13 +268,18 @@ test.describe('Memory Graph — extract/import persist, floor anchor, branch iso
             await mes.scrollIntoViewIfNeeded({ timeout: 5000 });
             await mes.hover();
 
+            const mgTruncateSaved = page.waitForResponse(
+                r => r.url().includes('/api/chats/state/') && r.request().method() === 'POST',
+                { timeout: 15_000 },
+            );
             await deleteMessageViaUI(page, lastAssistantId);
 
             await page.waitForFunction((prevLen) => {
                 const ctx = window.Luker.getContext();
                 return ctx.chat.length === prevLen - 1;
             }, beforeDelete.chatLen, { timeout: 15_000 });
-            await page.waitForTimeout(5000);
+            await mgTruncateSaved;
+            await expect.poll(async () => (await readTailAnchors(page)).titles, { timeout: 15_000 }).toEqual([]);
 
             await reloadAndAwait(page, server.baseURL);
             await selectCharacterByName(page, 'Seraphina');
@@ -410,7 +414,10 @@ test.describe('Memory Graph — extract/import persist, floor anchor, branch iso
             ]);
 
             await branchFromMessageViaUI(page, 2);
-            await page.waitForTimeout(1500);
+            await page.waitForFunction((srcId) => {
+                const cur = window.Luker.getContext().getCurrentChatId?.() || '';
+                return Boolean(cur) && cur !== srcId;
+            }, sourceSnapshot.sourceChatId, { timeout: 15_000 });
 
             const branchChatId = await page.evaluate(() => window.Luker.getContext().getCurrentChatId?.() || '');
             expect(branchChatId, `branch chat id should differ from source (${sourceSnapshot.sourceChatId})`).not.toBe(sourceSnapshot.sourceChatId);
@@ -597,17 +604,20 @@ test.describe('Memory Graph — extract/import persist, floor anchor, branch iso
             }
 
             await importMgGraph(page, origPath, { mode: 'bind-latest', closeAfter: true });
-            await page.waitForTimeout(500);
-            const afterOrig = await page.evaluate(async () => {
+            await expect.poll(async () => page.evaluate(async () => {
                 const ctx = window.Luker.getContext();
                 const mg = ctx.getExtensionApi?.('memory-graph');
                 const session = await mg?.openSession?.(ctx);
                 return session ? session.listVisibleCandidates({}).map(n => n.title).filter(t => /ORIG-/.test(t)).sort() : [];
-            });
-            expect(afterOrig).toEqual(['ORIG-1', 'ORIG-2', 'ORIG-3', 'ORIG-4', 'ORIG-5']);
+            }), { timeout: 10_000 }).toEqual(['ORIG-1', 'ORIG-2', 'ORIG-3', 'ORIG-4', 'ORIG-5']);
 
             await importMgGraph(page, importedPath, { mode: 'bind-latest', closeAfter: true });
-            await page.waitForTimeout(500);
+            await expect.poll(async () => page.evaluate(async () => {
+                const ctx = window.Luker.getContext();
+                const mg = ctx.getExtensionApi?.('memory-graph');
+                const session = await mg?.openSession?.(ctx);
+                return session ? session.listVisibleCandidates({}).some(n => /IMPORTED-/.test(n.title)) : false;
+            }), { timeout: 10_000 }).toBe(true);
             const afterImport = await page.evaluate(async () => {
                 const ctx = window.Luker.getContext();
                 const mg = ctx.getExtensionApi?.('memory-graph');
@@ -706,7 +716,6 @@ test.describe('Memory Graph — extract/import persist, floor anchor, branch iso
             expect(varSeen).toBe('7.5');
 
             await importMgGraph(page, importPath, { mode: 'bind-latest' });
-            await page.waitForTimeout(500);
 
             await openMgGraphView(page);
             await page.waitForFunction(() => {

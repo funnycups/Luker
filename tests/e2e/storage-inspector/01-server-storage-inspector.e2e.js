@@ -86,7 +86,7 @@ test.describe.serial('Storage Inspector · single-user self drilldown, sensitive
         await expect(secretsRow).toBeVisible();
         await expect(secretsRow.locator('.storageInspectorEntryChevron')).toHaveCount(0);
 
-        await secretsRow.click({ force: true });
+        await secretsRow.click();
         await expect(inspector.locator('.storageInspectorBreadcrumbCurrent')).toHaveText(/Other|其他/);
 
         const csrfResp = await page.request.get(`${server.baseURL}/csrf-token`);

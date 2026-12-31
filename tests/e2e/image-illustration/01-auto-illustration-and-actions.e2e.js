@@ -815,7 +815,7 @@ test.describe.serial('Illustration actions', () => {
         const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
         await setExtensionSettingMaster(sdCard, true);
         await setExtensionSettingField(sdCard, 'autoGenerate', true);
-        await page.waitForTimeout(1500);
+        await expect.poll(() => page.evaluate(() => Boolean(window.Luker.getContext().extensionSettings?.sd?.illustration?.autoGenerate))).toBe(true);
         await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Show me the chart.');
@@ -926,7 +926,7 @@ test.describe.serial('Illustration actions', () => {
         const cancelPopup = page.locator('dialog.popup[open]').last();
         await cancelPopup.locator('.popup-input').last().fill('1girl, must not be used, midnight');
         await cancelPopup.locator('.popup-button-cancel').click();
-        await page.waitForTimeout(1000);
+        await expect(cancelPopup).toHaveCount(0);
         const afterCancel = await latestMessageState(page);
         expect(afterCancel.records).toHaveLength(3);
         expect(afterCancel.mes).toBe(edited.mes);
@@ -969,7 +969,7 @@ test.describe.serial('Illustration actions', () => {
         await expect(historyInput).toHaveValue(IMAGE_PROMPT);
         const txt2imgBeforeHistory = sdMock.requests.filter(request => request.url === '/sdapi/v1/txt2img').length;
         await historyPopup.locator('.popup-button-cancel').click();
-        await page.waitForTimeout(1000);
+        await expect(historyPopup).toHaveCount(0);
         expect(sdMock.requests.filter(request => request.url === '/sdapi/v1/txt2img')).toHaveLength(txt2imgBeforeHistory);
 
         await page.locator('.mes_text img[data-illustration-id]').last().click();
@@ -997,7 +997,7 @@ test.describe.serial('Illustration actions', () => {
         const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
         await setExtensionSettingMaster(sdCard, true);
         await setExtensionSettingField(sdCard, 'autoGenerate', true);
-        await page.waitForTimeout(1000);
+        await expect.poll(() => page.evaluate(() => Boolean(window.Luker.getContext().extensionSettings?.sd?.illustration?.autoGenerate))).toBe(true);
         await closeWorkbench(page);
 
         await sendMessageAndAwaitReply(page, 'Show me the chart again.');
@@ -1006,10 +1006,29 @@ test.describe.serial('Illustration actions', () => {
             return (message?.extra?.illustrations || []).length > 0;
         }, null, { timeout: 60_000 });
 
+        const waitForSwipeSettled = async (wantSwipeCount) => {
+            await page.waitForFunction((want) => {
+                const stop = document.querySelector('#mes_stop');
+                const stopHidden = !stop || getComputedStyle(stop).display === 'none';
+                const generating = document.body.dataset.generating === 'true';
+                const swiping = document.body.dataset.swiping === 'true';
+                const msg = window.Luker.getContext().chat.at(-1);
+                return stopHidden && !generating && !swiping
+                    && Array.isArray(msg?.swipes) && msg.swipes.length === want
+                    && Boolean(msg.swipes[msg.swipe_id]);
+            }, wantSwipeCount, { timeout: 30_000 });
+        };
+
         const txt2imgBefore = sdMock.requests.filter(request => request.url === '/sdapi/v1/txt2img').length;
-        sdMock.setTxt2imgDelayMs(4500);
+        let releaseTxt2img;
+        const txt2imgHeld = new Promise(resolve => { releaseTxt2img = resolve; });
+        sdMock.setTxt2imgGate(() => txt2imgHeld);
+        await page.locator('.mes_text img[data-illustration-id]').last().click();
+        const sdBackendDone = page.waitForResponse(
+            r => r.request().method() === 'POST' && /\/sd\b|txt2img/i.test(r.url()),
+            { timeout: 15_000 },
+        );
         try {
-            await page.locator('.mes_text img[data-illustration-id]').last().click();
             await page.locator('#sd_illustration_action_regenerate').click();
             await expect.poll(
                 () => sdMock.requests.filter(request => request.url === '/sdapi/v1/txt2img').length,
@@ -1018,12 +1037,15 @@ test.describe.serial('Illustration actions', () => {
 
             const sdCardForSwipe = await openExtensionSettingsCard(page, 'stable-diffusion');
             await setExtensionSettingField(sdCardForSwipe, 'autoGenerate', false);
+            await expect.poll(() => page.evaluate(() => window.Luker.getContext().extensionSettings?.sd?.illustration?.autoGenerate)).toBe(false);
             await closeWorkbench(page);
             await swipeRightOnLatest(page);
+            await waitForSwipeSettled(2);
         } finally {
-            sdMock.setTxt2imgDelayMs(0);
+            sdMock.setTxt2imgGate(null);
+            releaseTxt2img();
         }
-        await page.waitForTimeout(5000);
+        await sdBackendDone;
 
         const state = await latestMessageState(page);
         expect(state.swipeId).toBe(1);
@@ -1033,7 +1055,7 @@ test.describe.serial('Illustration actions', () => {
         expect(state.swipeInfo).toHaveLength(2);
 
         await swipeRightOnLatest(page);
-        await page.waitForTimeout(1500);
+        await waitForSwipeSettled(3);
         const secondSwipe = await latestMessageState(page);
         expect(secondSwipe.swipeId).toBe(2);
         expect(secondSwipe.swipes).toHaveLength(3);
@@ -1050,7 +1072,7 @@ test.describe.serial('Illustration actions', () => {
         const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
         await setExtensionSettingMaster(sdCard, true);
         await setExtensionSettingField(sdCard, 'autoGenerate', false);
-        await page.waitForTimeout(800);
+        await expect.poll(() => page.evaluate(() => window.Luker.getContext().extensionSettings?.sd?.illustration?.autoGenerate)).toBe(false);
         await closeWorkbench(page);
         await sendMessageAndAwaitReply(page, 'Show me the chart.');
 
@@ -1192,8 +1214,8 @@ test.describe.serial('Illustration lifecycle', () => {
         }
         if (auto !== undefined) {
             await setExtensionSettingField(sdCard, 'autoGenerate', auto);
+            await expect.poll(() => page.evaluate(() => Boolean(window.Luker.getContext().extensionSettings?.sd?.illustration?.autoGenerate))).toBe(Boolean(auto));
         }
-        await page.waitForTimeout(800);
         await closeWorkbench(page);
     }
 
@@ -1339,7 +1361,6 @@ test.describe.serial('Illustration lifecycle', () => {
         await waitForIllustration(page);
         await sendMessageAndAwaitReply(page, 'Another turn with an illustrated history.');
         await waitForIllustration(page);
-        await page.waitForTimeout(1000);
 
         const chatRequests = mock.requests.filter(request => String(request.url).includes('/chat/completions'));
         const mainRequests = chatRequests.filter(request => !isIllustrationTaskRequest(request));
