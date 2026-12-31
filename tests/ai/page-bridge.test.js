@@ -5,12 +5,13 @@ import http from 'node:http';
 import WebSocket from 'ws';
 
 import {
+    MAX_BRIDGE_CONTEXT_BYTES,
     attachAiPageBridgeServer,
     createAiPageBridgeHub,
 } from '../../src/ai/page-bridge.js';
 import { createWsTicketRouter } from '../../src/ws-ticket-router.js';
 
-async function startTestServer(verifyTicket, hub) {
+async function startTestServer(verifyTicket, hub, extraOptions = {}) {
     const httpServer = http.createServer((_req, res) => {
         res.statusCode = 404;
         res.end();
@@ -20,6 +21,7 @@ async function startTestServer(verifyTicket, hub) {
         verifyTicket,
         hub,
         path: '/api/ai/ws-bridge',
+        ...extraOptions,
     });
     await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
     const { port } = httpServer.address();
@@ -76,14 +78,14 @@ function waitForJsonFrame(ws, predicate = () => true) {
     });
 }
 
-function waitForCondition(fn, maxTicks = 50) {
+function waitForCondition(fn, maxTicks = 500) {
     return new Promise((resolve, reject) => {
         let count = 0;
         const step = () => {
             if (fn()) return resolve();
             count += 1;
             if (count >= maxTicks) return reject(new Error('Condition not met'));
-            setTimeout(step, 10);
+            setImmediate(step);
         };
         step();
     });
@@ -312,7 +314,9 @@ describe('src/ai/page-bridge', () => {
         expect(f1).toEqual({ type: 'ai_vfs_mutated', sourceTabId: 'a1', mutations });
         expect(f2).toEqual({ type: 'ai_vfs_mutated', sourceTabId: 'a1', mutations });
 
-        await new Promise((r) => setTimeout(r, 30));
+        // Send a barrier context_update on wsBob and wait for hub to process it, confirming zero ai_vfs_mutated arrived for Bob.
+        wsBob.send(JSON.stringify({ type: 'context_update', tabId: 'b1', context: { focusedAt: 99 } }));
+        await waitForCondition(() => hub.getTabContext('bob', 'b1')?.focusedAt === 99);
         expect(bobFrames).toEqual([]);
     });
 
@@ -397,21 +401,29 @@ describe('src/ai/page-bridge', () => {
         cleanups.push(async () => { wsAlive.close(); });
         let pingsSeen = 0;
         let pendingRpcFrame = null;
+        let resolveEnoughPings;
+        const enoughPings = new Promise((resolve) => { resolveEnoughPings = resolve; });
         wsAlive.on('message', (data) => {
             const msg = JSON.parse(String(data));
             if (msg.type === 'ping') {
                 pingsSeen += 1;
                 wsAlive.send(JSON.stringify({ type: 'pong', ts: msg.ts }));
+                if (pingsSeen >= 3 && pendingRpcFrame) {
+                    resolveEnoughPings();
+                }
             } else if (msg.type === 'rpc_request') {
                 pendingRpcFrame = msg;
+                if (pingsSeen >= 3) {
+                    resolveEnoughPings();
+                }
             }
         });
         wsAlive.send(JSON.stringify({ type: 'hello', tabId: 'tab-alive', context: { focusedAt: 1 } }));
         await waitForCondition(() => hub.getTabContext('alive_user', 'tab-alive') !== null);
 
         const longRpc = hub.requestPageAction('alive_user', { tabId: 'tab-alive', action: 'slow_op', params: {} });
-        await new Promise((r) => setTimeout(r, 140));
-        expect(pingsSeen).toBeGreaterThanOrEqual(2);
+        await enoughPings;
+        expect(pingsSeen).toBeGreaterThanOrEqual(3);
         expect(pendingRpcFrame).not.toBeNull();
         wsAlive.send(JSON.stringify({ type: 'rpc_response', callId: pendingRpcFrame.callId, ok: true, result: { ok: true, done: true } }));
         await expect(longRpc).resolves.toEqual({ ok: true, done: true });
@@ -425,5 +437,150 @@ describe('src/ai/page-bridge', () => {
         const deadRpc = hub.requestPageAction('dead_user', { tabId: 'tab-dead', action: 'slow_op', params: {} });
         const deadResult = await deadRpc;
         expect(deadResult).toMatchObject({ ok: false, code: 'page_disconnected' });
+    });
+
+    test('binds at most one tabId per socket, replaces prior tabId on re-hello, and rejects mismatched context_update', async () => {
+        const hub = createAiPageBridgeHub();
+        const disconnected = [];
+        hub.addDisconnectListener((info) => disconnected.push(info));
+        const srv = await startTestServer((t) => ({ user_handle: t }), hub);
+        cleanups.push(() => srv.close());
+
+        const ws = await connectWs(srv.wsUrl, ['luker-ws-ticket.alice']);
+        cleanups.push(async () => { ws.close(); });
+
+        ws.send(JSON.stringify({ type: 'hello', tabId: 'tab-1', context: { chatId: 'c1', focusedAt: 100 } }));
+        await waitForCondition(() => hub.getTabContext('alice', 'tab-1') !== null);
+
+        // Sending context_update for a different tabId on the same socket is rejected without adding a key.
+        const mismatchFramePromise = waitForJsonFrame(ws, (f) => f.type === 'error' && f.code === 'tab_id_mismatch');
+        ws.send(JSON.stringify({ type: 'context_update', tabId: 'tab-spoof', context: { chatId: 'c-spoof', focusedAt: 200 } }));
+        await expect(mismatchFramePromise).resolves.toMatchObject({ type: 'error', code: 'tab_id_mismatch' });
+        expect(hub.getTabContext('alice', 'tab-spoof')).toBeNull();
+        expect(hub.getTabContext('alice', 'tab-1')).toMatchObject({ tabId: 'tab-1', chatId: 'c1' });
+
+        // Sending a new hello with a different tabId replaces and unregisters the prior tabId instead of accumulating keys.
+        ws.send(JSON.stringify({ type: 'hello', tabId: 'tab-2', context: { chatId: 'c2', focusedAt: 300 } }));
+        await waitForCondition(() => hub.getTabContext('alice', 'tab-2') !== null);
+        expect(hub.getTabContext('alice', 'tab-1')).toBeNull();
+        expect(hub.getTabContext('alice')).toMatchObject({ tabId: 'tab-2', chatId: 'c2' });
+        expect(disconnected).toContainEqual({ handle: 'alice', tabId: 'tab-1' });
+    });
+
+    test('rejects oversized context payloads and strips unknown context fields while preserving protocol fields', async () => {
+        const hub = createAiPageBridgeHub();
+        const srv = await startTestServer((t) => ({ user_handle: t }), hub);
+        cleanups.push(() => srv.close());
+
+        const ws = await connectWs(srv.wsUrl, ['luker-ws-ticket.alice']);
+        cleanups.push(async () => { ws.close(); });
+
+        // Oversized context > 64 KiB is rejected and never stored in tabsByHandle.
+        const errPromise = waitForJsonFrame(ws, (f) => f.type === 'error' && f.code === 'context_too_large');
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-huge',
+            context: {
+                characterAvatar: 'Alice.png',
+                junk: 'X'.repeat(MAX_BRIDGE_CONTEXT_BYTES + 1024),
+            },
+        }));
+        await expect(errPromise).resolves.toMatchObject({ type: 'error', code: 'context_too_large' });
+        expect(hub.getTabContext('alice', 'tab-huge')).toBeNull();
+
+        // Valid context keeps all known protocol fields and drops unrecognized fields.
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-clean',
+            context: {
+                characterAvatar: 'Alice.png',
+                groupId: null,
+                chatId: 'chat-9',
+                isGroup: false,
+                presetRef: {
+                    apiId: 'openai',
+                    name: 'StoryPreset',
+                    origin: { kind: 'character', avatar: 'Alice.png', extraNested: 'drop-me' },
+                    extraRef: 'drop-me',
+                },
+                focusedAt: 4242,
+                acceptsImages: true,
+                locale: 'zh-cn',
+                untrustedGarbage: 'should-not-persist',
+            },
+        }));
+        await waitForCondition(() => hub.getTabContext('alice', 'tab-clean') !== null);
+        expect(hub.getTabContext('alice', 'tab-clean')).toEqual({
+            tabId: 'tab-clean',
+            characterAvatar: 'Alice.png',
+            groupId: null,
+            chatId: 'chat-9',
+            isGroup: false,
+            presetRef: {
+                apiId: 'openai',
+                name: 'StoryPreset',
+                origin: { kind: 'character', avatar: 'Alice.png' },
+            },
+            focusedAt: 4242,
+            acceptsImages: true,
+            locale: 'zh-cn',
+        });
+    });
+
+    test('enforces frame maxPayload, permits large captures within maxPayload, and terminates pre-hello sockets on disconnectUser', async () => {
+        const hub = createAiPageBridgeHub();
+        const srv = await startTestServer((t) => ({ user_handle: t }), hub, {
+            maxPayload: 2 * 1024 * 1024,
+        });
+        cleanups.push(() => srv.close());
+
+        const wsRegistered = await connectWs(srv.wsUrl, ['luker-ws-ticket.alice']);
+        const wsPreHello = await connectWs(srv.wsUrl, ['luker-ws-ticket.alice']);
+        const wsFailedHello = await connectWs(srv.wsUrl, ['luker-ws-ticket.alice']);
+        cleanups.push(async () => {
+            wsRegistered.close();
+            wsPreHello.close();
+            wsFailedHello.close();
+        });
+
+        // Large screenshot-sized rpc_response within maxPayload succeeds.
+        wsRegistered.send(JSON.stringify({ type: 'hello', tabId: 'tab-cap', context: { focusedAt: 100 } }));
+        await waitForCondition(() => hub.getTabContext('alice', 'tab-cap') !== null);
+
+        // Failed hello socket never enters tabsByHandle, yet remains tracked under socketsByHandle.
+        const errFrame = waitForJsonFrame(wsFailedHello, (f) => f.type === 'error' && f.code === 'invalid_context');
+        wsFailedHello.send(JSON.stringify({ type: 'hello', tabId: 'tab-bad', context: ['not-an-object'] }));
+        await expect(errFrame).resolves.toMatchObject({ type: 'error', code: 'invalid_context' });
+        expect(hub.getTabContext('alice', 'tab-bad')).toBeNull();
+
+        const reqFramePromise = waitForJsonFrame(wsRegistered, (f) => f.type === 'rpc_request');
+        const rpcPromise = hub.requestPageAction('alice', { tabId: 'tab-cap', action: 'app_capture', params: {} });
+        const reqFrame = await reqFramePromise;
+        const largeCapturePayload = 'A'.repeat(1024 * 1024);
+        wsRegistered.send(JSON.stringify({
+            type: 'rpc_response',
+            callId: reqFrame.callId,
+            ok: true,
+            result: { ok: true, dataBase64: largeCapturePayload },
+        }));
+        const captureRes = await rpcPromise;
+        expect(captureRes.dataBase64.length).toBe(largeCapturePayload.length);
+
+        // disconnectUser terminates all three sockets (registered, pre-hello, and failed-hello).
+        const allClosed = Promise.all([
+            new Promise((resolve) => wsRegistered.once('close', resolve)),
+            new Promise((resolve) => wsPreHello.once('close', resolve)),
+            new Promise((resolve) => wsFailedHello.once('close', resolve)),
+        ]);
+        expect(hub.disconnectUser('alice')).toBe(3);
+        await allClosed;
+
+        // Oversized frame above maxPayload closes the socket with 1009.
+        const wsOversize = await connectWs(srv.wsUrl, ['luker-ws-ticket.bob']);
+        cleanups.push(async () => { wsOversize.close(); });
+        wsOversize.on('error', () => {});
+        const closed = new Promise((resolve) => wsOversize.once('close', (code) => resolve(code)));
+        wsOversize.send('B'.repeat(2 * 1024 * 1024 + 1024));
+        expect(await closed).toBe(1009);
     });
 });

@@ -1,7 +1,15 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import WebSocket from 'ws';
-import { createDeliveryServer } from '../src/ws-delivery.js';
+import {
+    createDeliveryServer,
+    WS_DELIVERY_MAX_PAYLOAD_BYTES,
+} from '../src/ws-delivery.js';
+import { getUserDirectories } from '../src/users.js';
 import { runLukerDispatch } from '../src/luker-dispatch/runner.js';
 import {
     appendDeliveryEvent,
@@ -22,7 +30,7 @@ import {
     persistTaskIfUnacked,
 } from '../src/luker-dispatch/chat-persistence.js';
 
-async function startTestServer({ verifyTicket }) {
+async function startTestServer({ verifyTicket, ...deliveryOptions }) {
     const httpServer = http.createServer((req, res) => res.end('ok'));
     const sockets = new Set();
     const clients = new Set();
@@ -30,7 +38,7 @@ async function startTestServer({ verifyTicket }) {
         sockets.add(socket);
         socket.once('close', () => sockets.delete(socket));
     });
-    const delivery = createDeliveryServer({ httpServer, verifyTicket });
+    const delivery = createDeliveryServer({ httpServer, verifyTicket, ...deliveryOptions });
     await new Promise(r => httpServer.listen(0, '127.0.0.1', r));
     const port = httpServer.address().port;
     return {
@@ -821,6 +829,109 @@ describe('ws-delivery server', () => {
             expect(received).toEqual([]);
             ws.close();
         } finally { await server.close(); }
+    });
+
+    test('closes connection with 1009 when an incoming frame exceeds maxPayload without crashing server', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        const uncaught = [];
+        const record = (err) => { uncaught.push(err); };
+        process.prependListener('uncaughtException', record);
+        try {
+            const ws = server.connect('good');
+            ws.on('error', () => {});
+            await waitOpen(ws);
+
+            const closed = new Promise((resolve) => {
+                ws.once('close', (code) => resolve(code));
+            });
+            ws.send('x'.repeat(WS_DELIVERY_MAX_PAYLOAD_BYTES + 1024));
+            const closeCode = await closed;
+            expect(closeCode).toBe(1009);
+            expect(uncaught).toEqual([]);
+        } finally {
+            process.removeListener('uncaughtException', record);
+            await server.close();
+        }
+    });
+
+    test('opens concurrent transient media sessions without arbitrary caps and cleans up _sandbox_tmp on socket close', async () => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-ws-transient-sessions-'));
+        const savedDataRoot = globalThis.DATA_ROOT;
+        globalThis.DATA_ROOT = tmpRoot;
+        const userA = `ws-session-a-${crypto.randomUUID()}`;
+
+        const waitForDirectoryEmpty = (dirPath) => new Promise((resolve) => {
+            if (!fs.existsSync(dirPath) || fs.readdirSync(dirPath).length === 0) {
+                resolve();
+                return;
+            }
+            const watcher = fs.watch(dirPath, () => {
+                if (!fs.existsSync(dirPath) || fs.readdirSync(dirPath).length === 0) {
+                    watcher.close();
+                    resolve();
+                }
+            });
+            watcher.on('error', () => {
+                watcher.close();
+                resolve();
+            });
+            if (!fs.existsSync(dirPath) || fs.readdirSync(dirPath).length === 0) {
+                watcher.close();
+                resolve();
+            }
+        });
+
+        try {
+            const server = await startTestServer({
+                verifyTicket: (ticket) => ({ user_handle: ticket }),
+            });
+            try {
+                const ws = server.connect(userA);
+                await waitOpen(ws);
+                const nextMsg = makeMsgQueue(ws);
+
+                const sessionCount = 20;
+                for (let i = 0; i < sessionCount; i += 1) {
+                    ws.send(JSON.stringify({ type: 'session_open' }));
+                }
+
+                const frames = [];
+                for (let i = 0; i < sessionCount; i += 1) {
+                    frames.push(await nextMsg());
+                }
+                expect(frames.every(f => f.type === 'session_opened' && typeof f.session_id === 'string')).toBe(true);
+
+                const sandboxDir = path.join(getUserDirectories(userA).userImages, '_sandbox_tmp');
+                expect(fs.readdirSync(sandboxDir)).toHaveLength(sessionCount);
+
+                const emptyAfterFirstClose = waitForDirectoryEmpty(sandboxDir);
+                const closed = waitClose(ws);
+                ws.close();
+                await Promise.all([closed, emptyAfterFirstClose]);
+                expect(fs.readdirSync(sandboxDir)).toHaveLength(0);
+
+                // Reopening after disconnect succeeds cleanly and also cleans up on close.
+                const ws2 = server.connect(userA);
+                await waitOpen(ws2);
+                const nextMsg2 = makeMsgQueue(ws2);
+                ws2.send(JSON.stringify({ type: 'session_open' }));
+                const reopened = await nextMsg2();
+                expect(reopened.type).toBe('session_opened');
+
+                const emptyAfterSecondClose = waitForDirectoryEmpty(sandboxDir);
+                const closed2 = waitClose(ws2);
+                ws2.close();
+                await Promise.all([closed2, emptyAfterSecondClose]);
+                expect(fs.readdirSync(sandboxDir)).toHaveLength(0);
+            } finally {
+                await server.close();
+            }
+        } finally {
+            globalThis.DATA_ROOT = savedDataRoot;
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
     });
 });
 

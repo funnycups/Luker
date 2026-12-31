@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -9,6 +10,86 @@ import { TICKET_PROTOCOL_PREFIX } from '../ws-ticket-router.js';
 const WS_BRIDGE_PING_INTERVAL_MS = 30_000;
 // downstream-limit(transport): 70s (> 2x ping interval) dead-socket pong reaper; live sockets answering pong never time out long RPCs
 const WS_BRIDGE_PONG_TIMEOUT_MS = 70_000;
+// downstream-limit(protocol): /api/ai/ws-bridge carries rpc_response screenshots and DOM/perf snapshots; 32 MiB accommodates large captures while bounding per-frame V8 allocation below ws default 100 MiB
+export const WS_BRIDGE_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+// downstream-limit(protocol): bounds resident tab context metadata stored per connected browser tab in tabsByHandle
+export const MAX_BRIDGE_CONTEXT_BYTES = 64 * 1024;
+
+function sanitizeTabContext(rawContext, tabId, maxContextBytes) {
+    if (rawContext !== undefined && rawContext !== null && (typeof rawContext !== 'object' || Array.isArray(rawContext))) {
+        return {
+            ok: false,
+            code: 'invalid_context',
+            error: 'Tab context must be a JSON object.',
+        };
+    }
+
+    const src = rawContext && typeof rawContext === 'object' ? rawContext : {};
+    let serializedBytes;
+    try {
+        serializedBytes = Buffer.byteLength(tabId, 'utf8') + Buffer.byteLength(JSON.stringify(src), 'utf8');
+    } catch {
+        return {
+            ok: false,
+            code: 'invalid_context',
+            error: 'Tab context must be JSON-serializable.',
+        };
+    }
+    if (serializedBytes > maxContextBytes) {
+        return {
+            ok: false,
+            code: 'context_too_large',
+            error: `Tab context exceeds ${maxContextBytes} bytes.`,
+        };
+    }
+
+    const rawFocusedAt = Number(src.focusedAt);
+    const focusedAt = Number.isFinite(rawFocusedAt) && rawFocusedAt > 0 ? rawFocusedAt : Date.now();
+    /** @type {Record<string, any>} */
+    const sanitized = { tabId, focusedAt };
+
+    for (const key of ['characterAvatar', 'groupId', 'chatId', 'locale']) {
+        if (!Object.hasOwn(src, key)) continue;
+        const value = src[key];
+        if (typeof value === 'string' || value === null) {
+            sanitized[key] = value;
+        }
+    }
+
+    for (const key of ['isGroup', 'acceptsImages']) {
+        if (!Object.hasOwn(src, key)) continue;
+        if (typeof src[key] === 'boolean') {
+            sanitized[key] = src[key];
+        }
+    }
+
+    if (Object.hasOwn(src, 'presetRef')) {
+        if (src.presetRef === null) {
+            sanitized.presetRef = null;
+        } else if (src.presetRef && typeof src.presetRef === 'object' && !Array.isArray(src.presetRef)) {
+            /** @type {Record<string, any>} */
+            const presetRef = {};
+            if (typeof src.presetRef.apiId === 'string') {
+                presetRef.apiId = src.presetRef.apiId;
+            }
+            if (typeof src.presetRef.name === 'string') {
+                presetRef.name = src.presetRef.name;
+            }
+            if (src.presetRef.origin && typeof src.presetRef.origin === 'object' && !Array.isArray(src.presetRef.origin)) {
+                if (src.presetRef.origin.kind === 'character') {
+                    presetRef.origin = typeof src.presetRef.origin.avatar === 'string'
+                        ? { kind: 'character', avatar: src.presetRef.origin.avatar }
+                        : { kind: 'character' };
+                } else if (src.presetRef.origin.kind === 'global') {
+                    presetRef.origin = { kind: 'global' };
+                }
+            }
+            sanitized.presetRef = presetRef;
+        }
+    }
+
+    return { ok: true, context: sanitized, focusedAt };
+}
 
 function extractTicket(req) {
     const protoHeader = String(req?.headers?.['sec-websocket-protocol'] || '');
@@ -37,9 +118,15 @@ function sendJson(ws, payload) {
  * Create a per-user WebSocket Page Bridge hub tracking connected browser tabs,
  * broadcasting `ai_vfs_mutated` frames, and dispatching cancellable page RPCs.
  */
-export function createAiPageBridgeHub() {
+export function createAiPageBridgeHub({
+    maxContextBytes = MAX_BRIDGE_CONTEXT_BYTES,
+} = {}) {
     /** @type {Map<string, Map<string, { tabId: string, ws: import('ws').WebSocket, context: Record<string, any>, focusedAt: number }>>} */
     const tabsByHandle = new Map();
+    /** @type {Map<string, Set<import('ws').WebSocket>>} */
+    const socketsByHandle = new Map();
+    /** @type {WeakMap<import('ws').WebSocket, string>} */
+    const boundTabBySocket = new WeakMap();
     /** @type {Map<string, { callId: string, handle: string, tabId: string, ws: import('ws').WebSocket, resolve: Function, signal: AbortSignal | null, onAbort: Function | null }>} */
     const pendingRpcs = new Map();
     /** @type {Set<(info: { handle: string, tabId: string }) => void>} */
@@ -110,9 +197,10 @@ export function createAiPageBridgeHub() {
         return best;
     }
 
-    function settlePendingRpcsForSocket(ws, payload) {
+    function settlePendingRpcsForSocket(ws, payload, onlyTabId = null) {
         for (const [callId, pending] of pendingRpcs.entries()) {
             if (pending.ws !== ws) continue;
+            if (onlyTabId !== null && pending.tabId !== onlyTabId) continue;
             pendingRpcs.delete(callId);
             if (pending.signal && pending.onAbort) {
                 pending.signal.removeEventListener('abort', pending.onAbort);
@@ -121,7 +209,18 @@ export function createAiPageBridgeHub() {
         }
     }
 
+    function untrackUserSocket(handle, ws) {
+        const userSockets = socketsByHandle.get(handle);
+        if (!userSockets) return;
+        userSockets.delete(ws);
+        if (userSockets.size === 0) {
+            socketsByHandle.delete(handle);
+        }
+    }
+
     function cleanupSocket(handle, ws) {
+        untrackUserSocket(handle, ws);
+        boundTabBySocket.delete(ws);
         const removedTabIds = [];
         const userTabs = tabsByHandle.get(handle);
         if (userTabs) {
@@ -148,16 +247,25 @@ export function createAiPageBridgeHub() {
     }
 
     /**
-     * Force-disconnect every active Page Bridge socket for `handle` and settle
-     * all pending RPCs belonging to that user (e.g. logout, disable, delete, reset).
+     * Force-disconnect every active Page Bridge socket for `handle` (including
+     * connections that have not yet completed `hello` or whose `hello` failed)
+     * and settle all pending RPCs belonging to that user.
      *
      * @param {string} handle
      * @returns {number} Number of disconnected sockets
      */
     function disconnectUser(handle) {
         if (typeof handle !== 'string' || !handle) return 0;
-        const userTabs = tabsByHandle.get(handle);
         const sockets = new Set();
+        const trackedSockets = socketsByHandle.get(handle);
+        if (trackedSockets) {
+            for (const ws of trackedSockets) {
+                sockets.add(ws);
+            }
+            socketsByHandle.delete(handle);
+        }
+
+        const userTabs = tabsByHandle.get(handle);
         const tabIds = [];
         if (userTabs) {
             for (const [tabId, entry] of userTabs.entries()) {
@@ -181,8 +289,13 @@ export function createAiPageBridgeHub() {
         }
 
         for (const ws of sockets) {
+            boundTabBySocket.delete(ws);
             try {
-                ws.terminate?.();
+                if (typeof ws.terminate === 'function') {
+                    ws.terminate();
+                } else {
+                    ws.close?.();
+                }
             } catch {
                 try {
                     ws.close?.();
@@ -221,11 +334,47 @@ export function createAiPageBridgeHub() {
         if (frame.type === 'hello' || frame.type === 'context_update') {
             const tabId = typeof frame.tabId === 'string' && frame.tabId.trim() ? frame.tabId.trim() : '';
             if (!tabId) return;
-            const rawContext = frame.context && typeof frame.context === 'object' ? frame.context : {};
-            const focusedAt = Number(rawContext.focusedAt) || Date.now();
+
+            const sanitized = sanitizeTabContext(frame.context, tabId, maxContextBytes);
+            if (!sanitized.ok) {
+                sendJson(ws, {
+                    type: 'error',
+                    code: sanitized.code,
+                    error: sanitized.error,
+                });
+                return;
+            }
+
+            const existingBoundTabId = boundTabBySocket.get(ws) || null;
+            if (frame.type === 'context_update' && existingBoundTabId && existingBoundTabId !== tabId) {
+                sendJson(ws, {
+                    type: 'error',
+                    code: 'tab_id_mismatch',
+                    error: 'Socket is already bound to a different tabId.',
+                });
+                return;
+            }
+
             const userTabs = getOrCreateUserMap(handle);
+            const willReleaseOldTab = Boolean(
+                existingBoundTabId
+                && existingBoundTabId !== tabId
+                && userTabs.get(existingBoundTabId)?.ws === ws,
+            );
+
+            if (willReleaseOldTab && existingBoundTabId) {
+                userTabs.delete(existingBoundTabId);
+                settlePendingRpcsForSocket(ws, {
+                    ok: false,
+                    code: 'page_disconnected',
+                    error: 'Browser tab rebound socket to a new tabId.',
+                }, existingBoundTabId);
+                notifyTabDisconnected(handle, existingBoundTabId);
+            }
+
             const prev = userTabs.get(tabId);
             if (prev && prev.ws !== ws) {
+                boundTabBySocket.delete(prev.ws);
                 settlePendingRpcsForSocket(prev.ws, {
                     ok: false,
                     code: 'page_disconnected',
@@ -237,13 +386,15 @@ export function createAiPageBridgeHub() {
                     // ignore already closed socket
                 }
             }
+
+            boundTabBySocket.set(ws, tabId);
             userTabs.set(tabId, {
                 tabId,
                 ws,
-                context: { ...rawContext, tabId, focusedAt },
-                focusedAt,
+                context: sanitized.context,
+                focusedAt: sanitized.focusedAt,
             });
-            if (frame.type === 'hello' || !prev || prev.ws !== ws) {
+            if (frame.type === 'hello' || !prev || prev.ws !== ws || existingBoundTabId !== tabId) {
                 notifyTabConnected(handle, tabId);
             }
             return;
@@ -277,6 +428,13 @@ export function createAiPageBridgeHub() {
      * @param {import('ws').WebSocket} ws
      */
     function attachSocket(handle, ws) {
+        let userSockets = socketsByHandle.get(handle);
+        if (!userSockets) {
+            userSockets = new Set();
+            socketsByHandle.set(handle, userSockets);
+        }
+        userSockets.add(ws);
+
         ws.lastPongAt = Date.now();
         ws.on('pong', () => {
             ws.lastPongAt = Date.now();
@@ -440,6 +598,17 @@ export function createAiPageBridgeHub() {
                 error: 'Page bridge hub disposed.',
             });
         }
+        for (const userSockets of socketsByHandle.values()) {
+            for (const ws of userSockets) {
+                boundTabBySocket.delete(ws);
+                try {
+                    ws.close?.();
+                } catch {
+                    // ignore already closed socket
+                }
+            }
+        }
+        socketsByHandle.clear();
         tabsByHandle.clear();
     }
 
@@ -465,6 +634,9 @@ export function createAiPageBridgeHub() {
  *   verifyTicket: (ticket: string) => { user_handle: string },
  *   hub: ReturnType<typeof createAiPageBridgeHub>,
  *   path?: string,
+ *   pingIntervalMs?: number,
+ *   pongTimeoutMs?: number,
+ *   maxPayload?: number,
  * }} options
  */
 export function attachAiPageBridgeServer({
@@ -474,6 +646,7 @@ export function attachAiPageBridgeServer({
     path = '/api/ai/ws-bridge',
     pingIntervalMs = WS_BRIDGE_PING_INTERVAL_MS,
     pongTimeoutMs = WS_BRIDGE_PONG_TIMEOUT_MS,
+    maxPayload = WS_BRIDGE_MAX_PAYLOAD_BYTES,
 } = {}) {
     if (!httpServer || typeof httpServer.on !== 'function') {
         throw new TypeError('attachAiPageBridgeServer: httpServer is required');
@@ -485,7 +658,7 @@ export function attachAiPageBridgeServer({
         throw new TypeError('attachAiPageBridgeServer: hub is required');
     }
 
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload });
 
     function onUpgrade(req, socket, head) {
         const reqUrl = String(req?.url || '');

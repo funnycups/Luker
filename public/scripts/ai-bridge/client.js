@@ -32,6 +32,9 @@ const RECONNECT_MAX_DELAY_MS = 30000;
 const CLIENT_STALE_THRESHOLD_MS = 90_000;
 // downstream-limit(transport): 15s check cadence detects stale half-open sockets promptly without spinning
 const CLIENT_STALE_CHECK_INTERVAL_MS = 15_000;
+// downstream-limit(protocol): matches /api/ai/ws-bridge server WebSocket maxPayload (32 MiB) so oversized rpc_response frames return a structured error instead of triggering WS close 1009
+export const WS_BRIDGE_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+const utf8Encoder = new TextEncoder();
 
 function generateTabId() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -167,6 +170,7 @@ export function createAiBridgeClient(deps = {}) {
     const dispatchRpc = deps.dispatchRpc || defaultDispatchRpc;
     const staleThresholdMs = deps.staleThresholdMs ?? CLIENT_STALE_THRESHOLD_MS;
     const staleCheckIntervalMs = deps.staleCheckIntervalMs ?? CLIENT_STALE_CHECK_INTERVAL_MS;
+    const maxPayloadBytes = deps.maxPayloadBytes ?? WS_BRIDGE_MAX_PAYLOAD_BYTES;
 
     let socket = null;
     let connected = false;
@@ -332,17 +336,21 @@ export function createAiBridgeClient(deps = {}) {
         };
     }
 
-    function sendFrame(frame) {
+    function sendRawJson(serialized) {
         if (!socket || socket.readyState !== (getWebSocketImpl()?.OPEN ?? 1)) {
             return false;
         }
         try {
-            socket.send(JSON.stringify(frame));
+            socket.send(serialized);
             return true;
         } catch (err) {
             console.error('[ai-bridge] Failed to send WS frame:', err);
             return false;
         }
+    }
+
+    function sendFrame(frame) {
+        return sendRawJson(JSON.stringify(frame));
     }
 
     function sendContextUpdate({ force = false } = {}) {
@@ -389,9 +397,10 @@ export function createAiBridgeClient(deps = {}) {
             unbindCallbacks.push(() => globalThis.removeEventListener('focus', onFocus));
         }
 
-        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        const doc = deps.document || (typeof document !== 'undefined' ? document : null);
+        if (doc && typeof doc.addEventListener === 'function') {
             const onVisibility = () => {
-                if (document.visibilityState === 'visible') {
+                if (doc.visibilityState === 'visible') {
                     lastFocusedAt = Date.now();
                     sendContextUpdate({ force: true });
                     const WsCtor = getWebSocketImpl();
@@ -401,12 +410,16 @@ export function createAiBridgeClient(deps = {}) {
                         socket && (socket.readyState === openState || socket.readyState === connectingState),
                     );
                     if (!connected && !socketBusy && !connectPromise && !intentionallyClosed) {
+                        if (reconnectTimer) {
+                            clearTimeout(reconnectTimer);
+                            reconnectTimer = null;
+                        }
                         void connect();
                     }
                 }
             };
-            document.addEventListener('visibilitychange', onVisibility);
-            unbindCallbacks.push(() => document.removeEventListener('visibilitychange', onVisibility));
+            doc.addEventListener('visibilitychange', onVisibility);
+            unbindCallbacks.push(() => doc.removeEventListener('visibilitychange', onVisibility));
         }
 
         listenersBound = true;
@@ -478,21 +491,44 @@ export function createAiBridgeClient(deps = {}) {
                     signal: controller.signal,
                     getContext: getCtx,
                 });
-                sendFrame({
+                const serialized = JSON.stringify({
                     type: 'rpc_response',
                     callId,
                     ok: true,
                     result,
                 });
+                const byteLength = utf8Encoder.encode(serialized).byteLength;
+                if (byteLength > maxPayloadBytes) {
+                    sendFrame({
+                        type: 'rpc_response',
+                        callId,
+                        ok: false,
+                        code: 'response_too_large',
+                        error: `Page RPC response (${byteLength} bytes) exceeds maximum WebSocket frame size (${maxPayloadBytes} bytes).`,
+                    });
+                } else {
+                    sendRawJson(serialized);
+                }
             } catch (err) {
                 const aborted = controller.signal.aborted || err?.name === 'AbortError' || err?.code === 'aborted';
-                sendFrame({
+                const errFrame = JSON.stringify({
                     type: 'rpc_response',
                     callId,
                     ok: false,
                     code: aborted ? 'aborted' : String(err?.code || 'rpc_error'),
                     error: err instanceof Error ? err.message : String(err),
                 });
+                if (utf8Encoder.encode(errFrame).byteLength > maxPayloadBytes) {
+                    sendFrame({
+                        type: 'rpc_response',
+                        callId,
+                        ok: false,
+                        code: 'response_too_large',
+                        error: `Page RPC error payload exceeds maximum WebSocket frame size (${maxPayloadBytes} bytes).`,
+                    });
+                } else {
+                    sendRawJson(errFrame);
+                }
             } finally {
                 inFlightRpcs.delete(callId);
             }
@@ -541,6 +577,10 @@ export function createAiBridgeClient(deps = {}) {
         if (connectPromise) return connectPromise;
 
         intentionallyClosed = false;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
         bindContextListeners();
 
         connectPromise = (async () => {

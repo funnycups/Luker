@@ -1284,4 +1284,75 @@ describe('ai-bridge WebSocket client protocol', () => {
         });
         client.disconnect();
     });
+
+    test('createAiBridgeClient replies response_too_large when an RPC response exceeds maxPayloadBytes without dropping socket or concurrent RPCs', async () => {
+        const instances = [];
+        class InMemoryWebSocket {
+            static OPEN = 1;
+            static CLOSED = 3;
+            constructor() {
+                this.readyState = InMemoryWebSocket.OPEN;
+                this.sent = [];
+                this.closed = false;
+                instances.push(this);
+            }
+            send(raw) {
+                this.sent.push(JSON.parse(raw));
+            }
+            close() {
+                this.closed = true;
+                this.readyState = InMemoryWebSocket.CLOSED;
+                this.onclose?.({});
+            }
+        }
+
+        let finishConcurrent;
+        const concurrentGate = new Promise((resolve) => { finishConcurrent = resolve; });
+
+        const client = createAiBridgeClient({
+            maxPayloadBytes: 2048,
+            staleCheckIntervalMs: 0,
+            WebSocketImpl: InMemoryWebSocket,
+            fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ ticket: 'tok_1' }) }),
+            getLocation: () => ({ protocol: 'http:', host: '127.0.0.1:8000' }),
+            getHeaders: () => ({}),
+            getContext: () => ({}),
+            dispatchRpc: async (action) => {
+                if (action === 'huge_capture') return { blob: 'X'.repeat(8192) };
+                if (action === 'concurrent_op') {
+                    await concurrentGate;
+                    return { ok: true };
+                }
+                return { echo: action };
+            },
+        });
+
+        await client.connect();
+        expect(typeof client.getTabId()).toBe('string');
+        expect(client.getTabId().length).toBeGreaterThan(0);
+        const ws = instances[0];
+        ws.onopen?.({});
+
+        ws.onmessage?.({ data: JSON.stringify({ type: 'rpc_request', callId: 'c_concurrent', action: 'concurrent_op', params: {} }) });
+        ws.onmessage?.({ data: JSON.stringify({ type: 'rpc_request', callId: 'c_huge', action: 'huge_capture', params: {} }) });
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(ws.closed).toBe(false);
+        expect(ws.sent.find((f) => f.callId === 'c_huge')).toMatchObject({
+            type: 'rpc_response',
+            callId: 'c_huge',
+            ok: false,
+            code: 'response_too_large',
+        });
+
+        finishConcurrent();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(ws.sent.find((f) => f.callId === 'c_concurrent')).toEqual({
+            type: 'rpc_response',
+            callId: 'c_concurrent',
+            ok: true,
+            result: { ok: true },
+        });
+        client.disconnect();
+    });
 });

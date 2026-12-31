@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { WebSocketServer } from 'ws';
 import { getUserDirectories } from './users.js';
-import { closeTransientOwnerSessions, closeTransientSession, createTransientSession } from './transient-sessions.js';
+import {
+    closeTransientOwnerSessions,
+    closeTransientSession,
+    createTransientSession,
+} from './transient-sessions.js';
 import {
     acknowledgeDeliveredTask,
     acknowledgeExternalTaskPersistence,
@@ -30,6 +34,9 @@ const TERMINAL_JOB_STATUSES = TERMINAL_DELIVERY_STATUSES;
 //     reconnect + resume path kicks in.
 const WS_SERVER_PING_INTERVAL_MS = 30_000;
 const WS_SERVER_PONG_TIMEOUT_MS = 70_000;
+
+// downstream-limit(protocol): /api/ws-delivery receives short JSON control frames only; bounds per-frame V8 buffer allocation
+export const WS_DELIVERY_MAX_PAYLOAD_BYTES = 1 * 1024 * 1024;
 
 function extractTicket(req) {
     const protoHeader = String(req.headers['sec-websocket-protocol'] || '');
@@ -113,8 +120,9 @@ export function createDeliveryServer({
     verifyTicket,
     path = '/api/ws-delivery',
     onKernelSocketShutdown = null,
+    maxPayload = WS_DELIVERY_MAX_PAYLOAD_BYTES,
 }) {
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload });
 
     function handleTransportError(err) {
         if (err?.code === 'ENOTCONN' && typeof onKernelSocketShutdown === 'function') {
@@ -138,22 +146,36 @@ export function createDeliveryServer({
     // help cleaning up.
     const activeSubscriptions = new Map();
 
-    async function openMediaSession(ws) {
-        try {
-            const session = await createTransientSession({
-                userHandle: ws.userHandle,
-                directories: getUserDirectories(ws.userHandle),
-                owner: ws,
-            });
+    function openMediaSession(ws) {
+        if (ws.readyState !== ws.OPEN) {
+            return;
+        }
+        ws.transientSessionOpenQueue = ws.transientSessionOpenQueue.then(async () => {
             if (ws.readyState !== ws.OPEN) {
-                await closeTransientSession(session);
+                return;
+            }
+            let session;
+            try {
+                session = await createTransientSession({
+                    userHandle: ws.userHandle,
+                    directories: getUserDirectories(ws.userHandle),
+                    owner: ws,
+                });
+            } catch (error) {
+                console.error('Cannot open temporary media session:', error);
+                sendJson(ws, { type: 'session_error', code: error.code || 'TRANSIENT_SESSION_FAILED', message: error.message });
+                return;
+            }
+            if (ws.readyState !== ws.OPEN) {
+                try {
+                    await closeTransientSession(session);
+                } catch (cleanupError) {
+                    console.error('Temporary media cleanup after socket close failed:', cleanupError);
+                }
                 return;
             }
             sendJson(ws, { type: 'session_opened', session_id: session.id });
-        } catch (error) {
-            console.error('Cannot open temporary media session:', error);
-            sendJson(ws, { type: 'session_error', code: error.code || 'TRANSIENT_SESSION_FAILED', message: error.message });
-        }
+        });
     }
 
     function activeSubsKey(userHandle, requestId) {
@@ -189,6 +211,7 @@ export function createDeliveryServer({
             ws.deferredPersistTasks = new Map();
             ws.subscribeSeq = new Map();
             ws.pendingSubscribeAttempt = new Map();
+            ws.transientSessionOpenQueue = Promise.resolve();
             ws.lastPongAt = Date.now();
             wss.emit('connection', ws, req);
         });
