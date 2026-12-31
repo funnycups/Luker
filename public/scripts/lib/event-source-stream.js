@@ -70,7 +70,9 @@ export class EventSourceStream {
         }
 
         function processChunk(controller) {
-            const events = streamBuffer.split(/\r\n\r\n|\r\r|\n\n/g);
+            // Match two SSE line endings, possibly mixed. A single CRLF must never
+            // backtrack into a standalone CR followed by a standalone LF.
+            const events = streamBuffer.split(/(?:\r\n|\r(?!\n)|\n)(?:\r\n?|\n)/g);
             if (events.length === 0) return;
 
             streamBuffer = events.pop();
