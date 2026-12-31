@@ -130,6 +130,16 @@ describe('release lookup', () => {
         expect(release.tagName).toBe('2.9.0-rc.1');
     });
 
+    test.each([
+        ['v2.9.0-RC.1', 'v2.9.0-rc.1'],
+        ['v2.9.0-beta10', 'v2.9.0-beta2'],
+        ['v2.9.0-beta.2', 'v2.9.0-beta.10'],
+    ])('selects the higher prerelease by SemVer precedence for %s and %s', async (lower, higher) => {
+        stub.setResponse(200, [releasePayload(lower), releasePayload(higher)]);
+        const release = await fetchLatestRelease({ includePrerelease: true });
+        expect(release.tagName).toBe(higher);
+    });
+
     test('ignores draft releases when pre-releases are included', async () => {
         stub.setResponse(200, [
             { ...releasePayload('2.9.0'), draft: true },
