@@ -9,16 +9,12 @@
 // test profile registers a custom tool whose `body` records its own
 // dispatch onto a sidecar.
 
-import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import yaml from 'yaml';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
-// agenda-runtime.js + defaults.js consume core symbols via
-// `Luker.getContext()` after upstream commit 571c529c2. Provide a
-// shim with the constants + the shared `extensionSettings` binding the
-// runtime captures at module-load time. Mutating
-// `globalThis.Luker.__settings.orchestrator` in beforeEach
-// propagates because the runtime stores the live object reference.
-const __sillyTavernSettings = {
+const extensionSettings = {
     orchestrator: {
         agendaPlannerMaxRounds: 4,
         agendaMaxConcurrentAgents: 2,
@@ -26,90 +22,40 @@ const __sillyTavernSettings = {
         nodeIterationMaxRounds: 3,
     },
 };
-globalThis.Luker = {
-    __settings: __sillyTavernSettings,
-    getContext: () => ({
-        constants: {
-            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-        },
-        lib: {
-            yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-        },
-        extensionSettings: __sillyTavernSettings,
-        resolveTaskAi: createTestResolveTaskAi(),
-    }),
-};
 
-jest.unstable_mockModule('../../public/lib.js', () => ({
-    Popper: {},
-    lodash: {},
-    yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-    default: {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: {
-        orchestrator: {
-            agendaPlannerMaxRounds: 4,
-            agendaMaxConcurrentAgents: 2,
-            agendaMaxTotalRuns: 12,
-            nodeIterationMaxRounds: 3,
-        },
-    },
-    getContext: () => ({}),
-    writeExtensionField: () => {},
-    UNSET_VALUE: Symbol('unset'),
-}));
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    saveSettingsDebounced: () => {},
-    saveSettings: async () => {},
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1 },
-    substituteParams: (s) => s,
-    chat_metadata: {},
-    this_chid: 0,
-    characters: [],
-    getRequestHeaders: () => ({}),
-}));
-
-jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-    world_info_position: { before: 0, after: 1 },
-    wi_anchor_position: {},
-}));
-
-// Stub the connection-manager gate so the real agent-resolution.js can load
-// without pulling textgen-models.js → document.addEventListener under Node.
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-
-// LLM stub — controlled per-test via `plannerResponses` / `agentResponses`.
-// The only legitimate mock surface (LLM is slow / non-deterministic).
-// Everything else runs the real product modules.
 const plannerResponses = [];
 const agentResponses = [];
-const realToolCalling = await import('../../public/scripts/lib/iter-tool-calling.js');
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/tool-calling.js', () => ({
-    ...realToolCalling,
-    requestToolTurn: async (_ctx, _settings, opts) => {
-        if (opts?.requiredFunctionName) {
-            if (plannerResponses.length === 0) {
-                throw new Error('Planner LLM stub exhausted');
-            }
-            const next = plannerResponses.shift();
-            return Array.isArray(next?.toolCalls)
-                ? next
-                : { assistantText: '', reasoning: '', toolCalls: [{ id: 'tc_plan', name: opts.requiredFunctionName, args: next }] };
-        }
-        if (agentResponses.length === 0) {
-            throw new Error('Agent LLM stub exhausted');
-        }
-        return agentResponses.shift();
-    },
-}));
 
+function makeRuntimeContext() {
+    return {
+        extensionSettings,
+        chatCompletionSettings: {},
+        presets: { list: () => [] },
+        __floorStateForNotes: { listAcrossFloors: async () => [] },
+        generateTask: async (opts) => {
+            const requiredFn = opts?.functionCallOptions?.requiredFunctionName || '';
+            if (requiredFn) {
+                if (plannerResponses.length === 0 && agentResponses.length === 0) {
+                    throw new Error('Planner LLM stub exhausted');
+                }
+                const queue = requiredFn === 'luker_orch_planner_step' ? plannerResponses : agentResponses;
+                if (queue.length === 0) {
+                    throw new Error(`LLM stub exhausted for ${requiredFn}`);
+                }
+                const next = queue.shift();
+                return Array.isArray(next?.toolCalls)
+                    ? next
+                    : { assistantText: '', reasoning: '', toolCalls: [{ id: 'tc_plan', name: requiredFn, args: next }] };
+            }
+            if (agentResponses.length === 0) {
+                throw new Error('Agent LLM stub exhausted');
+            }
+            return agentResponses.shift();
+        },
+    };
+}
+
+let browserEnv;
 let runAgendaOrchestration;
 let runSpecOrchestration;
 
@@ -117,11 +63,27 @@ let runSpecOrchestration;
 // the registry actually dispatched my_tool. The real executeLoopTool
 // runs the body which has access to a global the test reads after the run.
 const customToolDispatches = [];
-globalThis.__customToolDispatchSink = customToolDispatches;
 
 beforeAll(async () => {
+    globalThis.__customToolDispatchSink = customToolDispatches;
+    browserEnv = installBrowserModuleContext({
+        constants: {
+            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        },
+        lib: { yaml },
+        extensionSettings,
+        connectionProfiles: { list: () => [] },
+        skills: { list: async () => [] },
+        resolveTaskAi: createTestResolveTaskAi(),
+    });
     ({ runAgendaOrchestration } = await import('../../public/scripts/extensions/orchestrator/agenda-runtime.js'));
     ({ runSpecOrchestration } = await import('../../public/scripts/extensions/orchestrator/spec-runtime.js'));
+});
+
+afterAll(() => {
+    delete globalThis.__customToolDispatchSink;
+    browserEnv?.restore();
 });
 
 beforeEach(() => {
@@ -190,7 +152,7 @@ describe('agenda runtime Layer-3 dispatch', () => {
         });
 
         const messages = [];
-        await runAgendaOrchestration({}, { signal: new AbortController().signal }, messages, profile);
+        await runAgendaOrchestration(makeRuntimeContext(), { signal: new AbortController().signal }, messages, profile);
 
         const myToolCall = customToolDispatches.find(c => c.name === 'my_tool');
         expect(myToolCall).toBeTruthy();
@@ -234,7 +196,7 @@ describe('agenda runtime Layer-3 dispatch', () => {
             reasoning: '',
         });
 
-        await runSpecOrchestration({}, { signal: new AbortController().signal }, [], profile);
+        await runSpecOrchestration(makeRuntimeContext(), { signal: new AbortController().signal }, [], profile);
 
         const myToolCall = customToolDispatches.find(c => c.name === 'my_tool');
         expect(myToolCall).toBeTruthy();

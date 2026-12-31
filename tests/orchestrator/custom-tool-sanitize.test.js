@@ -1,83 +1,30 @@
-import { describe, test, expect, jest, beforeAll } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import yaml from 'yaml';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 import { sanitizeCustomTools } from '../../public/scripts/extensions/orchestrator/custom-tools-sanitize.js';
 
-// defaults.js (transitively imported by the sanitizers) reads
-// `Luker.getContext().constants.{promptRoles,wiPosition}` at module
-// load time after upstream commit 571c529c2. Provide a minimal shim so
-// module evaluation succeeds.
-globalThis.Luker = {
-    getContext: () => ({
-        constants: {
-            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-        },
-        lib: {
-            yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-        },
-    }),
-};
-
-// Sibling sanitizers (sanitizeSpec / sanitizeAgendaWorkingProfile /
-// sanitizeDirectorProfile) transitively import `public/lib.js` —
-// a build-time bundle that doesn't exist under jest. Mock the bundle
-// (and the thin `extensions.js` / `script.js` shims that pull it in)
-// so the sanitizers can load.
-
-jest.unstable_mockModule('../../public/lib.js', () => ({
-    Popper: {},
-    lodash: {},
-    yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-    default: {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: { orchestrator: {} },
-    getContext: () => ({}),
-    writeExtensionField: () => {},
-    UNSET_VALUE: Symbol('unset'),
-}));
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    saveSettingsDebounced: () => {},
-    saveSettings: async () => {},
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1 },
-    substituteParams: (s) => s,
-    chat_metadata: {},
-    this_chid: 0,
-    characters: [],
-    getRequestHeaders: () => ({}),
-    saveCharacterDebounced: () => {},
-    menu_type: '',
-    eventSource: { on: () => {}, off: () => {}, emit: () => {} },
-    event_types: {},
-    getExtensionPromptByName: () => '',
-    saveMetadata: async () => {},
-    getCurrentChatId: () => '',
-    create_save: {},
-    name1: '',
-}));
-
-jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-    world_info_position: { before: 0, after: 1 },
-    wi_anchor_position: {},
-}));
-
-// Stub the connection-manager gate so the real agent-resolution.js can load
-// without pulling textgen-models.js → document.addEventListener under Node.
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-
+let browserEnv;
 let sanitizeLoopProfile;
 let sanitizeSpec;
 let sanitizeAgendaWorkingProfile;
 let sanitizeDirectorProfile;
 beforeAll(async () => {
+    browserEnv = installBrowserModuleContext({
+        constants: {
+            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        },
+        extensionSettings: { orchestrator: {} },
+        lib: { yaml },
+    });
     ({ sanitizeLoopProfile } = await import('../../public/scripts/extensions/orchestrator/persistence.js'));
     ({ sanitizeSpec } = await import('../../public/scripts/extensions/orchestrator/spec-schema.js'));
     ({ sanitizeAgendaWorkingProfile } = await import('../../public/scripts/extensions/orchestrator/agenda-profile.js'));
     ({ sanitizeDirectorProfile } = await import('../../public/scripts/extensions/orchestrator/director-defaults.js'));
+});
+
+afterAll(() => {
+    browserEnv?.restore();
 });
 
 describe('sanitizeCustomTools', () => {

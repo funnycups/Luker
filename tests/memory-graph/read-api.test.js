@@ -5,106 +5,144 @@
  *   #1 type-freeze
  *   #2 per-API behavior (Layers A/B/C/D)
  *
- * Dogfood tests live in a sibling file.
- *
- * Uses the shared `_mocks/main-module-stack.js` shim so the real `main.js`
- * loads under jest. vector-index and character-overrides keep small in-file
- * mocks (the former needs an embedder, the latter reads the global
- * `extension_settings`).
+ * Runs against the real `main.js`, `character-overrides.js`, and
+ * `vector-index.js` modules with explicit `Luker.getContext()` boundary
+ * services (`connectionProfiles` / `embeddingService`).
  */
 
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import './_mocks/main-module-stack.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
+import {
+    installBrowserModuleContext,
+    installDomReadyJQuery,
+    loadStateErrorsApi,
+} from '../util/browser-module-context.js';
 
-// ---------------------------------------------------------------------------
-// Test holders — let mocks read settings / vector config from a per-test slot
-// ---------------------------------------------------------------------------
+let defaultSettings = {};
+let getDefaultNodeTypeSchema = () => [];
+
 const testHolder = {
-    settings: null, // set per-describe via setHolderSettings
+    settings: null,
     vectorProfile: null,
     vectorHits: [],
 };
 
-// ---------------------------------------------------------------------------
-// Mock: ./vector-index.js — no real embedding service in unit tests.
-//
-// main.js + retriever.js between them import the full surface of
-// vector-index.js. Tests only exercise findSimilarNodes /
-// getVectorConfigFromSettings; the rest are stubbed to no-ops so the
-// namespace imports in main.js/retriever.js succeed.
-// ---------------------------------------------------------------------------
-jest.unstable_mockModule(
-    '../../public/scripts/extensions/memory-graph/vector-index.js',
-    () => ({
-        findSimilarNodes: jest.fn(async () => testHolder.vectorHits || []),
-        getVectorConfigFromSettings: jest.fn(() => testHolder.vectorProfile),
-        getRerankProfileFromSettings: jest.fn(() => null),
-        validateVectorConfig: () => ({ ok: true }),
-        syncVectorIndex: async () => ({}),
-        ensureVectorIndexState: () => ({}),
-        // re-exports from vector-index-core via vector-index.js
-        buildCollectionId: () => '',
-        buildNodeVectorText: () => '',
-        // EmbeddingService-backed helpers used by retriever.js
-        queryVectorCollection: async () => [],
-        rerankDocuments: async (_q, docs) => docs,
-        insertVectorItems: async () => ({}),
-        deleteVectorItems: async () => ({}),
-        purgeVectorCollection: async () => ({}),
-    }),
-);
+const extensionSettingsMock = {
+    get memory_graph() {
+        return {
+            ...defaultSettings,
+            nodeTypeSchema: getDefaultNodeTypeSchema(),
+            ...(testHolder.settings || {}),
+        };
+    },
+    set memory_graph(value) {
+        testHolder.settings = value;
+    },
+};
 
-// ---------------------------------------------------------------------------
-// Mock: ./character-overrides.js — bypass the global `extension_settings`
-// dance. Tests inject settings via `testHolder.settings`; we return that
-// when set, otherwise fall through to the caller-supplied base settings.
-// main.js destructures more names than read-api.js does; the unused ones are
-// stubbed to identity / null so the namespace import succeeds.
-// ---------------------------------------------------------------------------
-jest.unstable_mockModule(
-    '../../public/scripts/extensions/memory-graph/character-overrides.js',
-    () => ({
-        configure: () => {},
-        getCurrentAvatar: () => '',
-        getCharacterByAvatar: () => null,
-        getCharacterIndexByAvatar: () => -1,
-        getCharacterDisplayNameByAvatar: () => '',
-        getCharacterExtensionDataByAvatar: () => ({}),
-        getCharacterSchemaOverrideByAvatar: () => null,
-        getCharacterAdvancedOverrideByAvatar: () => null,
-        getEffectiveAdvancedSettings: (_context, baseSettings) => testHolder.settings || baseSettings || {},
-        getEffectiveSettings: (_context, baseSettings) => testHolder.settings || baseSettings || {},
-        getEffectiveNodeTypeSchema: (_context, _settings) => {
-            // Prefer the test holder; fall through to whatever settings the
-            // caller resolved (real getSettings() backing extension_settings).
-            const s = testHolder.settings || _settings;
-            return Array.isArray(s?.nodeTypeSchema) ? s.nodeTypeSchema : [];
+const stateErrors = await loadStateErrorsApi();
+const jqueryEnv = installDomReadyJQuery();
+
+const mockLukerContext = {
+    extensionSettings: extensionSettingsMock,
+    stateErrors,
+    constants: {
+        promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+        promptTypes: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+        wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        unset: Symbol('UNSET_VALUE'),
+    },
+    resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'avatar.png', file_name: 'chat' }),
+    saveSettings: () => Promise.resolve({ ok: true, status: 'saved' }),
+    saveSettingsDebounced: () => {},
+    download: () => {},
+    getFileText: () => Promise.resolve(''),
+    getStringHash: () => '',
+    escapeHtml: (s) => String(s || ''),
+    worldInfoEntry: {
+        template: () => ({}),
+        setGlobalSelection: async () => false,
+    },
+    connectionProfiles: {
+        list: () => [],
+        embedding: {
+            getById: () => testHolder.vectorProfile,
+            upsert: () => null,
         },
-        getSchemaScopeInfo: () => ({ avatar: '', characterName: '', hasOverride: false, effectiveSchema: [] }),
-        getAdvancedScopeInfo: () => ({ avatar: '', characterName: '', hasOverride: false, effectiveSettings: {} }),
-        persistCharacterSchemaOverride: async () => {},
-        removeCharacterSchemaOverride: async () => {},
-        persistCharacterAdvancedOverride: async () => {},
-        persistCharacterAdvancedOverridePatch: async () => {},
-        removeCharacterAdvancedOverride: async () => {},
-    }),
-);
+        rerank: {
+            getById: () => null,
+            upsert: () => null,
+        },
+    },
+    embeddingService: {
+        query: async () => ({ metadata: testHolder.vectorHits || [] }),
+        rerank: async () => [],
+        insert: async () => ({}),
+        deleteByHashes: async () => ({}),
+        purgeCollection: async () => ({}),
+        listHashes: async () => [],
+    },
+    regex: {
+        SCRIPT_TYPES: {},
+        placement: { USER_INPUT: 1, AI_OUTPUT: 2 },
+        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {}, unregister: () => {} }),
+        registerRegexProvider: () => ({ refresh: () => {}, unregister: () => {} }),
+        getScripts: () => [],
+        getScriptsByType: () => [],
+    },
+    addLocaleData: () => {},
+    translate: (k) => String(k ?? ''),
+    getCurrentLocale: () => 'en-US',
+    registerExtensionApi: () => {},
+    getExtensionApi: () => null,
+    resolveTaskAi: createTestResolveTaskAi(() => mockLukerContext),
+    eventSource: { on: () => {}, off: () => {}, removeListener: () => {}, emit: () => {} },
+    eventTypes: {},
+    lib: {
+        showdown: { Converter: class { makeHtml(t) { return String(t || ''); } } },
+        DOMPurify: { sanitize: (h) => h },
+    },
+};
 
-// ---------------------------------------------------------------------------
-// Lazy SUT imports (mocks have to be registered before the real module loads)
-// ---------------------------------------------------------------------------
+const prevLukerContext = globalThis.lukerContext;
+const browserEnv = installBrowserModuleContext(mockLukerContext);
+globalThis.lukerContext = mockLukerContext;
+
 let getMemoryGraphReadApi;
 let __recordInjectedNodeIds;
 let getMemoryGraphInjectionStateReexport;
 
-beforeEach(async () => {
-    if (!getMemoryGraphReadApi) {
-        const readApi = await import('../../public/scripts/extensions/memory-graph/read-api.js');
-        getMemoryGraphReadApi = readApi.getMemoryGraphReadApi;
-        getMemoryGraphInjectionStateReexport = readApi.getMemoryGraphInjectionState;
-        const extApi = await import('../../public/scripts/extensions/memory-graph/external-api.js');
-        __recordInjectedNodeIds = extApi.__recordInjectedNodeIds;
+beforeAll(async () => {
+    const mainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
+    const advMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
+    const overridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
+    const readApi = await import('../../public/scripts/extensions/memory-graph/read-api.js');
+    const extApi = await import('../../public/scripts/extensions/memory-graph/external-api.js');
+    defaultSettings = mainMod.defaultSettings;
+    getDefaultNodeTypeSchema = mainMod.getDefaultNodeTypeSchema;
+    overridesMod.configure({
+        MODULE_NAME: 'memory_graph',
+        defaultSettings: mainMod.defaultSettings,
+        normalizeNodeTypeSchema: mainMod.normalizeNodeTypeSchema,
+        normalizeAdvancedSettings: advMod.normalizeAdvancedSettings,
+        getSettings: mainMod.getSettings,
+    });
+    getMemoryGraphReadApi = readApi.getMemoryGraphReadApi;
+    getMemoryGraphInjectionStateReexport = readApi.getMemoryGraphInjectionState;
+    __recordInjectedNodeIds = extApi.__recordInjectedNodeIds;
+});
+
+afterAll(() => {
+    browserEnv.restore();
+    jqueryEnv.restore();
+    if (prevLukerContext === undefined) {
+        delete globalThis.lukerContext;
+    } else {
+        globalThis.lukerContext = prevLukerContext;
     }
+});
+
+beforeEach(() => {
     // Wipe injection state between tests so visibleIds do not leak.
     __recordInjectedNodeIds({});
     testHolder.vectorProfile = null;

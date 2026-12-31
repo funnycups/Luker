@@ -1,15 +1,12 @@
 // tests/orchestrator/custom-tool-bridge-st.test.js
 //
-// ST's ToolManager is mocked here on purpose: the production
-// `public/scripts/tool-calling.js` ToolManager is bound to the
-// SillyTavern browser shell (it registers UI handlers, talks to the
-// chat/completions middleware, owns generation lifecycle). It cannot
-// be instantiated under Node — the contract under test is "does
-// register-custom-tool's BRIDGE plumbing wrap whatever ToolManager
-// surfaces?", not "does ToolManager itself work" (that is e2e turf).
-// End-to-end coverage of the real bridge → real ToolManager → real
-// generation lives in `tests/e2e/orchestrator/`.
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+// `register-custom-tool.js` reads `Luker.getContext().ToolManager` at bridge
+// and dispatch time. Provide an explicit `ToolManager` boundary double via
+// `installBrowserModuleContext` so the real custom-tool registry and loop-tools
+// execution layer run without module-level host mocks.
+import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import yaml from 'yaml';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
 const mockTools = [
     { name: 'GenerateImage', description: 'SD', parameters: { type: 'object', properties: { prompt: { type: 'string' } } } },
@@ -17,45 +14,53 @@ const mockTools = [
 ];
 const mockInvoke = jest.fn(async (name, params) => JSON.stringify({ called: name, params }));
 
-// register-custom-tool.js reads `Luker.getContext().ToolManager`
-// (post upstream 571c529c2). Surface the same mock via the shim so the
-// bridge resolves the live tool registry.
 const mockToolManager = {
     get tools() { return mockTools; },
     invokeFunctionTool: mockInvoke,
 };
-globalThis.Luker = {
-    getContext: () => ({
+
+let browserEnv;
+let bridgeSillyTavernTool;
+let unbridgeSillyTavernTool;
+let listAvailableSillyTavernTools;
+let rehydrateBridgedSillyTavernTools;
+let listExtensionTools;
+let unregisterOrchestrationTool;
+let executeLoopTool;
+let getEnabledToolSchemas;
+
+function clearExtensionTools() {
+    if (typeof listExtensionTools !== 'function') return;
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
+
+beforeAll(async () => {
+    browserEnv = installBrowserModuleContext({
         ToolManager: mockToolManager,
         constants: {
             promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
             wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
         },
-        lib: {
-            yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-        },
-    }),
-};
+        extensionSettings: { orchestrator: {} },
+        lib: { yaml },
+    });
+    ({
+        bridgeSillyTavernTool,
+        unbridgeSillyTavernTool,
+        listAvailableSillyTavernTools,
+        rehydrateBridgedSillyTavernTools,
+        listExtensionTools,
+        unregisterOrchestrationTool,
+    } = await import('../../public/scripts/extensions/orchestrator/register-custom-tool.js'));
+    ({ executeLoopTool, getEnabledToolSchemas } = await import('../../public/scripts/extensions/orchestrator/loop-tools.js'));
+});
 
-jest.unstable_mockModule('../../public/scripts/tool-calling.js', () => ({
-    ToolManager: mockToolManager,
-}));
-
-const {
-    bridgeSillyTavernTool,
-    unbridgeSillyTavernTool,
-    listAvailableSillyTavernTools,
-    rehydrateBridgedSillyTavernTools,
-    listExtensionTools,
-    unregisterOrchestrationTool,
-} = await import('../../public/scripts/extensions/orchestrator/register-custom-tool.js');
-const { executeLoopTool, getEnabledToolSchemas } = await import('../../public/scripts/extensions/orchestrator/loop-tools.js');
-
-function clearExtensionTools() {
-    for (const tool of listExtensionTools()) {
-        unregisterOrchestrationTool(tool.name);
-    }
-}
+afterAll(() => {
+    clearExtensionTools();
+    browserEnv?.restore();
+});
 
 describe('ST bridge', () => {
     beforeEach(() => {

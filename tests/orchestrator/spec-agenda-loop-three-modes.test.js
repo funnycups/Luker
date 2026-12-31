@@ -35,26 +35,9 @@
 // scope per mode), the dispatcher's mode-selection contract is fully
 // covered without spinning a browser.
 
-import { describe, test, expect, jest, beforeAll, afterAll } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterAll } from '@jest/globals';
 import yaml from 'yaml';
 import { installBrowserModuleContext } from '../util/browser-module-context.js';
-
-// `agenda-profile.js` transitively imports `connection-manager/profile-resolver.js`
-// which pulls in `public/script.js` + `public/scripts/openai.js` + textgen
-// settings — those eagerly touch `document` at module load and fail under
-// node. Mock the resolver at the same shim we use elsewhere in this suite
-// (see `get-effective-profile-presets.test.js`).
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/agent-resolution.js', () => ({
-    buildAgentApiRoutingPromptData: () => ({}),
-    buildAgentPromptPresetRoutingPromptData: () => ({}),
-    getPresetApiPresetName: () => '',
-    getPresetPromptPresetName: () => '',
-    renderConnectionProfileOptions: () => '',
-    resolveAgentToolFlags: (override) => override || null,
-    resolveOrchestrationRuntimeWorldInfo: () => null,
-    sanitizeConnectionProfileName: (v) => String(v || ''),
-    sanitizePromptPresetName: (v) => String(v || ''),
-}));
 
 let createFactoryPresetForMode;
 let ORCH_EXECUTION_MODE_AGENDA;
@@ -75,6 +58,9 @@ beforeAll(async () => {
             promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
             wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
         },
+        extensionSettings: { orchestrator: {} },
+        connectionProfiles: { list: () => [] },
+        skills: { list: async () => [] },
         lib: { yaml },
     });
     ({

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { fileURLToPath } from 'node:url';
-import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -21,25 +20,7 @@ import {
     revertChanges,
 } from '../../public/scripts/extensions/workbench/model/modules.js';
 
-installDomReadyJQuery();
-
-const EXT = fileURLToPath(new URL('../../public/scripts/extensions/', import.meta.url));
-const POPUP_MOD = fileURLToPath(new URL('../../public/scripts/popup.js', import.meta.url));
-
-// Mock only UI workspace / popup / connection-resolver boundary modules so real
-// orchestrator + memory-graph settings, quick-tiers, stores, and APIs run live.
-jest.unstable_mockModule(`${EXT}orchestrator/lens/index.js`, () => ({
-    createOrchWorkspace: () => ({ id: 'orch', title: 'Orchestration', mount: () => ({ destroy() {} }) }),
-}));
-jest.unstable_mockModule(`${EXT}connection-manager/profile-resolver.js`, () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-jest.unstable_mockModule(POPUP_MOD, () => ({
-    Popup: class {},
-    callGenericPopup: async () => null,
-    POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 100 },
-    POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 },
-}));
+const jqueryEnv = installDomReadyJQuery();
 
 const extensionRegistry = createExtensionRegistry();
 const eventListeners = new Map();
@@ -147,7 +128,12 @@ const activeCtx = {
     },
 };
 
-installBrowserModuleContext(() => activeCtx);
+const browserEnv = installBrowserModuleContext(() => activeCtx);
+
+afterAll(() => {
+    browserEnv.restore();
+    jqueryEnv.restore();
+});
 
 const mgMainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
 const mgAdvMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');

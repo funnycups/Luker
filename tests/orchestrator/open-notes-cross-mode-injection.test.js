@@ -22,11 +22,12 @@
 // contract: only upstream LLM API is legitimately mocked; adapters /
 // registry / handlers run real).
 
-import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import yaml from 'yaml';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
-// ─── Ambient ST globals (same shape as skill-resolution-runtime-plumbing.test.js) ──
-const __sillyTavernSettings = {
+const extensionSettings = {
     orchestrator: {
         agendaPlannerMaxRounds: 4,
         agendaMaxConcurrentAgents: 2,
@@ -34,88 +35,33 @@ const __sillyTavernSettings = {
         nodeIterationMaxRounds: 3,
     },
 };
-globalThis.Luker = {
-    __settings: __sillyTavernSettings,
-    getContext: () => ({
-        constants: {
-            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-        },
-        lib: {
-            yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-        },
-        extensionSettings: __sillyTavernSettings,
-        resolveTaskAi: createTestResolveTaskAi(),
-    }),
-};
 
-jest.unstable_mockModule('../../public/lib.js', () => ({
-    Popper: {},
-    lodash: {},
-    yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-    default: {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: __sillyTavernSettings,
-    getContext: () => ({}),
-    writeExtensionField: () => {},
-    UNSET_VALUE: Symbol('unset'),
-}));
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    saveSettingsDebounced: () => {},
-    saveSettings: async () => {},
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1 },
-    substituteParams: (s) => s,
-    chat_metadata: {},
-    this_chid: 0,
-    characters: [],
-    getRequestHeaders: () => ({}),
-}));
-
-jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-    world_info_position: { before: 0, after: 1 },
-    wi_anchor_position: {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-
-// ─── LLM stub — captures taskMessages so we can assert the system
-//     prompt carries the Open Notes block ────────────────────────────────
 const capturedCalls = [];
+const llmResponses = [];
 
-const realToolCalling = await import('../../public/scripts/lib/iter-tool-calling.js');
-
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/tool-calling.js', () => ({
-    ...realToolCalling,
-    requestToolTurn: async (_ctx, _settings, opts) => {
-        const isSingle = Boolean(opts?.requiredFunctionName);
-        capturedCalls.push({ path: isSingle ? 'single' : 'multi', taskMessages: opts?.taskMessages || [] });
-        if (llmResponses.length === 0) throw new Error('requestToolTurn stub exhausted');
-        const next = llmResponses.shift();
-        if (isSingle && !Array.isArray(next?.toolCalls)) {
-            return {
-                assistantText: '',
-                reasoning: '',
-                toolCalls: [{ id: 'tc_single', name: opts.requiredFunctionName, args: next }],
-            };
-        }
-        return next;
-    },
-}));
-
-// Skip real skill resolution (irrelevant to this contract; loading it
-// pulls in more of the extensions surface than we need to stub).
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/skill-resolution.js', () => ({
-    buildSkillRuntimeContext: () => ({}),
-    resolveAgentVisibleSkills: async () => [],
-    buildAvailableSkillsBlock: () => '',
-    invalidateSkillInventory: () => {},
-}));
+function makeLlmContext(extra = {}) {
+    return {
+        extensionSettings,
+        chatCompletionSettings: {},
+        presets: { list: () => [] },
+        ...extra,
+        generateTask: async (opts) => {
+            const requiredFn = opts?.functionCallOptions?.requiredFunctionName || '';
+            const isSingle = Boolean(requiredFn);
+            capturedCalls.push({ path: isSingle ? 'single' : 'multi', taskMessages: opts?.taskMessages || [] });
+            if (llmResponses.length === 0) throw new Error('generateTask stub exhausted');
+            const next = llmResponses.shift();
+            if (isSingle && !Array.isArray(next?.toolCalls)) {
+                return {
+                    assistantText: '',
+                    reasoning: '',
+                    toolCalls: [{ id: 'tc_single', name: requiredFn, args: next }],
+                };
+            }
+            return next;
+        },
+    };
+}
 
 // Notes adapter that returns a fixed list of open + closed entries. The
 // production `attachNotesFloorState` opens a floor-state instance from
@@ -125,7 +71,7 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/skill-res
 // field is already set). This mirrors how loop-tools-note.test.js
 // stubs the adapter.
 function makeNotesContext() {
-    return {
+    return makeLlmContext({
         __floorStateForNotes: {
             listAcrossFloors: async () => ([
                 { id: 'note_alpha', text: 'planted foreshadowing about the storm', status: 'open' },
@@ -140,18 +86,32 @@ function makeNotesContext() {
             { id: 'note_alpha', text: 'planted foreshadowing about the storm' },
             { id: 'note_beta', text: 'promise: reunion by chapter 5' },
         ],
-    };
+    });
 }
 
-const llmResponses = [];
-
+let browserEnv;
 let runAgendaPlannerStep;
 let runAgendaTextAgent;
 let runWorkerNode;
 
 beforeAll(async () => {
+    browserEnv = installBrowserModuleContext({
+        constants: {
+            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        },
+        lib: { yaml },
+        extensionSettings,
+        connectionProfiles: { list: () => [] },
+        skills: { list: async () => [] },
+        resolveTaskAi: createTestResolveTaskAi(),
+    });
     ({ runAgendaPlannerStep, runAgendaTextAgent } = await import('../../public/scripts/extensions/orchestrator/agenda-runtime.js'));
     ({ runWorkerNode } = await import('../../public/scripts/extensions/orchestrator/spec-runtime.js'));
+});
+
+afterAll(() => {
+    browserEnv?.restore();
 });
 
 beforeEach(() => {
@@ -253,11 +213,11 @@ describe('agenda mode: Open Notes reach planner + agent (single-round path)', ()
         };
         llmResponses.push({ text: 'writer output' });
 
-        const emptyCtx = {
+        const emptyCtx = makeLlmContext({
             __floorStateForNotes: {
                 listAcrossFloors: async () => ([]),
             },
-        };
+        });
 
         await runAgendaTextAgent(
             emptyCtx,
@@ -307,7 +267,7 @@ describe('spec mode: Open Notes reach every worker node', () => {
         });
 
         await runWorkerNode(
-            {},
+            makeLlmContext(),
             { signal: new AbortController().signal },
             nodeSpec,
             preset,
@@ -367,7 +327,7 @@ describe('spec mode: Open Notes reach every worker node', () => {
         });
 
         await runWorkerNode(
-            {},
+            makeLlmContext(),
             { signal: new AbortController().signal },
             nodeSpec,
             preset,

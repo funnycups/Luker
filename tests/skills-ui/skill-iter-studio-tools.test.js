@@ -2,36 +2,17 @@
 // Copyright (C) 2026 FunnyCups
 
 /**
- * iter-studio skills catalog + system prompt augmentation.
- *
- * Two source modules under test:
- *
- *   public/scripts/iteration-library/tools/skill-iter-studio.js
- *     - SKILL_ITER_STUDIO_TOOL_DEFS: tool catalog spliced into studio.js
- *     - isSkillIterStudioTool / SKILL_ITER_STUDIO_TOOL_NAMES
- *     - runSkillIterStudioTool dispatcher
- *     - applyFrontmatterPatch (pure helper)
- *
- *   public/scripts/extensions/orchestrator/skill-iter-studio-prompt.js
- *     - augmentIterStudioPromptWithSkills
- *     - detectLongSystemPromptAgents + formatSkillsAugmentation
- *
- * Both modules import via the public/lib.js facade (for yaml) and
- * skillsApi (the REST transport wrapper). We mock both at the module
- * boundary with jest.unstable_mockModule and exercise each handler's
- * happy path + at least one error branch.
+ * iter-studio skills catalog (`public/scripts/iteration-library/tools/skill-iter-studio.js`):
+ *   - SKILL_ITER_STUDIO_TOOL_DEFS: tool catalog spliced into studio.js
+ *   - isSkillIterStudioTool / SKILL_ITER_STUDIO_TOOL_NAMES
+ *   - runSkillIterStudioTool dispatcher
+ *   - applyFrontmatterPatch / buildSkillVisibilityChange / commitApprovedSkillProposal
  */
 
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { afterAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
-// ── Module-boundary mocks ────────────────────────────────────────────────
-// skill-iter-studio.js resolves both `skills` and `lib.yaml` from
-// `SillyTavern.getContext()` lazily (per-call, via getSkillsApi() /
-// getYaml() inside each handler — iter-lib convention to avoid capturing
-// ctx at module load before the host is ready). Install a SillyTavern
-// stub BEFORE the dynamic import so every per-call resolve hits a working
-// bag.
 const mockSkillsApi = {
     list: jest.fn(),
     get: jest.fn(),
@@ -45,21 +26,11 @@ const mockSkillsApi = {
     moveScope: jest.fn(),
     delete: jest.fn(),
 };
-globalThis.Luker = {
-    getContext: () => ({
-        skills: mockSkillsApi,
-        lib: { yaml: { parse: parseYaml, stringify: stringifyYaml } },
-    }),
-};
 
-// skill-resolution.js: prompt augmentation calls resolveAgentVisibleSkills.
-const mockResolve = jest.fn();
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/skill-resolution.js', () => ({
-    resolveAgentVisibleSkills: mockResolve,
-    buildSkillRuntimeContext: () => ({}),
-    invalidateSkillInventory: () => {},
-    buildAvailableSkillsBlock: () => '',
-}));
+const browserEnv = installBrowserModuleContext({
+    skills: mockSkillsApi,
+    lib: { yaml: { parse: parseYaml, stringify: stringifyYaml } },
+});
 
 const {
     SKILL_ITER_STUDIO_TOOL_DEFS,
@@ -71,9 +42,12 @@ const {
     commitApprovedSkillProposal,
 } = await import('../../public/scripts/iteration-library/tools/skill-iter-studio.js');
 
+afterAll(() => {
+    browserEnv.restore();
+});
+
 beforeEach(() => {
     for (const fn of Object.values(mockSkillsApi)) fn.mockReset();
-    mockResolve.mockReset();
 });
 
 // ── Tool catalog shape ───────────────────────────────────────────────────

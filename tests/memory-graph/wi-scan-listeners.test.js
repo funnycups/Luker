@@ -14,7 +14,7 @@
  *       runtime focusPacket changes.
  */
 
-import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
@@ -24,6 +24,7 @@ import {
 } from '../util/browser-module-context.js';
 
 const jqueryEnv = installDomReadyJQuery();
+const prevToastr = globalThis.toastr;
 globalThis.toastr = {
     info: () => null,
     success: () => null,
@@ -92,9 +93,13 @@ const baseLukerContext = {
     stateErrors,
     registerCardBindingSlot: () => {},
     regex: {
+        SCRIPT_TYPES: {},
+        placement: { USER_INPUT: 1, AI_OUTPUT: 2 },
         getScripts: () => [],
+        getScriptsByType: () => [],
         saveScripts: () => {},
-        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {} }),
+        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {}, unregister: () => {} }),
+        registerRegexProvider: () => ({ refresh: () => {}, unregister: () => {} }),
     },
     getExtensionApi: extensionRegistry.getExtensionApi,
     registerExtensionApi: extensionRegistry.registerExtensionApi,
@@ -109,31 +114,24 @@ const baseLukerContext = {
 };
 
 let activeLukerContext = baseLukerContext;
-installBrowserModuleContext(() => activeLukerContext);
+const prevLukerContext = globalThis.lukerContext;
+const browserEnv = installBrowserModuleContext(() => activeLukerContext);
 globalThis.lukerContext = baseLukerContext;
 
-jest.unstable_mockModule('../../public/lib.js', async () => {
-    const { default: lodash } = await import('lodash');
-    return {
-        lodash,
-        showdown: { Converter: class { makeHtml(t) { return String(t || ''); } } },
-        DOMPurify: { sanitize: (h) => h },
-    };
+afterAll(() => {
+    browserEnv.restore();
+    jqueryEnv.restore();
+    if (prevLukerContext === undefined) {
+        delete globalThis.lukerContext;
+    } else {
+        globalThis.lukerContext = prevLukerContext;
+    }
+    if (prevToastr === undefined) {
+        delete globalThis.toastr;
+    } else {
+        globalThis.toastr = prevToastr;
+    }
 });
-jest.unstable_mockModule('../../public/scripts/request-compression.js', () => ({
-    compressRequest: async (r) => r,
-}));
-jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    Popup: class { constructor() {} show() { return Promise.resolve(); } },
-    POPUP_TYPE: { DISPLAY: 0, INPUT: 1, CONFIRM: 2 },
-    POPUP_RESULT: { CANCELLED: 0, AFFIRMATIVE: 1 },
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/lens/index.js', () => ({
-    initMemoryLens: () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/settings-def.js', () => ({
-    mountMemorySettings: () => {},
-}));
 
 let resetFloorStateInstance;
 let ensureMemoryStoreLoaded;

@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
+import yaml from 'yaml';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
+
+let browserEnv;
+beforeAll(() => {
+    browserEnv = installBrowserModuleContext({
+        translate: (s) => String(s ?? ''),
+        saveSettings: async () => {},
+        constants: {
+            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+            unset: Symbol('unset'),
+        },
+        extensionSettings: { orchestrator: {} },
+        lib: { yaml },
+    });
+});
+
+afterAll(() => {
+    browserEnv?.restore();
+});
 
 describe('default-custom-tools', () => {
     /**
@@ -27,45 +48,6 @@ describe('default-custom-tools', () => {
      *         in director's takeover-handler timing)
      */
 
-
-    // Match the scaffolding in custom-tool-sanitize.test.js — the sibling
-    // sanitizers we need to drive (sanitizeSpec / Agenda / Director) pull
-    // the browser-only `public/lib.js` chain at module-eval time. Mock the
-    // hot loaders so module init succeeds in the Node test runner.
-    globalThis.Luker = {
-        getContext: () => ({
-            constants: {
-                promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-                wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-            },
-            lib: {
-                yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-            },
-        }),
-    };
-
-    jest.unstable_mockModule('../../public/lib.js', () => ({
-        Popper: {}, lodash: {}, yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) }, default: {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-        extension_settings: { orchestrator: {} }, getContext: () => ({}), writeExtensionField: () => {}, UNSET_VALUE: Symbol('unset'),
-    }));
-    jest.unstable_mockModule('../../public/script.js', () => ({
-        saveSettingsDebounced: () => {}, saveSettings: async () => {},
-        extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-        extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1 },
-        substituteParams: (s) => s, chat_metadata: {}, this_chid: 0, characters: [],
-        getRequestHeaders: () => ({}), saveCharacterDebounced: () => {}, menu_type: '',
-        eventSource: { on: () => {}, off: () => {}, emit: () => {} }, event_types: {},
-        getExtensionPromptByName: () => '', saveMetadata: async () => {},
-        getCurrentChatId: () => '', create_save: {}, name1: '',
-    }));
-    jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-        world_info_position: { before: 0, after: 1 }, wi_anchor_position: {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-        getChatCompletionConnectionProfiles: () => [],
-    }));
 
     let DEFAULT_CUSTOM_TOOLS;
     let seedDefaultCustomToolsIfNeeded;
@@ -219,21 +201,6 @@ describe('editable-spec-custom-tools', () => {
     // the editor draft is built and serialized back: the draft carries the
     // `seededDefaultCustomTools` flag, so `sanitizeSpec` does not seed the
     // default custom tools again.
-
-    globalThis.Luker = {
-        getContext: () => ({
-            translate: (s) => String(s ?? ''),
-            saveSettings: async () => {},
-            constants: {
-                promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-                wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
-                unset: Symbol('unset'),
-            },
-            lib: {
-                yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-            },
-        }),
-    };
 
     let sanitizeSpec;
     let serializeEditorSpec;

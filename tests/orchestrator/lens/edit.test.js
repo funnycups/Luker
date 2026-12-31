@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { beforeAll, describe, expect, jest, test } from '@jest/globals';
-import './_mocks/luker-zh.js';
+import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
+import yaml from 'yaml';
+import { installBrowserModuleContext } from '../../util/browser-module-context.js';
+
+let guardEnv;
+let browserEnv;
+
+beforeAll(async () => {
+    guardEnv = installBrowserModuleContext({});
+    await import('./_mocks/luker-zh.js');
+    const zhCtx = globalThis.Luker.getContext();
+    browserEnv = installBrowserModuleContext({
+        ...zhCtx,
+        lib: { yaml },
+    });
+});
+
+afterAll(() => {
+    browserEnv?.restore();
+    guardEnv?.restore();
+});
 
 describe('lens/edit', () => {
-    // SPDX-License-Identifier: AGPL-3.0-or-later
-
-
-    jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-        getChatCompletionConnectionProfiles: () => [],
-    }));
-
     let canHold;
     let getField;
     let setField;
@@ -101,7 +113,6 @@ describe('spec-profile-rollback', () => {
     });
     // Pure normalization contract. Application approve/rollback is exercised by
     // iterstudio/98 against the real mounted target and persisted card/settings.
-    globalThis.Luker = { getContext: () => ({ constants: { promptRoles: {}, wiPosition: {} } }) };
 
     test('normalizing an already-normalized preset map is lossless', () => {
         const once = sanitizePresetMap({

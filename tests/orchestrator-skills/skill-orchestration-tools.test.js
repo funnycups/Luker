@@ -1,13 +1,11 @@
 // tests/orchestrator-skills/skill-orchestration-tools.test.js
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import yaml from 'yaml';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
 /**
- * Unit tests for `skill-orchestration-tools.js`. The source captures
- * `skillsApi` at module-load via `Luker.getContext().skills` (post
- * upstream commit 571c529c2), so we install a `globalThis.Luker`
- * stub BEFORE the dynamic import. `registerOrchestrationTool` is mocked
- * via `jest.unstable_mockModule` so each call writes into a local
- * `registered` table the tests can inspect.
+ * Unit tests for `skill-orchestration-tools.js` against the real
+ * `register-custom-tool.js` Layer-2 extension tool registry.
  *
  * The execs require `ctx.__visibleSkillsForAgent` to be present — the
  * orchestrator runtimes (director / loop / spec / agenda) populate it
@@ -16,37 +14,59 @@ import { describe, test, expect, beforeEach, jest } from '@jest/globals';
  * inventory even if a stray dispatch path ever wires through.
  */
 
-const registered = {};
-
-jest.unstable_mockModule(
-    '../../public/scripts/extensions/orchestrator/register-custom-tool.js',
-    () => ({
-        registerOrchestrationTool: jest.fn((spec) => {
-            registered[spec.name] = spec;
-        }),
-        unregisterOrchestrationTool: jest.fn((name) => {
-            delete registered[name];
-        }),
-    }),
-);
-
 const skillsApi = {
     list: jest.fn(async () => []),
     readFile: jest.fn(async () => ({ content: 'body', totalLines: 1, sha256: 'a'.repeat(64) })),
     listFiles: jest.fn(async () => ({ files: [{ path: 'SKILL.md', size: 4, isBinary: false }] })),
 };
 
-globalThis.Luker = {
-    getContext: () => ({ skills: skillsApi }),
-};
+let browserEnv;
+let getExtensionRegistry;
+let listExtensionTools;
+let unregisterOrchestrationTool;
+let registerSkillOrchestrationTools;
+let unregisterSkillOrchestrationTools;
 
-const { registerSkillOrchestrationTools, unregisterSkillOrchestrationTools } = await import(
-    '../../public/scripts/extensions/orchestrator/skill-orchestration-tools.js'
-);
+function clearRegistry() {
+    if (typeof listExtensionTools !== 'function') return;
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
+
+function getRegistered(name) {
+    return getExtensionRegistry().get(name);
+}
+
+beforeAll(async () => {
+    browserEnv = installBrowserModuleContext({
+        skills: skillsApi,
+        constants: {
+            promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        },
+        extensionSettings: { orchestrator: {} },
+        lib: { yaml },
+    });
+    ({
+        getExtensionRegistry,
+        listExtensionTools,
+        unregisterOrchestrationTool,
+    } = await import('../../public/scripts/extensions/orchestrator/register-custom-tool.js'));
+    ({
+        registerSkillOrchestrationTools,
+        unregisterSkillOrchestrationTools,
+    } = await import('../../public/scripts/extensions/orchestrator/skill-orchestration-tools.js'));
+});
+
+afterAll(() => {
+    clearRegistry();
+    browserEnv?.restore();
+});
 
 describe('skill-orchestration-tools', () => {
     beforeEach(() => {
-        for (const k of Object.keys(registered)) delete registered[k];
+        clearRegistry();
         skillsApi.list.mockClear();
         skillsApi.readFile.mockClear();
         skillsApi.listFiles.mockClear();
@@ -54,16 +74,16 @@ describe('skill-orchestration-tools', () => {
     });
 
     test('registers skill_list / skill_read / skill_search via registerOrchestrationTool', () => {
-        expect(Object.keys(registered).sort()).toEqual(['skill_list', 'skill_read', 'skill_search']);
-        for (const t of Object.values(registered)) {
+        expect([...getExtensionRegistry().keys()].sort()).toEqual(['skill_list', 'skill_read', 'skill_search']);
+        for (const t of getExtensionRegistry().values()) {
             expect(t.mode).toBe('read');
             expect(typeof t.exec).toBe('function');
-            expect(typeof t.parameters).toBe('object');
+            expect(typeof t.schema?.function?.parameters).toBe('object');
         }
     });
 
     test('skill_list uses ctx.__visibleSkillsForAgent', async () => {
-        const result = await registered.skill_list.exec(
+        const result = await getRegistered('skill_list').exec(
             {},
             { __visibleSkillsForAgent: [{ name: 'only-this', description: 'x', metadata: {} }] },
         );
@@ -73,7 +93,7 @@ describe('skill-orchestration-tools', () => {
     });
 
     test('skill_list filters by query substring (case-insensitive)', async () => {
-        const result = await registered.skill_list.exec(
+        const result = await getRegistered('skill_list').exec(
             { query: 'CHAR' },
             { __visibleSkillsForAgent: [
                 { name: 'character-tools', description: 'd', metadata: {} },
@@ -85,20 +105,20 @@ describe('skill-orchestration-tools', () => {
     });
 
     test('skill_list rejects calls without __visibleSkillsForAgent', async () => {
-        await expect(registered.skill_list.exec({})).rejects.toThrow(/__visibleSkillsForAgent/);
-        await expect(registered.skill_list.exec({}, {})).rejects.toThrow(/__visibleSkillsForAgent/);
+        await expect(getRegistered('skill_list').exec({})).rejects.toThrow(/__visibleSkillsForAgent/);
+        await expect(getRegistered('skill_list').exec({}, {})).rejects.toThrow(/__visibleSkillsForAgent/);
         expect(skillsApi.list).not.toHaveBeenCalled();
     });
 
     test('skill_read rejects unknown name when visible set is provided', async () => {
-        await expect(registered.skill_read.exec(
+        await expect(getRegistered('skill_read').exec(
             { name: 'unknown' },
             { __visibleSkillsForAgent: [] },
         )).rejects.toThrow(/not visible/);
     });
 
     test('skill_read reads scoped via visible entry', async () => {
-        const result = await registered.skill_read.exec(
+        const result = await getRegistered('skill_read').exec(
             { name: 'foo-skill' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'preset', name: 'rp' } }] },
         );
@@ -108,7 +128,7 @@ describe('skill-orchestration-tools', () => {
     });
 
     test('skill_read rejects calls without __visibleSkillsForAgent', async () => {
-        await expect(registered.skill_read.exec({ name: 'foo-skill' })).rejects.toThrow(/__visibleSkillsForAgent/);
+        await expect(getRegistered('skill_read').exec({ name: 'foo-skill' })).rejects.toThrow(/__visibleSkillsForAgent/);
         expect(skillsApi.readFile).not.toHaveBeenCalled();
     });
 
@@ -123,7 +143,7 @@ describe('skill-orchestration-tools', () => {
             .mockResolvedValueOnce({ content: '茶杯在窗边\n手里端着茶杯', totalLines: 2, truncated: false })
             .mockResolvedValueOnce({ content: '使用方法\n端着茶杯前进', totalLines: 2, truncated: false });
 
-        const result = await registered.skill_search.exec(
+        const result = await getRegistered('skill_search').exec(
             { name: 'foo-skill', pattern: '茶杯' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'global' } }] },
         );
@@ -142,7 +162,7 @@ describe('skill-orchestration-tools', () => {
             content: '行一\n行二命中\n行三', totalLines: 3, truncated: false,
         });
 
-        const result = await registered.skill_search.exec(
+        const result = await getRegistered('skill_search').exec(
             { name: 'foo-skill', pattern: '命中', path: 'notes/extra.md' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'global' } }] },
         );
@@ -161,7 +181,7 @@ describe('skill-orchestration-tools', () => {
         });
         skillsApi.readFile.mockResolvedValueOnce({ content: 'body', totalLines: 1, truncated: false });
 
-        const result = await registered.skill_search.exec(
+        const result = await getRegistered('skill_search').exec(
             { name: 'foo-skill', pattern: '[bad' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'global' } }] },
         );
@@ -170,21 +190,21 @@ describe('skill-orchestration-tools', () => {
     });
 
     test('skill_search throws when pattern is missing', async () => {
-        await expect(registered.skill_search.exec(
+        await expect(getRegistered('skill_search').exec(
             { name: 'foo-skill' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'global' } }] },
         )).rejects.toThrow(/pattern/i);
     });
 
     test('skill_search throws when pattern is empty string', async () => {
-        await expect(registered.skill_search.exec(
+        await expect(getRegistered('skill_search').exec(
             { name: 'foo-skill', pattern: '' },
             { __visibleSkillsForAgent: [{ name: 'foo-skill', scope: { kind: 'global' } }] },
         )).rejects.toThrow(/pattern/i);
     });
 
     test('skill_search rejects calls without __visibleSkillsForAgent', async () => {
-        await expect(registered.skill_search.exec({ name: 'foo-skill', pattern: 'x' }))
+        await expect(getRegistered('skill_search').exec({ name: 'foo-skill', pattern: 'x' }))
             .rejects.toThrow(/__visibleSkillsForAgent/);
         expect(skillsApi.listFiles).not.toHaveBeenCalled();
         expect(skillsApi.readFile).not.toHaveBeenCalled();
@@ -192,6 +212,6 @@ describe('skill-orchestration-tools', () => {
 
     test('unregisterSkillOrchestrationTools removes the three entries', () => {
         unregisterSkillOrchestrationTools();
-        expect(Object.keys(registered)).toEqual([]);
+        expect([...getExtensionRegistry().keys()]).toEqual([]);
     });
 });

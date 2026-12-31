@@ -15,7 +15,7 @@
  * `tests/search-tools/entries-store.test.js`.
  */
 
-import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach, jest } from '@jest/globals';
+import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
 import {
     installBrowserModuleContext,
     installDomReadyJQuery,
@@ -47,12 +47,6 @@ afterEach(async () => {
 import {
     commitManagedEntries,
 } from '../../public/scripts/extensions/search-tools/persistence.js';
-
-// main.js transitively imports browser-only modules that touch `document` at
-// load time. Stub those edges so the module graph loads under node.
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: async () => [],
-}));
 
 const event_types = {
     CHAT_CHANGED: 'chat_id_changed',

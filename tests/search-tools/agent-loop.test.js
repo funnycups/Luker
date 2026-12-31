@@ -51,13 +51,6 @@ function makeLorebookContext() {
 const jqueryEnv = installDomReadyJQuery();
 const browserEnv = installBrowserModuleContext(() => makeLorebookContext().context);
 
-// main.js transitively imports browser-only modules (`profile-resolver.js` ->
-// `openai.js` -> `textgen-models.js`) that touch `document` at load time. Stub
-// that edge so the module graph loads under the node test environment.
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: async () => [],
-}));
-
 let mod;
 beforeAll(async () => {
     mod = await import('../../public/scripts/extensions/search-tools/main.js');

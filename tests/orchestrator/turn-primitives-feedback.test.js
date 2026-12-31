@@ -5,17 +5,6 @@ import yaml from 'yaml';
 import { installBrowserModuleContext } from '../util/browser-module-context.js';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/skill-resolution.js', () => ({
-    buildSkillRuntimeContext: () => ({}),
-    resolveAgentVisibleSkills: async () => [],
-    buildAvailableSkillsBlock: () => '',
-    invalidateSkillInventory: () => {},
-}));
-
 let runAgendaOrchestration;
 let runSpecOrchestration;
 let browserEnv;
@@ -36,6 +25,8 @@ beforeAll(async () => {
                 includeWorldInfo: false,
             },
         },
+        connectionProfiles: { list: () => [] },
+        skills: { list: async () => [] },
         lib: { yaml },
         resolveTaskAi: createTestResolveTaskAi(),
     });

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
@@ -11,6 +11,7 @@ const jqueryEnv = installDomReadyJQuery();
 
 const extensionSettingsMock = { memory_graph: {} };
 const toastrErrors = [];
+const prevToastr = globalThis.toastr;
 globalThis.toastr = {
     info: () => null,
     success: () => null,
@@ -75,9 +76,13 @@ const baseLukerContext = {
     stateErrors,
     registerCardBindingSlot: () => {},
     regex: {
+        SCRIPT_TYPES: {},
+        placement: { USER_INPUT: 1, AI_OUTPUT: 2 },
         getScripts: () => [],
+        getScriptsByType: () => [],
         saveScripts: () => {},
-        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {} }),
+        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {}, unregister: () => {} }),
+        registerRegexProvider: () => ({ refresh: () => {}, unregister: () => {} }),
     },
     getExtensionApi: extensionRegistry.getExtensionApi,
     registerExtensionApi: extensionRegistry.registerExtensionApi,
@@ -85,17 +90,24 @@ const baseLukerContext = {
     translate: (s) => String(s ?? ''),
     addLocaleData: () => {},
     getCurrentLocale: () => 'en-US',
+    lib: {
+        showdown: { Converter: class { makeHtml(t) { return String(t || ''); } } },
+        DOMPurify: { sanitize: (h) => h },
+    },
 };
 
 let activeLukerContext = baseLukerContext;
-installBrowserModuleContext(() => activeLukerContext);
+const browserEnv = installBrowserModuleContext(() => activeLukerContext);
 
-jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/lens/index.js', () => ({
-    initMemoryLens: () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/settings-def.js', () => ({
-    mountMemorySettings: () => {},
-}));
+afterAll(() => {
+    browserEnv.restore();
+    jqueryEnv.restore();
+    if (prevToastr === undefined) {
+        delete globalThis.toastr;
+    } else {
+        globalThis.toastr = prevToastr;
+    }
+});
 
 let getMemoryGraphReadApi;
 let formatNodeBrief;

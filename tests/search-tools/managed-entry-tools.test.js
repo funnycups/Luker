@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, beforeAll, afterAll } from '@jest/globals';
+import { beforeAll, afterAll, describe, expect, test } from '@jest/globals';
 import { installBrowserModuleContext, installDomReadyJQuery } from '../util/browser-module-context.js';
 
 // main.js captures `const __ctx = Luker.getContext()` and registers a DOM-ready
@@ -22,14 +22,6 @@ const browserEnv = installBrowserModuleContext({
     translate: (s) => String(s ?? ''),
     addLocaleData: () => {},
 });
-
-// main.js transitively pulls browser-only modules (`profile-resolver.js` ->
-// `script.js` / `openai.js` -> `textgen-models.js`) that touch `document` at
-// load time. Stub that edge so the module graph loads under the node test
-// environment.
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: async () => [],
-}));
 
 let mod;
 beforeAll(async () => {
