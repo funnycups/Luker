@@ -590,7 +590,7 @@ export async function importWorldInfo(owner, { originalName, rawContent, convert
 
     let worldContent;
     try {
-        worldContent = JSON.parse(fileContents);
+        worldContent = JSON.parse(String(fileContents).replace(/^\uFEFF/, ''));
     } catch {
         throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
     }
