@@ -631,6 +631,14 @@ export async function syncSavedCharacterBoundPreset({ name, previousBody, body }
     applyPresetBodyChangesToSettings(previousBody, body);
     syncOpenAIPresetControlsFromSettings();
     await syncOpenAIPresetUiAfterApply();
+    const activeEntry = snapshot.ghostValue
+        ? characterBoundPresetState.runtimeOptions.get(snapshot.ghostValue)
+        : null;
+    if (activeEntry) {
+        activeEntry.appliedBody = cloneAsJsonWire(
+            stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(oai_settings, { includeConnectionFields: false })),
+        );
+    }
     saveSettingsDebounced(0, { directSave: true });
     await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);
     await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: targetName });
@@ -7219,9 +7227,13 @@ function upsertCharacterBoundRuntimeOptions(character, presets, { preferredSelec
         const cached = previousBodies.get(value);
         const body = cached?.body && typeof cached.body === 'object' ? cached.body : {};
         const nextBody = stripOpenAIConnectionFieldsFromPreset(structuredClone(p.preset));
-        if (value === previousSelectedValue && cached?.body && !lodash.isEqual(cached.body, nextBody)) {
+        const slotBodyChanged = Boolean(cached?.body && !lodash.isEqual(cached.body, nextBody));
+        if (value === previousSelectedValue && slotBodyChanged) {
             selectedBodyChanged = true;
         }
+        const preservedAppliedBody = (!slotBodyChanged && cached?.appliedBody && typeof cached.appliedBody === 'object')
+            ? cached.appliedBody
+            : null;
         for (const key of Object.keys(body)) delete body[key];
         Object.assign(body, nextBody);
         const opt = document.createElement('option');
@@ -7232,7 +7244,11 @@ function upsertCharacterBoundRuntimeOptions(character, presets, { preferredSelec
             opt.selected = true;
         }
         optgroup.appendChild(opt);
-        characterBoundPresetState.runtimeOptions.set(value, { name, body });
+        characterBoundPresetState.runtimeOptions.set(value, {
+            name,
+            body,
+            ...(preservedAppliedBody ? { appliedBody: preservedAppliedBody } : {}),
+        });
     }
     if (optgroup.children.length === 0) {
         return { prepared: false, selectedValue: '', selectedRestored: false, selectedBodyChanged: false };
@@ -7475,10 +7491,13 @@ export function captureCharacterBoundSettingsSave(settings, owner = null) {
     const { character, id, name, slot } = resolved;
     const cached = characterBoundPresetState.runtimeOptions.get(ghost.ghostValue);
     if (!cached?.body) return null;
+    const nextBody = cloneAsJsonWire(stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(settings, { includeConnectionFields: false })));
+    const unchangedFromApplied = Boolean(cached.appliedBody && lodash.isEqual(nextBody, cached.appliedBody));
     return {
         character, id, name, ghostValue: ghost.ghostValue, cached, cacheIdentity: cardCacheLineage.capture(cached.body), bodyIdentity: cardBodyLineage.capture(slot.preset),
         before: cloneAsJsonWire(slot.preset),
-        body: cloneAsJsonWire(stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(settings, { includeConnectionFields: false }))),
+        body: nextBody,
+        unchangedFromApplied,
         owner: owner ? { source: structuredClone(owner.source) } : null,
     };
 }
@@ -7493,6 +7512,7 @@ export function refreshCharacterBoundPresetCache(target, body) {
         const live = cached.body;
         for (const key of Object.keys(live)) delete live[key];
         Object.assign(live, next);
+        cached.appliedBody = cloneAsJsonWire(body);
         cardCacheLineage.acknowledge(live, target.cacheIdentity);
     }
 }
@@ -7540,7 +7560,7 @@ export async function persistCapturedCharacterBoundSettings(target, { path, valu
 async function syncCharacterBoundPresetFromSettings(outcome = null) {
     if (outcome && Object.hasOwn(outcome, 'cardPresetSave')) {
         const captured = outcome.cardPresetSave;
-        if (captured && !captured.owner) {
+        if (captured && !captured.owner && !captured.unchangedFromApplied) {
             try { await persistCapturedCharacterBoundSettings(captured); } catch (error) { console.error('Failed to sync character-bound chat completion preset from settings', error); }
         }
         return;
@@ -9143,6 +9163,14 @@ function onSettingsPresetChange(event) {
                 }
 
                 await syncOpenAIPresetUiAfterApply();
+                if (requestedUsingCharacterBound) {
+                    const activeEntry = characterBoundPresetState.runtimeOptions.get(committedSelectValue);
+                    if (activeEntry) {
+                        activeEntry.appliedBody = cloneAsJsonWire(
+                            stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(oai_settings, { includeConnectionFields: false })),
+                        );
+                    }
+                }
                 saveSettingsDebounced(0, { directSave: true });
                 await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);
                 await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: requestedPresetName });
