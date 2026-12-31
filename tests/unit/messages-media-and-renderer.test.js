@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-
 import { MEDIA_DISPLAY, MEDIA_TYPE } from '../../public/scripts/constants.js';
 import {
     INITIAL_RENDER_WINDOW,
@@ -11,6 +10,7 @@ import {
     resolveShowMoreWithPendingRender,
     stepProgressiveBatch,
 } from '../../public/scripts/lib/chat-render-scheduler.js';
+import { wrapQuotedText } from '../../public/scripts/lib/message-quote-wrap.js';
 import {
     ensureMessageMediaIsArray,
 } from '../../public/scripts/messages/media-pipeline.js';
@@ -377,3 +377,73 @@ describe('progressive chat render scheduler pure helpers', () => {
         });
     });
 });
+
+describe('wrapQuotedText pure helper', () => {
+    test('wraps all six quote pairs on single lines while respecting nesting and line terminators', () => {
+        expect(wrapQuotedText('')).toBe('');
+        expect(wrapQuotedText('"')).toBe('"');
+        expect(wrapQuotedText('""')).toBe('<q>""</q>');
+
+        expect(wrapQuotedText(
+            'He said "hello", “world”, «bonjour», 「こんにちは」, 『さようなら』, and ＂fullwidth＂.',
+        )).toBe(
+            'He said <q>"hello"</q>, <q>“world”</q>, <q>«bonjour»</q>, <q>「こんにちは」</q>, <q>『さようなら』</q>, and <q>＂fullwidth＂</q>.',
+        );
+
+        // Nested quotes inside a closed outer quote pair stay unwrapped; unclosed outer quote leaves inner pair wrappable.
+        expect(wrapQuotedText('“He said "hi" to me”')).toBe('<q>“He said "hi" to me”</q>');
+        expect(wrapQuotedText('“He said "hi" to me')).toBe('“He said <q>"hi"</q> to me');
+        expect(wrapQuotedText('「甲「乙」丙」')).toBe('<q>「甲「乙」</q>丙」');
+
+        // Quotes never span across ECMAScript line terminators (\n, \r, \u2028, \u2029).
+        expect(wrapQuotedText('"line1\nline2"')).toBe('"line1\nline2"');
+        expect(wrapQuotedText('"line1\rline2"')).toBe('"line1\rline2"');
+        expect(wrapQuotedText('"line1\u2028line2"')).toBe('"line1\u2028line2"');
+        expect(wrapQuotedText('"line1\u2029line2"')).toBe('"line1\u2029line2"');
+        expect(wrapQuotedText('"unclosed\n"closed"')).toBe('"unclosed\n<q>"closed"</q>');
+    });
+
+    test('skips style tags (with or without attributes) and code fences/spans with matching fallback priority', () => {
+        expect(wrapQuotedText('<style>body { font-family: "Inter"; }</style> "outside"'))
+            .toBe('<style>body { font-family: "Inter"; }</style> <q>"outside"</q>');
+        expect(wrapQuotedText('<style type="text/css">body { content: "x"; }</style> "outside"'))
+            .toBe('<style type="text/css">body { content: "x"; }</style> <q>"outside"</q>');
+        expect(wrapQuotedText('<STYLE\n media="screen">body { content: "x"; }</STYLE > "outside"'))
+            .toBe('<STYLE\n media="screen">body { content: "x"; }</STYLE > <q>"outside"</q>');
+        expect(wrapQuotedText('<style/type="text/css">body { content: "x"; }</style> "outside"'))
+            .toBe('<style/type="text/css">body { content: "x"; }</style> <q>"outside"</q>');
+
+        // Non-style tags starting with "style" and unclosed <style> tags do not suppress later quotes.
+        expect(wrapQuotedText('<stylesheet>"inside"</stylesheet>')).toBe('<stylesheet><q>"inside"</q></stylesheet>');
+        expect(wrapQuotedText('<style-custom>"inside"</style-custom>')).toBe('<style-custom><q>"inside"</q></style-custom>');
+        expect(wrapQuotedText('<style>"unclosed"')).toBe('<style><q>"unclosed"</q>');
+
+        // Code fences and inline code spans protect quotes inside them.
+        expect(wrapQuotedText('```js\nconst s = "hello";\n``` "after"')).toBe('```js\nconst s = "hello";\n``` <q>"after"</q>');
+        expect(wrapQuotedText('~~~\nconst s = "hello";\n~~~ "after"')).toBe('~~~\nconst s = "hello";\n~~~ <q>"after"</q>');
+        expect(wrapQuotedText('``"hello"`` "after"')).toBe('``"hello"`` <q>"after"</q>');
+        expect(wrapQuotedText('`"hello"` "after"')).toBe('`"hello"` <q>"after"</q>');
+
+        // Unclosed triple backticks fall back to double/single backticks identically to left-to-right regex alternation.
+        expect(wrapQuotedText('```"hi"')).toBe('```<q>"hi"</q>');
+        expect(wrapQuotedText('```"hi"`')).toBe('```"hi"`');
+        expect(wrapQuotedText('```"hi"``')).toBe('```"hi"``');
+        expect(wrapQuotedText('`````"hi"')).toBe('`````<q>"hi"</q>');
+        expect(wrapQuotedText('`````"hi"`')).toBe('`````"hi"`');
+    });
+
+    test('handles 200,000 spaces and adversarial unclosed delimiters without quadratic backtracking', () => {
+        const spacesOnly = ' '.repeat(200_000);
+        expect(wrapQuotedText(spacesOnly)).toBe(spacesOnly);
+
+        const spacesWithQuote = ' '.repeat(200_000) + '"tail"';
+        expect(wrapQuotedText(spacesWithQuote).endsWith('<q>"tail"</q>')).toBe(true);
+
+        const unclosedQuotes = '\u201C'.repeat(50_000) + ' '.repeat(50_000);
+        expect(wrapQuotedText(unclosedQuotes)).toBe(unclosedQuotes);
+
+        const unclosedStyles = '<style type="text/css">'.repeat(20_000) + '"ok"';
+        expect(wrapQuotedText(unclosedStyles).endsWith('<q>"ok"</q>')).toBe(true);
+    });
+});
+
