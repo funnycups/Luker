@@ -90,6 +90,57 @@ export function setDnsResolutionOrder(cliArgs) {
  * @param {Record<string, any>} [options.deps]
  * @returns {{ preSetupTasks: () => Promise<void>, postSetupTasks: (result: import('./http-server.js').ServerStartupResult, serverStartup: ServerStartup) => Promise<void>, startServer: () => Promise<void>, exitProcess: () => Promise<void> }}
  */
+export async function configureOutboundNetworking({
+    cliArgs,
+    getConfigValueFn = getConfigValue,
+    getDockerPrivateRangesFn = getDockerPrivateRanges,
+    hasSystemProxyResolverFn = hasSystemProxyResolver,
+    createOsSystemProxyResolverFn = createOsSystemProxyResolver,
+    validateSupportedProxyUrlFn = validateSupportedProxyUrl,
+    initPrivateRequestFilterFn = initPrivateRequestFilter,
+    initRequestProxyFn = initRequestProxy,
+}) {
+    const trimmedSystemProxyFile = String(cliArgs.systemProxyFile || '').trim();
+    const trimmedSystemProxyUrl = String(cliArgs.systemProxyUrl || '').trim();
+    const hasValidExplicitProxy = Boolean(
+        cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.requestProxyUrl),
+    );
+    const hasValidStaticSystemProxy = Boolean(
+        !cliArgs.requestProxyEnabled && !trimmedSystemProxyFile && validateSupportedProxyUrlFn(trimmedSystemProxyUrl),
+    );
+    const hasHostSystemProxy = !cliArgs.requestProxyEnabled && (hasSystemProxyResolverFn() || Boolean(trimmedSystemProxyFile));
+    const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !trimmedSystemProxyUrl && !hasHostSystemProxy;
+    const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
+
+    const requestFilterOptions = {
+        listen: cliArgs.listen,
+        userAccounts: !!getConfigValueFn('enableUserAccounts', false, 'boolean'),
+        mode: getConfigValueFn('privateAddressWhitelist.mode', 'auto'),
+        privateAddressWhitelist: getConfigValueFn('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
+        dockerRanges: await getDockerPrivateRangesFn(),
+        logBlocked: !!getConfigValueFn('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
+        logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
+        allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
+        enableKeepAlive: cliArgs.enableKeepAlive,
+        requestProxyEnabled: Boolean(
+            hasValidExplicitProxy || hasValidStaticSystemProxy,
+        ),
+    };
+    const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
+
+    initRequestProxyFn({
+        enabled: cliArgs.requestProxyEnabled,
+        url: cliArgs.requestProxyUrl,
+        bypass: cliArgs.requestProxyBypass,
+        systemProxyFile: cliArgs.systemProxyFile,
+        systemProxyUrl: cliArgs.systemProxyUrl,
+        systemProxyBypass: cliArgs.systemProxyBypass,
+        osSystemProxyResolver,
+        enableKeepAlive: cliArgs.enableKeepAlive,
+        privateRequestFilterEnabled,
+    });
+}
+
 export function createServerLifecycle({
     app,
     cliArgs,
@@ -230,44 +281,15 @@ export function createServerLifecycle({
 
         // Configure private request filter and outbound proxy before any startup
         // network traffic (startup update checks, plugin auto-updates, etc.).
-        const trimmedSystemProxyFile = String(cliArgs.systemProxyFile || '').trim();
-        const trimmedSystemProxyUrl = String(cliArgs.systemProxyUrl || '').trim();
-        const hasValidExplicitProxy = Boolean(
-            cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.requestProxyUrl),
-        );
-        const hasValidStaticSystemProxy = Boolean(
-            !cliArgs.requestProxyEnabled && !trimmedSystemProxyFile && validateSupportedProxyUrlFn(trimmedSystemProxyUrl),
-        );
-        const hasHostSystemProxy = !cliArgs.requestProxyEnabled && (hasSystemProxyResolverFn() || Boolean(trimmedSystemProxyFile));
-        const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !trimmedSystemProxyUrl && !hasHostSystemProxy;
-        const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
-
-        const requestFilterOptions = {
-            listen: cliArgs.listen,
-            userAccounts: !!getConfigValueFn('enableUserAccounts', false, 'boolean'),
-            mode: getConfigValueFn('privateAddressWhitelist.mode', 'auto'),
-            privateAddressWhitelist: getConfigValueFn('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
-            dockerRanges: await getDockerPrivateRangesFn(),
-            logBlocked: !!getConfigValueFn('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
-            logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
-            allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
-            enableKeepAlive: cliArgs.enableKeepAlive,
-            requestProxyEnabled: Boolean(
-                hasValidExplicitProxy || hasValidStaticSystemProxy,
-            ),
-        };
-        const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
-
-        initRequestProxyFn({
-            enabled: cliArgs.requestProxyEnabled,
-            url: cliArgs.requestProxyUrl,
-            bypass: cliArgs.requestProxyBypass,
-            systemProxyFile: cliArgs.systemProxyFile,
-            systemProxyUrl: cliArgs.systemProxyUrl,
-            systemProxyBypass: cliArgs.systemProxyBypass,
-            osSystemProxyResolver,
-            enableKeepAlive: cliArgs.enableKeepAlive,
-            privateRequestFilterEnabled,
+        await configureOutboundNetworking({
+            cliArgs,
+            getConfigValueFn,
+            getDockerPrivateRangesFn,
+            hasSystemProxyResolverFn,
+            createOsSystemProxyResolverFn,
+            validateSupportedProxyUrlFn,
+            initPrivateRequestFilterFn,
+            initRequestProxyFn,
         });
 
         if (version.gitManageable) {

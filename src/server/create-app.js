@@ -129,7 +129,7 @@ export async function createServerApp({
 
     const corsEnabled = getConfigValue('cors.enabled', true, 'boolean');
     if (corsEnabled) {
-        const corsOrigin = getConfigValue('cors.origin', 'null');
+        const corsOrigin = getConfigValue('cors.origin', []);
         const corsMethods = getConfigValue('cors.methods', ['OPTIONS']);
         const corsAllowedHeaders = getConfigValue('cors.allowedHeaders', []);
         const corsExposedHeaders = getConfigValue('cors.exposedHeaders', []);

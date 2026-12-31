@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Buffer } from 'node:buffer';
+import dns from 'node:dns';
+import fs from 'node:fs';
 import http from 'node:http';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 
+import { router as minimaxRouter } from '../src/endpoints/minimax.js';
+import { SECRET_KEYS, SecretManager } from '../src/endpoints/secrets.js';
 import corsProxyMiddleware from '../src/middleware/corsProxy.js';
 import { downloadGeneratedImageBuffer, fetchGeneratedMediaResponse } from '../src/luker-dispatch/providers/sd/download-image.js';
 import initPrivateRequestFilter from '../src/private-request-filter.js';
 import initRequestProxy, { captureRequestProxyState, restoreRequestProxyState } from '../src/request-proxy.js';
-import { createServerLifecycle } from '../src/server/lifecycle.js';
+import { configureOutboundNetworking } from '../src/server/lifecycle.js';
 import { createOsSystemProxyResolver } from '../src/system-proxy.js';
 
 function listen(server) {
@@ -73,29 +79,171 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
         await closeServer(backendServer);
     });
 
-    function buildProxyApp({ poisonSpy = null } = {}) {
+    function buildProxyApp() {
         const app = express();
         app.use(express.json());
-        if (poisonSpy) {
-            app.use((req, res, next) => {
-                res.on('close', () => poisonSpy(res.locals.__idempotencyPoisoned));
-                next();
-            });
-        }
+        app.use((req, _res, next) => {
+            const overrideLocalAddr = req.headers['x-test-local-address'];
+            if (typeof overrideLocalAddr === 'string' && overrideLocalAddr) {
+                Object.defineProperty(req.socket, 'localAddress', {
+                    value: overrideLocalAddr,
+                    configurable: true,
+                });
+            }
+            next();
+        });
         app.use('/proxy/:url(*)', corsProxyMiddleware);
         return app;
     }
 
-    test('/proxy/ rejects circular requests to self across localhost and 127.0.0.1', async () => {
+    test('/proxy/ rejects circular requests across loopback variants even with spoofed Host headers, rejects non-http(s) protocols, and strips Authorization headers', async () => {
         const app = buildProxyApp();
         const appServer = http.createServer(app);
         const appPort = await listen(appServer);
         try {
-            const selfLoopback = await request(`http://127.0.0.1:${appPort}`)
-                .get(`/proxy/http://localhost:${appPort}/api/status`);
-            expect(selfLoopback.status).toBe(400);
-            expect(selfLoopback.text).toContain('Circular requests are not allowed');
+            const circularTargets = [
+                `http://localhost:${appPort}/api/status`,
+                `http://localhost.:${appPort}/api/status`,
+                `http://sub.localhost:${appPort}/api/status`,
+                `http://127.0.0.1:${appPort}/api/status`,
+                `http://127.0.0.2:${appPort}/api/status`,
+                `http://0.0.0.0:${appPort}/api/status`,
+                `http://[::1]:${appPort}/api/status`,
+                `http://[::]:${appPort}/api/status`,
+                `http://[::ffff:127.0.0.2]:${appPort}/api/status`,
+            ];
+            for (const target of circularTargets) {
+                const res = await request(`http://127.0.0.1:${appPort}`)
+                    .get(`/proxy/${target}`)
+                    .set('Host', 'spoofed.example:9999');
+                expect(res.status).toBe(400);
+                expect(res.text).toContain('Circular requests are not allowed');
+            }
+
+            for (const disallowedTarget of [
+                'data:text/plain,hello',
+                'file:///etc/passwd',
+                'ftp://example.com/resource',
+            ]) {
+                const res = await request(`http://127.0.0.1:${appPort}`)
+                    .get(`/proxy/${disallowedTarget}`);
+                expect(res.status).toBe(400);
+                expect(res.text).toContain('Only http and https URLs are allowed');
+            }
+
+            // Rejects targets pointing at the socket's own non-loopback localAddress on the listen port
+            const localAddrRes = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://192.168.1.10:${appPort}/api/status`)
+                .set('Host', 'spoofed.example:9999')
+                .set('x-test-local-address', '::ffff:192.168.1.10');
+            expect(localAddrRes.status).toBe(400);
+            expect(localAddrRes.text).toContain('Circular requests are not allowed');
+
+            // Forwarding to a distinct backend port strips Luker PAT Authorization, Cookie, and Proxy-Authorization
+            // while preserving third-party Bearer / Basic credentials unless Basic matches server Basic Auth.
+            const proxied = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${backendPort}/auth-check`)
+                .set('Authorization', 'Bearer lkr_secret_pat')
+                .set('Cookie', 'session=secret')
+                .set('Proxy-Authorization', 'Basic dXNlcjpwYXNz')
+                .set('X-Custom-Header', 'keep-me');
+            expect(proxied.status).toBe(200);
+            expect(backendHits).toHaveLength(1);
+            expect(backendHits[0].headers.authorization).toBeUndefined();
+            expect(backendHits[0].headers.cookie).toBeUndefined();
+            expect(backendHits[0].headers['proxy-authorization']).toBeUndefined();
+            expect(backendHits[0].headers['x-custom-header']).toBe('keep-me');
+
+            backendHits = [];
+            const externalBearerRes = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${backendPort}/third-party-api`)
+                .set('Authorization', 'Bearer sk-third-party-api-key');
+            expect(externalBearerRes.status).toBe(200);
+            expect(backendHits).toHaveLength(1);
+            expect(backendHits[0].headers.authorization).toBe('Bearer sk-third-party-api-key');
+
+            const prevCliArgs = globalThis.COMMAND_LINE_ARGS;
+            globalThis.COMMAND_LINE_ARGS = { ...(prevCliArgs || {}), basicAuthMode: true };
+            try {
+                backendHits = [];
+                const matchingServerBasic = Buffer.from('user:password', 'utf8').toString('base64');
+                const strippedBasicRes = await request(`http://127.0.0.1:${appPort}`)
+                    .get(`/proxy/http://127.0.0.1:${backendPort}/basic-self`)
+                    .set('Authorization', `Basic ${matchingServerBasic}`);
+                expect(strippedBasicRes.status).toBe(200);
+                expect(backendHits[0].headers.authorization).toBeUndefined();
+
+                backendHits = [];
+                const externalBasic = Buffer.from('ext-api-user:ext-api-secret', 'utf8').toString('base64');
+                const keptBasicRes = await request(`http://127.0.0.1:${appPort}`)
+                    .get(`/proxy/http://127.0.0.1:${backendPort}/basic-external`)
+                    .set('Authorization', `Basic ${externalBasic}`);
+                expect(keptBasicRes.status).toBe(200);
+                expect(backendHits[0].headers.authorization).toBe(`Basic ${externalBasic}`);
+            } finally {
+                globalThis.COMMAND_LINE_ARGS = prevCliArgs;
+            }
         } finally {
+            await closeServer(appServer);
+        }
+    });
+
+    test('/proxy/ manually validates every 3xx redirect hop against circular targets, non-http(s) schemes, cross-origin auth leaks, and redirect loops', async () => {
+        const app = buildProxyApp();
+        const appServer = http.createServer(app);
+        const appPort = await listen(appServer);
+
+        const redirectServer = http.createServer((req, res) => {
+            if (req.url === '/to-self') {
+                res.writeHead(302, { Location: `http://127.0.0.1:${appPort}/api/status` });
+                res.end();
+                return;
+            }
+            if (req.url === '/to-file') {
+                res.writeHead(302, { Location: 'file:///etc/passwd' });
+                res.end();
+                return;
+            }
+            if (req.url === '/to-cross-origin') {
+                res.writeHead(302, { Location: `http://127.0.0.1:${backendPort}/landed` });
+                res.end();
+                return;
+            }
+            if (req.url?.startsWith('/loop')) {
+                res.writeHead(302, { Location: '/loop-next' });
+                res.end();
+                return;
+            }
+            res.writeHead(404).end();
+        });
+        const redirectPort = await listen(redirectServer);
+
+        try {
+            const selfRedirect = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${redirectPort}/to-self`);
+            expect(selfRedirect.status).toBe(400);
+            expect(selfRedirect.text).toContain('Circular requests are not allowed');
+
+            const fileRedirect = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${redirectPort}/to-file`);
+            expect(fileRedirect.status).toBe(400);
+            expect(fileRedirect.text).toContain('Only http and https URLs are allowed');
+
+            backendHits = [];
+            const crossOriginRedirect = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${redirectPort}/to-cross-origin`)
+                .set('Authorization', 'Bearer sk-external-token');
+            expect(crossOriginRedirect.status).toBe(200);
+            expect(backendHits).toHaveLength(1);
+            expect(backendHits[0].url).toBe('/landed');
+            expect(backendHits[0].headers.authorization).toBeUndefined();
+
+            const loopRedirect = await request(`http://127.0.0.1:${appPort}`)
+                .get(`/proxy/http://127.0.0.1:${redirectPort}/loop`);
+            expect(loopRedirect.status).toBe(502);
+            expect(loopRedirect.text).toContain('Too many redirects');
+        } finally {
+            await closeServer(redirectServer);
             await closeServer(appServer);
         }
     });
@@ -374,8 +522,7 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
                 ['privateAddressWhitelist.log.allowedRequests', false],
                 ['privateAddressWhitelist.allowUnresolvedHosts', false],
             ]);
-            const lifecycle = createServerLifecycle({
-                app: { use: () => {}, _router: { stack: [] } },
+            await configureOutboundNetworking({
                 cliArgs: {
                     listen: listenOnNetwork,
                     requestProxyEnabled: false,
@@ -385,34 +532,11 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
                     systemProxyBypass: [],
                     enableKeepAlive: false,
                 },
-                dataRoot: '/tmp/luker-proxy-toggle-unused',
-                webpackMiddleware: { runWebpackCompiler: async () => {}, dispose: () => {} },
-                inFlightRequests: new Map(),
-                apply404Middleware: () => {},
-                deps: {
-                    getVersion: async () => ({ lukerVersion: '2.11.0', gitManageable: false }),
-                    runStartupUpdateCheck: async () => {},
-                    getUserDirectoriesList: async () => [],
-                    migrateGroupChatsMetadataFormat: async () => {},
-                    checkForNewContent: async () => {},
-                    migrateLegacyThemesForAllUsers: async () => {},
-                    migrateFlatSecrets: () => {},
-                    cleanUploads: () => {},
-                    migrateAccessLog: () => {},
-                    diskCache: { verify: async () => {}, dispose: () => {} },
-                    settingsInit: async () => {},
-                    statsInit: async () => {},
-                    initializeAllUserMetadata: async () => {},
-                    applyPendingSafeMode: async () => {},
-                    loadPlugins: async () => async () => {},
-                    getDockerPrivateRanges: async () => dockerRanges,
-                    hasSystemProxyResolver: () => false,
-                    createOsSystemProxyResolver: () => resolver,
-                    getConfigValue: (key, fallback) => (configMap.has(key) ? configMap.get(key) : fallback),
-                    processRef: { title: 'luker', on: () => {}, stderr: { write: () => {} } },
-                },
+                getDockerPrivateRangesFn: async () => dockerRanges,
+                hasSystemProxyResolverFn: () => false,
+                createOsSystemProxyResolverFn: () => resolver,
+                getConfigValueFn: (key, fallback) => (configMap.has(key) ? configMap.get(key) : fallback),
             });
-            await lifecycle.preSetupTasks();
         };
 
         try {
@@ -534,6 +658,261 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
         } finally {
             restoreRequestProxyState(proxySnapshot);
             await closeServer(proxyServer);
+        }
+    });
+
+    test('downloadGeneratedImageBuffer keeps privateAddressWhitelist enforced with per-request network_proxy and rejects PAC or forged proxies', async () => {
+        const providerEndpoint = 'https://api.image-provider.example/v1/images/generations';
+        const externalImgUrl = 'http://public-media.invalid/img.png';
+        const redirectToPrivateUrl = 'http://public-media.invalid/redirect-private';
+        const privateImgUrl = `http://127.0.0.1:${backendPort}/img.png`;
+        const metadataUrl = 'http://169.254.169.254/latest/meta-data/';
+
+        const proxyHits = [];
+        const proxyServer = http.createServer((req, res) => {
+            proxyHits.push({ method: req.method, url: req.url });
+            if (req.url === redirectToPrivateUrl) {
+                res.writeHead(302, { Location: privateImgUrl });
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.end(IMAGE_BYTES);
+        });
+        const proxyPort = await listen(proxyServer);
+        const profileProxyUrl = `http://127.0.0.1:${proxyPort}`;
+
+        try {
+            // 1. Local single-user auto mode with empty whitelist:
+            //    - valid per-request proxy reaches external CDN URLs
+            //    - loopback / metadata / 302-redirect-to-private remain blocked without touching proxy or private backend
+            //    - PAC and malformed/forged proxies are rejected rather than bypassing getUntrustedRequestAgent
+            initPrivateRequestFilter({
+                listen: false,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+
+            const externalBuf = await downloadGeneratedImageBuffer(externalImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            });
+            expect(externalBuf).toEqual(IMAGE_BYTES);
+            expect(proxyHits).toEqual([{ method: 'GET', url: externalImgUrl }]);
+
+            proxyHits.length = 0;
+            backendHits = [];
+            await expect(downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).rejects.toThrow('Blocked request to private IP address: 127.0.0.1');
+            expect(proxyHits).toHaveLength(0);
+            expect(backendHits).toHaveLength(0);
+
+            await expect(downloadGeneratedImageBuffer(metadataUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).rejects.toThrow('Blocked request to private IP address: 169.254.169.254');
+            expect(proxyHits).toHaveLength(0);
+
+            await expect(downloadGeneratedImageBuffer(redirectToPrivateUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).rejects.toThrow('Blocked request to private IP address: 127.0.0.1');
+            expect(proxyHits).toEqual([{ method: 'GET', url: redirectToPrivateUrl }]);
+            expect(backendHits).toHaveLength(0);
+
+            const pacBypassUrl = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent('function FindProxyForURL() { return "DIRECT"; }')}`;
+            await expect(downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, null, {
+                networkProxy: pacBypassUrl,
+            })).rejects.toThrow(/Unsupported proxy protocol/);
+            expect(backendHits).toHaveLength(0);
+
+            await expect(downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, {
+                body: { network_proxy: 'not-a-valid-proxy' },
+            })).rejects.toThrow(/Invalid proxy URL/);
+            expect(backendHits).toHaveLength(0);
+
+            // 2. Network/multi-user auto mode (global PrivateRequestAgent, getUntrustedRequestAgent() === undefined):
+            //    per-request proxy must still block private IPs while proxying external URLs.
+            proxyHits.length = 0;
+            backendHits = [];
+            initPrivateRequestFilter({
+                listen: true,
+                userAccounts: true,
+                mode: 'auto',
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+            expect(await downloadGeneratedImageBuffer(externalImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).toEqual(IMAGE_BYTES);
+            expect(proxyHits).toHaveLength(1);
+
+            await expect(downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).rejects.toThrow('Blocked request to private IP address: 127.0.0.1');
+            expect(backendHits).toHaveLength(0);
+
+            // 3. Docker auto mode withholds automatic dockerRanges even when per-request proxy is set.
+            initPrivateRequestFilter({
+                listen: true,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: ['10.10.0.0/16'],
+                dockerRanges: ['127.0.0.1/32'],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+            await expect(downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).rejects.toThrow('Blocked request to private IP address: 127.0.0.1');
+            expect(backendHits).toHaveLength(0);
+
+            // 4. Explicit mode: false allows proxying private targets via per-request proxy.
+            proxyHits.length = 0;
+            initPrivateRequestFilter({
+                listen: true,
+                userAccounts: false,
+                mode: false,
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+            expect(await downloadGeneratedImageBuffer(privateImgUrl, providerEndpoint, null, {
+                networkProxy: profileProxyUrl,
+            })).toEqual(IMAGE_BYTES);
+            expect(proxyHits).toEqual([{ method: 'GET', url: privateImgUrl }]);
+
+            // 5. Wildcard/rebind DNS hostname resolving to a blocked private IP is blocked before hitting the proxy,
+            //    while a hostname resolving to a public IP still routes through the proxy.
+            proxyHits.length = 0;
+            backendHits = [];
+            initPrivateRequestFilter({
+                listen: false,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+            const origLookup = dns.promises.lookup.bind(dns.promises);
+            const lookupSpy = jest.spyOn(dns.promises, 'lookup').mockImplementation(async (hostname, opts) => {
+                if (hostname === 'rebind-loopback.example') {
+                    return opts?.all ? [{ address: '127.0.0.1', family: 4 }] : { address: '127.0.0.1', family: 4 };
+                }
+                if (hostname === 'public-cdn.example') {
+                    return opts?.all ? [{ address: '93.184.216.34', family: 4 }] : { address: '93.184.216.34', family: 4 };
+                }
+                return origLookup(hostname, opts);
+            });
+            try {
+                await expect(downloadGeneratedImageBuffer('http://rebind-loopback.example/img.png', providerEndpoint, null, {
+                    networkProxy: profileProxyUrl,
+                })).rejects.toThrow('Blocked request to private IP address: 127.0.0.1 (rebind-loopback.example)');
+                expect(proxyHits).toHaveLength(0);
+                expect(backendHits).toHaveLength(0);
+
+                const cdnBuf = await downloadGeneratedImageBuffer('http://public-cdn.example/img.png', providerEndpoint, null, {
+                    networkProxy: profileProxyUrl,
+                });
+                expect(cdnBuf).toEqual(IMAGE_BYTES);
+                expect(proxyHits).toEqual([{ method: 'GET', url: 'http://public-cdn.example/img.png' }]);
+            } finally {
+                lookupSpy.mockRestore();
+            }
+        } finally {
+            await closeServer(proxyServer);
+        }
+    });
+
+    test('POST /api/minimax/generate-voice blocks untrusted response data.url targeting private IPs unless whitelisted', async () => {
+        const userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-minimax-ssrf-'));
+        const minimaxHits = [];
+        let minimaxPort = 0;
+        const minimaxUpstream = http.createServer((req, res) => {
+            minimaxHits.push(req.url);
+            if (req.url === '/v1/t2a_v2') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    base_resp: { status_code: 0 },
+                    data: { url: `http://127.0.0.1:${minimaxPort}/minimax-audio.mp3` },
+                }));
+                return;
+            }
+            if (req.url === '/minimax-audio.mp3') {
+                res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+                res.end(Buffer.from('ID3-minimax-audio'));
+                return;
+            }
+            res.writeHead(404).end();
+        });
+        minimaxPort = await listen(minimaxUpstream);
+
+        try {
+            const manager = new SecretManager({ root: userRoot });
+            manager.writeSecret(SECRET_KEYS.MINIMAX, 'minimax-key', 'Primary');
+            const app = express();
+            app.use(express.json());
+            app.use((req, _res, next) => {
+                req.user = { profile: { handle: 'alice' }, directories: { root: userRoot } };
+                next();
+            });
+            app.use('/api/minimax', minimaxRouter);
+
+            initPrivateRequestFilter({
+                listen: false,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+            });
+
+            // Trusted API host (explicitly whitelisted only for apiHost? No: apiHost uses standard agent, data.url uses untrusted agent)
+            const blockedRes = await request(app)
+                .post('/api/minimax/generate-voice')
+                .send({ text: 'hello', voiceId: 'v1', apiHost: `http://127.0.0.1:${minimaxPort}` });
+            expect(blockedRes.status).toBe(500);
+            expect(blockedRes.body.error).toMatch(/Blocked request to private IP address/);
+            expect(minimaxHits).toEqual(['/v1/t2a_v2']);
+
+            minimaxHits.length = 0;
+            initPrivateRequestFilter({
+                listen: false,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: ['127.0.0.1/32'],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+            });
+
+            const allowedRes = await request(app)
+                .post('/api/minimax/generate-voice')
+                .send({ text: 'hello', voiceId: 'v1', apiHost: `http://127.0.0.1:${minimaxPort}` });
+            expect(allowedRes.status).toBe(200);
+            expect(allowedRes.headers['content-type']).toMatch(/audio\/mpeg/);
+            expect(Buffer.from(allowedRes.body)).toEqual(Buffer.from('ID3-minimax-audio'));
+            expect(minimaxHits).toEqual(['/v1/t2a_v2', '/minimax-audio.mp3']);
+        } finally {
+            await closeServer(minimaxUpstream);
+            fs.rmSync(userRoot, { recursive: true, force: true });
         }
     });
 });

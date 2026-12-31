@@ -121,10 +121,9 @@ enableCorsProxy: false
 cors:
   # Enable or disable CORS middleware
   enabled: true
-  # Allowed origins. Use "null" to match the default browser file origin.
-  # You can set "*" to allow any origin, or a list of allowed origins.
-  origin:
-    - "null"
+  # Allowed origins. Empty list disables cross-origin access by default.
+  # You can set a list of trusted origins (e.g. ["https://example.com"]), or "*" to allow any origin.
+  origin: []
   # Allowed methods
   methods:
     - "OPTIONS"
