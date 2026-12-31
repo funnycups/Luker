@@ -313,6 +313,31 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Alice.user_word_count).toBe(17);
     });
 
+    testWithResources('POST /api/stats/recreate preserves saved and pending stats if the character path is not a directory', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', handle: 'bad-characters-path', mount: mountStats });
+        touchedHandles.add(h.handle);
+        const saved = { Alice: { user_word_count: 7 }, timestamp: 100 };
+        await getStatsRepo().save(h.handle, saved);
+        updateCharStatsForHandle(h.handle, { Alice: { user_word_count: 9 } });
+        fs.renameSync(h.dirs.characters, h.dirs.characters + '-original');
+        fs.writeFileSync(h.dirs.characters, 'not a directory');
+
+        await request(h.server).post('/api/stats/recreate').send({}).expect(500);
+
+        expect(await getStatsRepo().get(h.handle)).toEqual(saved);
+        expect(getStatsForHandle(h.handle).Alice.user_word_count).toBe(9);
+    });
+
+    testWithResources('a missing character directory still allows initial stats creation', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', handle: 'new-stats', mount: mountStats });
+        touchedHandles.add(h.handle);
+        const missing = path.join(h.dirs.root, 'not-created-yet');
+
+        await recreateStats(h.handle, h.dirs.chats, missing);
+
+        expect(await getStatsRepo().get(h.handle)).toEqual({ timestamp: expect.any(Number) });
+    });
+
     testWithResources('recreateStats leaves prior STATS intact when StatsRepo.save rejects', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'save-fail-recreate', mount: mountStats });
         touchedHandles.add(harness.handle);

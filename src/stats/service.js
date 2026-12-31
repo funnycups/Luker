@@ -68,7 +68,8 @@ async function collectAndCreateStats(handle, charactersPath) {
     let files = [];
     try {
         files = await readdir(charactersPath);
-    } catch {
+    } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
         // No characters directory yet: produce a timestamp-only stats record.
         return { timestamp: Date.now() };
     }
