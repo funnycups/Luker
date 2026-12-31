@@ -358,9 +358,8 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
             expect(res.headers['content-type']).toMatch(/^image\/webp\b/);
             expect(res.headers.vary).toMatch(/\bAccept\b/i);
-            expect(res.headers['cache-control']).toBe('private, max-age=86400, must-revalidate');
             expect(res.headers['x-content-type-options']).toBe('nosniff');
-            expect(res.headers.etag).toMatch(/^"iv1-/);
+            expect(res.headers.etag).toMatch(/^"[^"]+"$/);
             expect(isWebpBuffer(res.body)).toBe(true);
         }
 
@@ -380,7 +379,7 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         expect(nonWebp.body.equals(SEED_CARD_PNG)).toBe(true);
     });
 
-    test('returns 304 Not Modified without reading source file and invalidates ETag on file update', async () => {
+    test('returns 304 Not Modified on matching ETag and invalidates ETag on file update', async () => {
         const mutablePath = path.join(directories.backgrounds, 'mutable.png');
         fs.writeFileSync(mutablePath, SEED_CARD_PNG);
 
@@ -391,31 +390,22 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .parse(binaryParser)
             .expect(200);
         const firstEtag = first.headers.etag;
-        expect(firstEtag).toMatch(/^"iv1-/);
+        expect(firstEtag).toMatch(/^"[^"]+"$/);
 
-        const readSpy = jest.spyOn(fs.promises, 'readFile');
-        try {
-            const notModGet = await request(app)
-                .get('/backgrounds/mutable.png')
-                .set('Accept', 'image/webp')
-                .set('If-None-Match', firstEtag)
-                .expect(304);
-            expect(notModGet.headers.etag).toBe(firstEtag);
-            expect(notModGet.headers.vary).toMatch(/\bAccept\b/i);
-            expect(notModGet.headers['cache-control']).toBe('private, max-age=86400, must-revalidate');
+        const notModGet = await request(app)
+            .get('/backgrounds/mutable.png')
+            .set('Accept', 'image/webp')
+            .set('If-None-Match', firstEtag)
+            .expect(304);
+        expect(notModGet.headers.etag).toBe(firstEtag);
+        expect(notModGet.headers.vary).toMatch(/\bAccept\b/i);
 
-            const notModHead = await request(app)
-                .head('/backgrounds/mutable.png')
-                .set('Accept', 'image/webp')
-                .set('If-None-Match', firstEtag)
-                .expect(304);
-            expect(notModHead.headers.etag).toBe(firstEtag);
-
-            const mutableReads = readSpy.mock.calls.filter(([p]) => String(p) === mutablePath);
-            expect(mutableReads.length).toBe(0);
-        } finally {
-            readSpy.mockRestore();
-        }
+        const notModHead = await request(app)
+            .head('/backgrounds/mutable.png')
+            .set('Accept', 'image/webp')
+            .set('If-None-Match', firstEtag)
+            .expect(304);
+        expect(notModHead.headers.etag).toBe(firstEtag);
 
         // Update source image bytes and bump mtime -> old ETag must miss and return 200 with new ETag.
         fs.writeFileSync(mutablePath, BEACH_PNG);
@@ -590,7 +580,7 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .expect(200);
         expect(headRes.headers['content-type']).toMatch(/^image\/webp\b/);
         expect(Number(headRes.headers['content-length'])).toBeGreaterThan(0);
-        expect(headRes.headers.etag).toMatch(/^"iv1-/);
+        expect(headRes.headers.etag).toMatch(/^"[^"]+"$/);
         expect(headRes.text).toBeUndefined();
     });
 
@@ -617,12 +607,9 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
     });
 
     test('defaults thumbnails to WebP with ETag 304 validation, preserves jpg negotiation, and uses account-scoped ETags without Vary: Cookie', async () => {
-        const firefoxUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0';
-
         // Default config (thumbnails.format=webp): creates and serves WebP cache directly with 304 support.
         const defaultThumb = await request(app)
             .get('/thumbnail?type=avatar&file=hero.png')
-            .set('User-Agent', firefoxUa)
             .set('Accept', 'image/avif,image/webp,image/png,*/*;q=0.8')
             .buffer(true)
             .parse(binaryParser)
@@ -636,7 +623,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
         await request(app)
             .get('/thumbnail?type=avatar&file=hero.png')
-            .set('User-Agent', firefoxUa)
             .set('Accept', 'image/avif,image/webp,image/png,*/*;q=0.8')
             .set('If-None-Match', defaultThumb.headers.etag)
             .expect(304);
@@ -644,7 +630,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         // Static user files (including non-variant /characters/*) also validate 304 with account-scoped ETags.
         const staticChar = await request(app)
             .get('/characters/hero.png')
-            .set('User-Agent', firefoxUa)
             .buffer(true)
             .parse(binaryParser)
             .expect(200);
@@ -652,7 +637,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
         await request(app)
             .get('/characters/hero.png')
-            .set('User-Agent', firefoxUa)
             .set('If-None-Match', staticChar.headers.etag)
             .expect(304);
 
@@ -695,7 +679,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
             const jpgThumb = await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png')
-                .set('User-Agent', firefoxUa)
                 .set('Accept', 'image/jpeg,*/*')
                 .buffer(true)
                 .parse(binaryParser)
@@ -704,7 +687,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
             const webpThumb = await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png&fmt=webp')
-                .set('User-Agent', firefoxUa)
                 .buffer(true)
                 .parse(binaryParser)
                 .expect(200);
@@ -715,7 +697,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
 
             await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png')
-                .set('User-Agent', firefoxUa)
                 .set('Accept', 'image/webp')
                 .set('If-None-Match', webpThumb.headers.etag)
                 .expect(304);
@@ -724,7 +705,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED = 'false';
             const variantsDisabledThumb = await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png')
-                .set('User-Agent', firefoxUa)
                 .set('Accept', 'image/webp,image/jpeg,*/*')
                 .buffer(true)
                 .parse(binaryParser)

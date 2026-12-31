@@ -68,6 +68,7 @@ struct ProcessOptions {
     ResizeSpec resize;
     OutputFormat format = OutputFormat::Png;
     int32_t quality = 95;
+    uint64_t max_pixels = 0;
 };
 
 struct ProcessResult {
@@ -89,7 +90,7 @@ std::vector<uint8_t> strip_card_metadata(std::span<const uint8_t> png_bytes);
 ImageProbeResult probe_image(std::span<const uint8_t> data);
 
 // Pixel decode + average RGB hex color (#rrggbb).
-std::string average_color_hex(std::span<const uint8_t> data);
+std::string average_color_hex(std::span<const uint8_t> data, uint64_t max_pixels = 0);
 
 // Full decode (PNG/JPEG/WebP/BMP/GIF) -> optional crop -> optional resize -> encode (PNG/JPEG/WebP).
 ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions& options);

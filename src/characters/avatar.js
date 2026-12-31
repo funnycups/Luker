@@ -86,7 +86,7 @@ function isValidPng(buffer) {
  */
 export async function processAvatarBuffer(buffer, crop) {
     const nativeImage = getNativeImageEngine();
-    assertImageWithinPixelBudget(buffer, { nativeImage });
+    const sourceBudget = assertImageWithinPixelBudget(buffer, { nativeImage });
     if (hasValidCrop(crop) && !crop.want_resize) {
         const targetWidth = Math.round(crop.width);
         const targetHeight = Math.round(crop.height);
@@ -97,7 +97,10 @@ export async function processAvatarBuffer(buffer, crop) {
 
     if (nativeImage && sniffNativeImageFormat(buffer)) {
         /** @type {Record<string, any>} */
-        const options = { format: 'png' };
+        const options = {
+            format: 'png',
+            maxPixels: sourceBudget.maxPixels,
+        };
         if (hasValidCrop(crop)) {
             options.crop = {
                 x: crop.x,
@@ -146,8 +149,12 @@ function isMissingInputPath(inputFile) {
  * @returns {Promise<Buffer>} Image buffer
  */
 export async function tryReadImage(imgPath, crop) {
-    if (!hasValidCrop(crop) && typeof imgPath === 'string') {
-        const rawBuffer = await fs.promises.readFile(imgPath);
+    if (typeof imgPath !== 'string') {
+        throw new TypeError('tryReadImage expects a file path string');
+    }
+
+    const rawBuffer = await fs.promises.readFile(imgPath);
+    if (!hasValidCrop(crop)) {
         assertImageWithinPixelBudget(rawBuffer);
         if (isValidPng(rawBuffer)) {
             return rawBuffer;
@@ -155,35 +162,16 @@ export async function tryReadImage(imgPath, crop) {
         try {
             return await processAvatarBuffer(rawBuffer, crop);
         } catch (error) {
-            if (isImagePixelLimitError(error)) {
+            if (isImagePixelLimitError(error) || sniffNativeImageFormat(rawBuffer)) {
                 throw error;
             }
-            // Unsupported formats cannot be decoded; preserve raw file bytes.
+            // Non-native unrecognized containers preserve raw file bytes when uncropped.
             console.error(`Failed to read image: ${imgPath}`, error);
             return rawBuffer;
         }
     }
 
-    try {
-        if (typeof imgPath === 'string') {
-            const rawBuffer = await fs.promises.readFile(imgPath);
-            return await processAvatarBuffer(rawBuffer, crop);
-        }
-        assertImageWithinPixelBudget(imgPath);
-        const { Jimp } = await loadJimp();
-        const rawImg = await Jimp.read(imgPath);
-        return await applyAvatarCropResize(rawImg, crop);
-    } catch (error) {
-        if (isImagePixelLimitError(error)) {
-            throw error;
-        }
-        if (error?.code === 'ENOENT' || typeof imgPath !== 'string' || !fs.existsSync(imgPath)) {
-            throw error;
-        }
-        // Unsupported formats (e.g. APNG) cannot be decoded; preserve raw file bytes.
-        console.error(`Failed to read image: ${imgPath}`, error);
-        return fs.readFileSync(imgPath);
-    }
+    return await processAvatarBuffer(rawBuffer, crop);
 }
 
 /**

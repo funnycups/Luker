@@ -179,6 +179,7 @@ targets:
           - SQLITE_OMIT_TCL_VARIABLE=1
           - SQLITE_USE_URI=0
           - HAVE_USLEEP=1
+          - SPNG_STATIC=1
           - WEBP_EXTERN=extern
           - Z_PREFIX=1
           - "$(inherited)"
@@ -189,6 +190,7 @@ targets:
           - "$(SRCROOT)/../native-core/third_party/simdjson"
           - "$(SRCROOT)/../native-core/third_party/zlib"
           - "$(SRCROOT)/../native-core/third_party/image"
+          - "$(SRCROOT)/../native-core/third_party/image/libspng"
           - "$(SRCROOT)/../native-core/third_party/image/libwebp"
           - "$(SRCROOT)/../native-core/third_party/image/libwebp/src"
           - "$(SRCROOT)/../native-core/src/json"
@@ -211,6 +213,9 @@ targets:
         compilerFlags:
           - "-w"
       - path: ../native-core/third_party/simdjson/simdjson.cpp
+        compilerFlags:
+          - "-w"
+      - path: ../native-core/third_party/image/libspng/spng.c
         compilerFlags:
           - "-w"
       - path: ../native-core/third_party/image/libwebp/src

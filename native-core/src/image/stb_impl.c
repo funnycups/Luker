@@ -1,4 +1,5 @@
 #define STBI_NO_STDIO
+#define STBI_NO_PNG
 #define STBI_NO_PSD
 #define STBI_NO_TGA
 #define STBI_NO_HDR

@@ -239,7 +239,11 @@ async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
             const outputFormat = getThumbnailFormat();
             const quality = getThumbnailQuality();
             /** @type {Record<string, any>} */
-            const options = { format: outputFormat, quality };
+            const options = {
+                format: outputFormat,
+                quality,
+                maxPixels: pixelBudget.maxPixels,
+            };
 
             if (type === 'bg') {
                 const probed = nativeImage.probeImage(fileBuffer);

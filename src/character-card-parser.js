@@ -1,9 +1,17 @@
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
+import zlib from 'node:zlib';
 
 import { getNativeImageEngine } from './native/image.js';
 import encode from './png/encode.js';
 import extract from './png/extract.js';
+
+// downstream-limit(storage): 64 MiB cap on inflated character card text chunk prevents compressed zTXt/iTXt bombs from exhausting process memory while accommodating multi-MB embedded-lorebook cards.
+const MAX_CARD_TEXT_INFLATE_BYTES = 64 * 1024 * 1024;
+
+function isPngTextChunkName(name) {
+    return name === 'tEXt' || name === 'zTXt' || name === 'iTXt';
+}
 
 /**
  * Keyword of a tEXt chunk payload without materializing its text.
@@ -47,6 +55,54 @@ function decodeTextChunk(payload) {
     const keyword = Buffer.from(payload.buffer, payload.byteOffset, separator).toString('latin1');
     const text = Buffer.from(payload.buffer, payload.byteOffset + separator + 1, payload.length - separator - 1).toString('latin1');
     return { keyword, text };
+}
+
+function decodeAnyTextChunk(name, payload) {
+    if (name === 'tEXt') {
+        return decodeTextChunk(payload);
+    }
+    const separator = payload.indexOf(0);
+    if (separator < 0) {
+        throw new Error(`Invalid ${name} chunk: missing keyword separator`);
+    }
+    const keyword = Buffer.from(payload.buffer, payload.byteOffset, separator).toString('latin1');
+    if (name === 'zTXt') {
+        if (separator + 2 > payload.length || payload[separator + 1] !== 0) {
+            throw new Error('Invalid zTXt compression header');
+        }
+        const inflated = zlib.inflateSync(
+            Buffer.from(payload.buffer, payload.byteOffset + separator + 2, payload.length - separator - 2),
+            { maxOutputLength: MAX_CARD_TEXT_INFLATE_BYTES },
+        );
+        if (inflated.indexOf(0) >= 0) {
+            throw new Error('Invalid NULL character found. 0x00 character is not permitted in text content');
+        }
+        return { keyword, text: inflated.toString('latin1') };
+    }
+    if (separator + 5 > payload.length) {
+        throw new Error('Truncated iTXt chunk header');
+    }
+    const compFlag = payload[separator + 1];
+    const compMethod = payload[separator + 2];
+    if (compFlag > 1 || (compFlag === 1 && compMethod !== 0)) {
+        throw new Error('Invalid iTXt compression header');
+    }
+    const langEnd = payload.indexOf(0, separator + 3);
+    if (langEnd < 0) {
+        throw new Error('Invalid iTXt chunk: unterminated language tag');
+    }
+    const transEnd = payload.indexOf(0, langEnd + 1);
+    if (transEnd < 0) {
+        throw new Error('Invalid iTXt chunk: unterminated translated keyword');
+    }
+    const rawSlice = Buffer.from(payload.buffer, payload.byteOffset + transEnd + 1, payload.length - transEnd - 1);
+    const textBytes = compFlag === 1
+        ? zlib.inflateSync(rawSlice, { maxOutputLength: MAX_CARD_TEXT_INFLATE_BYTES })
+        : rawSlice;
+    if (textBytes.indexOf(0) >= 0) {
+        throw new Error('Invalid NULL character found. 0x00 character is not permitted in text content');
+    }
+    return { keyword, text: textBytes.toString('latin1') };
 }
 
 /**
@@ -234,7 +290,7 @@ export const writeWithMetadata = (image, data, { parsedData, mode = 'v3' } = {})
     }
 
     const chunks = extract(image).filter((chunk) => {
-        if (chunk.name !== 'tEXt') {
+        if (!isPngTextChunkName(chunk.name)) {
             return true;
         }
         const keyword = readTextChunkKeyword(chunk.data).toLowerCase();
@@ -285,7 +341,7 @@ export const read = (image) => {
 
     const chunks = extract(image);
 
-    const textChunks = chunks.filter((chunk) => chunk.name === 'tEXt');
+    const textChunks = chunks.filter((chunk) => isPngTextChunkName(chunk.name));
 
     if (textChunks.length === 0) {
         console.error('PNG metadata does not contain any text chunks.');
@@ -296,7 +352,7 @@ export const read = (image) => {
     const dataChunk = findChunk('ccv3') ?? findChunk('chara');
 
     if (dataChunk) {
-        return Buffer.from(decodeTextChunk(dataChunk.data).text, 'base64').toString('utf8');
+        return Buffer.from(decodeAnyTextChunk(dataChunk.name, dataChunk.data).text, 'base64').toString('utf8');
     }
 
     console.error('PNG metadata does not contain any character data.');
@@ -316,7 +372,7 @@ export const stripCharacterMetadata = (image) => {
     }
 
     const chunks = extract(image).filter((chunk) => {
-        if (chunk.name !== 'tEXt') {
+        if (!isPngTextChunkName(chunk.name)) {
             return true;
         }
         const keyword = readTextChunkKeyword(chunk.data).toLowerCase();

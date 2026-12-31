@@ -1,6 +1,7 @@
 #include "image_engine.hpp"
 #include "luker_native/core_metadata.hpp"
 #include "test_harness.hpp"
+#include "zlib.h"
 
 #include <array>
 #include <cstdint>
@@ -318,6 +319,204 @@ LUKER_TEST(decode_rejects_oversized_pixel_bomb_before_allocation) {
         resize_rejected = (err.code() == "IMAGE_TOO_LARGE");
     }
     LUKER_EXPECT_TRUE(resize_rejected);
+
+    // Custom dynamic max_pixels budget rejects images larger than the caller budget.
+    bool custom_budget_rejected = false;
+    try {
+        (void)average_color_hex(kWebp8x6, 20);
+    } catch (const ImageError& err) {
+        custom_budget_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(custom_budget_rejected);
+
+    // Oversized JPEG SOF0 header (12000x12000 and 65535x65535) must report IMAGE_TOO_LARGE before pixel allocation.
+    const std::array<uint8_t, 24> oversized_jpeg = {
+        0xFF, 0xD8,
+        0xFF, 0xC0, 0x00, 0x0B,
+        0x08,
+        0x2E, 0xE0,
+        0x2E, 0xE0,
+        0x01,
+        0x01, 0x11, 0x00,
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F,
+    };
+    const auto probed_jpg = probe_image(oversized_jpeg);
+    LUKER_EXPECT_EQ(probed_jpg.format, std::string("jpeg"));
+    LUKER_EXPECT_EQ(probed_jpg.width, 12000);
+    LUKER_EXPECT_EQ(probed_jpg.height, 12000);
+
+    for (uint16_t dim : {uint16_t{12000}, uint16_t{65535}}) {
+        auto jpg = oversized_jpeg;
+        jpg[7] = static_cast<uint8_t>((dim >> 8) & 0xFFu);
+        jpg[8] = static_cast<uint8_t>(dim & 0xFFu);
+        jpg[9] = static_cast<uint8_t>((dim >> 8) & 0xFFu);
+        jpg[10] = static_cast<uint8_t>(dim & 0xFFu);
+        bool jpg_rejected = false;
+        try {
+            (void)average_color_hex(jpg);
+        } catch (const ImageError& err) {
+            jpg_rejected = (err.code() == "IMAGE_TOO_LARGE");
+        }
+        LUKER_EXPECT_TRUE(jpg_rejected);
+    }
+}
+
+LUKER_TEST(libspng_ancillary_ztxt_bomb_exif_orientation_and_compressed_card_chunks) {
+    // 1. libspng transparent PNG preserves alpha (color_type=6), opaque encodes compact RGB (color_type=2).
+    ProcessOptions png_opts;
+    png_opts.format = OutputFormat::Png;
+    const auto alpha_png = process_image(kTransparentPng2x2, png_opts);
+    LUKER_EXPECT_TRUE(is_valid_png(alpha_png.buffer));
+    LUKER_EXPECT_EQ(alpha_png.buffer[25], static_cast<uint8_t>(6));
+
+    const auto opaque_png = process_image(kWebp8x6, png_opts);
+    LUKER_EXPECT_TRUE(is_valid_png(opaque_png.buffer));
+    LUKER_EXPECT_EQ(opaque_png.buffer[25], static_cast<uint8_t>(2));
+
+    // 2. Helper to build a valid PNG chunk with CRC32.
+    auto make_chunk = [](const char type[4], const std::vector<uint8_t>& payload) {
+        std::vector<uint8_t> out(12 + payload.size());
+        const uint32_t len = static_cast<uint32_t>(payload.size());
+        out[0] = static_cast<uint8_t>((len >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((len >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((len >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(len & 0xFFu);
+        std::memcpy(out.data() + 4, type, 4);
+        if (!payload.empty()) {
+            std::memcpy(out.data() + 8, payload.data(), payload.size());
+        }
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 4; i < 8 + payload.size(); ++i) {
+            crc ^= out[i];
+            for (int b = 0; b < 8; ++b) {
+                crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+            }
+        }
+        const uint32_t final_crc = crc ^ 0xFFFFFFFFu;
+        const size_t cpos = 8 + payload.size();
+        out[cpos] = static_cast<uint8_t>((final_crc >> 24) & 0xFFu);
+        out[cpos + 1] = static_cast<uint8_t>((final_crc >> 16) & 0xFFu);
+        out[cpos + 2] = static_cast<uint8_t>((final_crc >> 8) & 0xFFu);
+        out[cpos + 3] = static_cast<uint8_t>(final_crc & 0xFFu);
+        return out;
+    };
+
+    auto deflate_bytes = [](const uint8_t* src, size_t len) {
+        uLongf bound = compressBound(static_cast<uLong>(len));
+        std::vector<uint8_t> dst(bound);
+        if (compress2(dst.data(), &bound, src, static_cast<uLong>(len), 1) != Z_OK) {
+            return std::vector<uint8_t>{};
+        }
+        dst.resize(bound);
+        return dst;
+    };
+
+    // 3. Compressed zTXt and iTXt character card chunks read and strip cleanly.
+    // Base64 of {"name":"ZtxtCard"} is eyJuYW1lIjoiWnR4dENhcmQifQ==
+    const std::string b64_v2 = "eyJuYW1lIjoiWnR4dENhcmQifQ==";
+    const auto comp_v2 = deflate_bytes(reinterpret_cast<const uint8_t*>(b64_v2.data()), b64_v2.size());
+    std::vector<uint8_t> ztxt_payload = {'c', 'h', 'a', 'r', 'a', 0, 0};
+    ztxt_payload.insert(ztxt_payload.end(), comp_v2.begin(), comp_v2.end());
+    const auto ztxt_chunk = make_chunk("zTXt", ztxt_payload);
+
+    std::vector<uint8_t> ztxt_png(opaque_png.buffer.begin(), opaque_png.buffer.end() - 12);
+    ztxt_png.insert(ztxt_png.end(), ztxt_chunk.begin(), ztxt_chunk.end());
+    ztxt_png.insert(ztxt_png.end(), opaque_png.buffer.end() - 12, opaque_png.buffer.end());
+
+    const auto ztxt_read = read_card_chunks(ztxt_png);
+    LUKER_EXPECT_EQ(ztxt_read.keyword, std::string("chara"));
+    LUKER_EXPECT_EQ(ztxt_read.data, std::string("{\"name\":\"ZtxtCard\"}"));
+    const auto ztxt_stripped = strip_card_metadata(ztxt_png);
+    LUKER_EXPECT_EQ(ztxt_stripped.size(), opaque_png.buffer.size());
+
+    // Compressed iTXt ccv3 takes precedence over zTXt chara and strips both!
+    // Base64 of {"name":"ItxtV3"} is eyJuYW1lIjoiSXR4dFYzIn0=
+    const std::string b64_v3 = "eyJuYW1lIjoiSXR4dFYzIn0=";
+    const auto comp_v3 = deflate_bytes(reinterpret_cast<const uint8_t*>(b64_v3.data()), b64_v3.size());
+    std::vector<uint8_t> itxt_payload = {'c', 'c', 'v', '3', 0, 1, 0, 0, 0};
+    itxt_payload.insert(itxt_payload.end(), comp_v3.begin(), comp_v3.end());
+    const auto itxt_chunk = make_chunk("iTXt", itxt_payload);
+
+    std::vector<uint8_t> dual_comp_png(ztxt_png.begin(), ztxt_png.end() - 12);
+    dual_comp_png.insert(dual_comp_png.end(), itxt_chunk.begin(), itxt_chunk.end());
+    dual_comp_png.insert(dual_comp_png.end(), ztxt_png.end() - 12, ztxt_png.end());
+
+    const auto itxt_read = read_card_chunks(dual_comp_png);
+    LUKER_EXPECT_EQ(itxt_read.keyword, std::string("ccv3"));
+    LUKER_EXPECT_EQ(itxt_read.data, std::string("{\"name\":\"ItxtV3\"}"));
+    const auto dual_stripped = strip_card_metadata(dual_comp_png);
+    LUKER_EXPECT_EQ(dual_stripped.size(), opaque_png.buffer.size());
+
+    // 4. 70 MiB compressed zTXt bomb before IDAT is rejected by patched spng__inflate_stream cache limit.
+    std::vector<uint8_t> zeroes_70m(70u * 1024u * 1024u, 0);
+    const auto bomb_stream = deflate_bytes(zeroes_70m.data(), zeroes_70m.size());
+    std::vector<uint8_t>().swap(zeroes_70m);
+    std::vector<uint8_t> bomb_ztxt_payload = {'n', 'o', 't', 'e', 0, 0};
+    bomb_ztxt_payload.insert(bomb_ztxt_payload.end(), bomb_stream.begin(), bomb_stream.end());
+    const auto bomb_ztxt_chunk = make_chunk("zTXt", bomb_ztxt_payload);
+
+    const size_t ihdr_end = 8 + 4 + 4 + 13 + 4;
+    std::vector<uint8_t> ztxt_bomb_png(opaque_png.buffer.begin(), opaque_png.buffer.begin() + ihdr_end);
+    ztxt_bomb_png.insert(ztxt_bomb_png.end(), bomb_ztxt_chunk.begin(), bomb_ztxt_chunk.end());
+    ztxt_bomb_png.insert(ztxt_bomb_png.end(), opaque_png.buffer.begin() + ihdr_end, opaque_png.buffer.end());
+
+    bool ztxt_bomb_rejected = false;
+    try {
+        (void)average_color_hex(ztxt_bomb_png);
+    } catch (const ImageError& err) {
+        ztxt_bomb_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(ztxt_bomb_rejected);
+
+    // 5. JPEG EXIF Orientation 6 (90 deg CW) swaps dimensions in probe_image and rotates pixels in process_image.
+    ProcessOptions base_jpg_opts;
+    base_jpg_opts.format = OutputFormat::Jpeg;
+    base_jpg_opts.quality = 95;
+    const auto raw_jpg = process_image(kWebp8x6, base_jpg_opts).buffer;  // 8x6 JPEG
+
+    // Inject APP1 Exif ("MM" big-endian, Orientation = 6) right after SOI (0xFF 0xD8).
+    const std::array<uint8_t, 32> app1_orient6 = {
+        0xFF, 0xE1, 0x00, 0x1E,
+        'E', 'x', 'i', 'f', 0x00, 0x00,
+        'M', 'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+        0x00, 0x01,
+        0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00,
+    };
+    std::vector<uint8_t> exif_jpg;
+    exif_jpg.insert(exif_jpg.end(), raw_jpg.begin(), raw_jpg.begin() + 2);
+    exif_jpg.insert(exif_jpg.end(), app1_orient6.begin(), app1_orient6.end());
+    exif_jpg.insert(exif_jpg.end(), raw_jpg.begin() + 2, raw_jpg.end());
+
+    const auto probed_exif = probe_image(exif_jpg);
+    LUKER_EXPECT_EQ(probed_exif.format, std::string("jpeg"));
+    LUKER_EXPECT_EQ(probed_exif.width, 6);
+    LUKER_EXPECT_EQ(probed_exif.height, 8);
+
+    const auto rotated_res = process_image(exif_jpg, png_opts);
+    LUKER_EXPECT_EQ(rotated_res.width, 6);
+    LUKER_EXPECT_EQ(rotated_res.height, 8);
+    LUKER_EXPECT_EQ(rotated_res.source_width, 6);
+    LUKER_EXPECT_EQ(rotated_res.source_height, 8);
+
+    // 6. OS/2 12-byte BITMAPCOREHEADER BMP probes uint16 dimensions cleanly; negative crop intersects bounds.
+    const std::array<uint8_t, 26> os2_bmp = {
+        'B', 'M', 26, 0, 0, 0, 0, 0, 0, 0, 26, 0, 0, 0,
+        12, 0, 0, 0,  // BITMAPCOREHEADER size = 12
+        19, 0,        // width = 19
+        7, 0,         // height = 7
+        1, 0, 24, 0,
+    };
+    const auto probed_bmp = probe_image(os2_bmp);
+    LUKER_EXPECT_EQ(probed_bmp.format, std::string("bmp"));
+    LUKER_EXPECT_EQ(probed_bmp.width, 19);
+    LUKER_EXPECT_EQ(probed_bmp.height, 7);
+
+    ProcessOptions neg_crop_opts;
+    neg_crop_opts.crop = CropRect{true, -2.0, -1.0, 6.0, 4.0};
+    neg_crop_opts.format = OutputFormat::Png;
+    const auto neg_cropped = process_image(kWebp8x6, neg_crop_opts);
+    LUKER_EXPECT_EQ(neg_cropped.width, 4);
+    LUKER_EXPECT_EQ(neg_cropped.height, 3);
 }
 
 int main() {

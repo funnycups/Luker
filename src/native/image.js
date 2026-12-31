@@ -1,7 +1,5 @@
 import { getNativeBinding } from './binding.js';
 
-export const NATIVE_DECODE_FORMATS = Object.freeze(new Set(['png', 'jpeg', 'webp', 'bmp', 'gif']));
-
 /**
  * Returns the native C++20 image engine namespace when loaded and enabled, or
  * `null` when no native binding is attached.
@@ -55,13 +53,4 @@ export function sniffNativeImageFormat(buffer) {
         return 'bmp';
     }
     return null;
-}
-
-/**
- * Returns true when `format` is natively decoded by `native-core/src/image`.
- * @param {string | null | undefined} format
- * @returns {boolean}
- */
-export function isNativeDecodeFormat(format) {
-    return typeof format === 'string' && NATIVE_DECODE_FORMATS.has(format.toLowerCase());
 }

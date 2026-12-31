@@ -400,7 +400,10 @@ export async function encodeImageBuffer(sourceBuffer, {
     const nativeFormat = nativeImage ? sniffNativeImageFormat(sourceBuffer) : null;
     if (nativeImage && nativeFormat) {
         /** @type {Record<string, any>} */
-        const nativeOptions = { format };
+        const nativeOptions = {
+            format,
+            maxPixels: pixelBudget.maxPixels,
+        };
         if (format === 'webp' || format === 'jpeg') {
             nativeOptions.quality = quality;
         }

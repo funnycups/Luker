@@ -193,8 +193,9 @@ export function probeImageDimensions(buffer, options = {}) {
                     probedWithNative: true,
                 };
             }
+            return null;
         } catch {
-            // Fall through to image-size header probing below.
+            return null;
         }
     }
 
@@ -270,7 +271,7 @@ export function inspectImagePixelBudget(buffer, options = {}) {
     if (!probed) {
         return {
             known: false,
-            withinBudget: true,
+            withinBudget: false,
             width: null,
             height: null,
             pixels: null,

@@ -1,5 +1,10 @@
 set(_luker_image_tp "${CMAKE_CURRENT_LIST_DIR}/../../third_party/image")
+set(_luker_spng_root "${_luker_image_tp}/libspng")
 set(_luker_webp_root "${_luker_image_tp}/libwebp")
+
+set(_luker_spng_sources
+    "${_luker_spng_root}/spng.c"
+)
 
 set(_luker_webp_sources
     "${_luker_webp_root}/sharpyuv/sharpyuv.c"
@@ -98,32 +103,66 @@ set(_luker_webp_sources
     "${_luker_webp_root}/src/utils/utils.c"
 )
 
+set(_luker_webp_sse41_sources
+    "${_luker_webp_root}/src/dsp/alpha_processing_sse41.c"
+    "${_luker_webp_root}/src/dsp/dec_sse41.c"
+    "${_luker_webp_root}/src/dsp/enc_sse41.c"
+    "${_luker_webp_root}/src/dsp/lossless_enc_sse41.c"
+    "${_luker_webp_root}/src/dsp/lossless_sse41.c"
+    "${_luker_webp_root}/src/dsp/upsampling_sse41.c"
+    "${_luker_webp_root}/src/dsp/yuv_sse41.c"
+)
+
 if(MSVC)
     set_source_files_properties(
         "${CMAKE_CURRENT_LIST_DIR}/stb_impl.c"
+        ${_luker_spng_sources}
         ${_luker_webp_sources}
         PROPERTIES COMPILE_OPTIONS "/W0"
     )
 else()
     set_source_files_properties(
         "${CMAKE_CURRENT_LIST_DIR}/stb_impl.c"
+        ${_luker_spng_sources}
         ${_luker_webp_sources}
         PROPERTIES COMPILE_OPTIONS "-w"
     )
+
+    set(_luker_image_target_is_x64 FALSE)
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            set(_luker_image_target_is_x64 TRUE)
+        endif()
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        set(_luker_image_target_is_x64 TRUE)
+    endif()
+
+    if(_luker_image_target_is_x64)
+        set_source_files_properties(
+            ${_luker_webp_sse41_sources}
+            PROPERTIES COMPILE_OPTIONS "-w;-msse4.1"
+        )
+    endif()
 endif()
 
 list(APPEND LUKER_NATIVE_ENGINE_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/stb_impl.c"
     "${CMAKE_CURRENT_LIST_DIR}/engine.cpp"
+    ${_luker_spng_sources}
     ${_luker_webp_sources}
 )
 list(APPEND LUKER_NATIVE_ENGINE_DEFINITIONS
+    SPNG_STATIC=1
     WEBP_EXTERN=extern
 )
 list(APPEND LUKER_NATIVE_ENGINE_INCLUDES
     "${_luker_image_tp}"
+    "${_luker_spng_root}"
     "${_luker_webp_root}"
     "${_luker_webp_root}/src"
+)
+list(APPEND LUKER_NATIVE_ENGINE_LIBS
+    luker_vendored_zlib
 )
 list(APPEND LUKER_NATIVE_NAPI_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/module.cpp"

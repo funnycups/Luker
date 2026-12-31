@@ -18,8 +18,9 @@ import {
 } from '../../src/character-card-parser.js';
 import { parseImageBuffer, processAvatarBuffer } from '../../src/characters/avatar.js';
 import { router as avatarsRouter } from '../../src/endpoints/avatars.js';
-import { generateThumbnail } from '../../src/endpoints/thumbnails.js';
-import { generateImageMetadata } from '../../src/endpoints/image-metadata.js';
+import { generateThumbnail, router as thumbnailsRouter } from '../../src/endpoints/thumbnails.js';
+import { generateImageMetadata, isAnimatedApng, isAnimatedWebP } from '../../src/endpoints/image-metadata.js';
+import { router as staticRouter } from '../../src/users/static-router.js';
 import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 import { REPO_ROOT, resolveRequiredNativeAddonPath, withNativeAddonEnv } from './_addon.js';
 
@@ -255,6 +256,135 @@ describe('native C++20 image engine parity and integration', () => {
         const bombMeta = await generateImageMetadata(bombBgFile, 'bg');
         expect(bombMeta.aspectRatio).toBe(1);
         expect(bombMeta.dominantColor).toBeNull();
+
+        // Async averageColorHexAsync matches synchronous averageColorHex and rejects corrupt images loudly
+        await expect(nativeImage.averageColorHexAsync(WEBP_8X6)).resolves.toBe(nativeImage.averageColorHex(WEBP_8X6));
+        const corruptFile = path.join(directories.backgrounds, 'corrupt.png');
+        fs.writeFileSync(corruptFile, Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01]));
+        await expect(generateImageMetadata(corruptFile, 'bg')).rejects.toThrow();
+
+        // APNG with >300-byte ancillary chunk before acTL is still detected as animated
+        const bigTextChunk = makeChunk('tEXt', Buffer.from(`Comment\0${'x'.repeat(400)}`, 'latin1'));
+        const actlChunk = makeChunk('acTL', Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]));
+        const ihdrEnd = 8 + 4 + 4 + 13 + 4;
+        const deepApng = Buffer.concat([
+            TRANSPARENT_PNG.subarray(0, ihdrEnd),
+            bigTextChunk,
+            actlChunk,
+            TRANSPARENT_PNG.subarray(ihdrEnd),
+        ]);
+        expect(isAnimatedApng(deepApng)).toBe(true);
+        expect(nativeImage.probeImage(deepApng).isAnimated).toBe(true);
+        expect(isAnimatedWebP(WEBP_8X6)).toBe(false);
+    });
+
+    test('supports compressed zTXt/iTXt character card chunks, EXIF-oriented JPEGs, and native HTTP WebP variant negotiation', async () => {
+        const nativeImage = getNativeImageEngine();
+        expect(nativeImage).not.toBeNull();
+
+        const makeChunk = (type, data) => {
+            const typeBuf = Buffer.from(type, 'ascii');
+            const lenBuf = Buffer.alloc(4);
+            lenBuf.writeUInt32BE(data.length, 0);
+            const crcBuf = Buffer.alloc(4);
+            crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+            return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+
+        // 1. Compressed zTXt and iTXt card read & strip parity across native and JS paths
+        const cardJson = JSON.stringify({ spec: 'chara_card_v3', spec_version: '3.0', data: { name: 'CompressedSera' } });
+        const b64 = Buffer.from(cardJson, 'utf8').toString('base64');
+        const ztxtChunk = makeChunk('zTXt', Buffer.concat([
+            Buffer.from('chara\0\0', 'latin1'),
+            zlib.deflateSync(Buffer.from(b64, 'latin1')),
+        ]));
+        const itxtChunk = makeChunk('iTXt', Buffer.concat([
+            Buffer.from('ccv3\0\x01\x00\0\0', 'latin1'),
+            zlib.deflateSync(Buffer.from(b64, 'latin1')),
+        ]));
+        const baseClean = stripCharacterMetadata(SEED_CARD_PNG);
+        const compressedCardPng = Buffer.concat([
+            baseClean.subarray(0, baseClean.length - 12),
+            ztxtChunk,
+            itxtChunk,
+            baseClean.subarray(baseClean.length - 12),
+        ]);
+
+        const nativeRead = withNativeAddonEnv(true, addonPath, () => readCard(compressedCardPng));
+        const jsRead = withNativeAddonEnv(false, addonPath, () => readCard(compressedCardPng));
+        expect(nativeRead).toBe(cardJson);
+        expect(jsRead).toBe(cardJson);
+
+        const nativeStripped = withNativeAddonEnv(true, addonPath, () => stripCharacterMetadata(compressedCardPng));
+        const jsStripped = withNativeAddonEnv(false, addonPath, () => stripCharacterMetadata(compressedCardPng));
+        expect(nativeStripped.equals(baseClean)).toBe(true);
+        expect(jsStripped.equals(baseClean)).toBe(true);
+
+        // 2. EXIF Orientation 6 (90 deg CW, little-endian "II" TIFF) JPEG probe + decode
+        const rawJpg = nativeImage.processImage(WEBP_8X6, { format: 'jpeg', quality: 92 }).buffer;
+        const app1LittleEndianOrient6 = Buffer.from([
+            0xFF, 0xE1, 0x00, 0x1E,
+            0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+            0x01, 0x00,
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+        ]);
+        const exifJpg = Buffer.concat([rawJpg.subarray(0, 2), app1LittleEndianOrient6, rawJpg.subarray(2)]);
+        expect(nativeImage.probeImage(exifJpg)).toEqual({
+            format: 'jpeg',
+            width: 6,
+            height: 8,
+            isAnimated: false,
+        });
+        const decodedExif = await nativeImage.processImageAsync(exifJpg, { format: 'png' });
+        expect(decodedExif.width).toBe(6);
+        expect(decodedExif.height).toBe(8);
+
+        // 3. Native HTTP WebP variant negotiation on static-router & thumbnails
+        const variantRoot = fs.mkdtempSync(path.join(tempDir, 'native-variants-'));
+        const dirs = {
+            ...makeMediaDirectories(variantRoot),
+            assets: path.join(variantRoot, 'assets'),
+            userImages: path.join(variantRoot, 'user', 'images'),
+            files: path.join(variantRoot, 'user', 'files'),
+            fonts: path.join(variantRoot, 'user', 'fonts'),
+            extensions: path.join(variantRoot, 'extensions'),
+        };
+        for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
+        const beachPng = fs.readFileSync(path.join(REPO_ROOT, 'default/content/backgrounds/landscape beach day.png'));
+        fs.writeFileSync(path.join(dirs.backgrounds, 'beach.png'), beachPng);
+        fs.writeFileSync(path.join(dirs.characters, 'card.png'), SEED_CARD_PNG);
+
+        const app = express();
+        app.use((req, _res, next) => {
+            req.user = { directories: dirs };
+            next();
+        });
+        app.use('/', staticRouter);
+        app.use('/thumbnail', thumbnailsRouter);
+
+        const binaryParser = (res, cb) => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+        };
+
+        const variantRes = await request(app)
+            .get('/backgrounds/beach.png?w=500')
+            .set('Accept', 'image/webp,*/*;q=0.8')
+            .buffer(true)
+            .parse(binaryParser)
+            .expect(200);
+        expect(variantRes.headers['content-type']).toMatch(/^image\/webp\b/);
+        const probedVariant = nativeImage.probeImage(variantRes.body);
+        expect(probedVariant.format).toBe('webp');
+        expect(probedVariant.width).toBe(640);
+
+        await request(app)
+            .get('/backgrounds/beach.png?w=500')
+            .set('Accept', 'image/webp,*/*;q=0.8')
+            .set('If-None-Match', variantRes.headers.etag)
+            .expect(304);
     });
 
     test('Express /api/avatars upload and copy routes process WebP, corrupt uploads, character cards, and thumbnails natively', async () => {

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -14,6 +15,7 @@
 #endif
 
 #define STBI_NO_STDIO
+#define STBI_NO_PNG
 #define STBI_NO_PSD
 #define STBI_NO_TGA
 #define STBI_NO_HDR
@@ -22,6 +24,9 @@
 #include "stb_image.h"
 #include "stb_image_resize2.h"
 #include "stb_image_write.h"
+
+#include "spng.h"
+#include "zlib.h"
 
 #include "src/webp/decode.h"
 #include "src/webp/encode.h"
@@ -126,11 +131,15 @@ uint16_t read_le16(const uint8_t* p) noexcept {
     return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
 }
 
-int32_t read_le32_signed(const uint8_t* p) noexcept {
-    const uint32_t u = static_cast<uint32_t>(p[0])
+uint32_t read_le32(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0])
         | (static_cast<uint32_t>(p[1]) << 8)
         | (static_cast<uint32_t>(p[2]) << 16)
         | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+int32_t read_le32_signed(const uint8_t* p) noexcept {
+    const uint32_t u = read_le32(p);
     int32_t s = 0;
     std::memcpy(&s, &u, sizeof(s));
     return s;
@@ -314,14 +323,6 @@ std::vector<ParsedPngChunk> parse_png_chunks(std::span<const uint8_t> data) {
             throw ImageError("PNG_MISSING_IHDR", "IHDR header missing");
         }
 
-        if (name_str == "IEND") {
-            ended = true;
-            chunk.data_length = 0;
-            chunk.raw_length = (idx + 12 <= len) ? 12 : (len - idx);
-            chunks.push_back(chunk);
-            break;
-        }
-
         if (chunk_len > len - data_start || (len - data_start - chunk_len) < 4) {
             throw ImageError("PNG_TRUNCATED", ".png file ended prematurely: truncated " + name_str + " chunk");
         }
@@ -333,6 +334,27 @@ std::vector<ParsedPngChunk> parse_png_chunks(std::span<const uint8_t> data) {
             throw ImageError(
                 "PNG_BAD_CRC",
                 "CRC values for " + name_str + " header do not match, PNG file is likely corrupted");
+        }
+
+        if (chunks.empty()) {
+            if (chunk_len != 13) {
+                throw ImageError("PNG_INVALID_IHDR", "Invalid PNG IHDR chunk length");
+            }
+            const uint32_t ihdr_w = read_be32(bytes + data_start);
+            const uint32_t ihdr_h = read_be32(bytes + data_start + 4);
+            if (ihdr_w == 0 || ihdr_h == 0 || ihdr_w > 0x7FFFFFFFu || ihdr_h > 0x7FFFFFFFu) {
+                throw ImageError("PNG_INVALID_IHDR", "Invalid PNG IHDR dimensions");
+            }
+        }
+
+        if (name_str == "IEND") {
+            if (chunk_len != 0) {
+                throw ImageError("PNG_INVALID_IEND", "Invalid non-empty PNG IEND chunk");
+            }
+            ended = true;
+            chunk.raw_length = 12;
+            chunks.push_back(chunk);
+            break;
         }
 
         chunk.raw_length = static_cast<size_t>(chunk_len) + 12;
@@ -347,8 +369,14 @@ std::vector<ParsedPngChunk> parse_png_chunks(std::span<const uint8_t> data) {
     return chunks;
 }
 
+bool is_any_text_chunk(const char name[4]) noexcept {
+    return std::memcmp(name, "tEXt", 4) == 0
+        || std::memcmp(name, "zTXt", 4) == 0
+        || std::memcmp(name, "iTXt", 4) == 0;
+}
+
 bool is_card_text_chunk(const uint8_t* bytes, const ParsedPngChunk& chunk) noexcept {
-    if (std::memcmp(chunk.name, "tEXt", 4) != 0) {
+    if (!is_any_text_chunk(chunk.name)) {
         return false;
     }
     const uint8_t* payload = bytes + chunk.data_offset;
@@ -358,6 +386,56 @@ bool is_card_text_chunk(const uint8_t* bytes, const ParsedPngChunk& chunk) noexc
     }
     const size_t key_len = static_cast<size_t>(static_cast<const uint8_t*>(nul) - payload);
     return equals_ascii_ci(payload, key_len, "chara") || equals_ascii_ci(payload, key_len, "ccv3");
+}
+
+// downstream-limit(storage): 64 MiB cap on inflated character card text chunk prevents compressed zTXt/iTXt bombs from exhausting process memory while accommodating multi-MB embedded-lorebook cards.
+constexpr size_t kMaxCardTextInflateBytes = 64u * 1024u * 1024u;
+
+std::vector<uint8_t> inflate_png_text_stream(const uint8_t* src, size_t src_len, size_t max_bytes) {
+    z_stream strm{};
+    strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src));
+    strm.avail_in = 0;
+    if (inflateInit(&strm) != Z_OK) {
+        throw ImageError("PNG_INVALID_TEXT_CHUNK", "Failed to initialize zlib inflater for PNG text chunk");
+    }
+    struct ZGuard {
+        z_stream* s;
+        ~ZGuard() { inflateEnd(s); }
+    } guard{&strm};
+
+    std::vector<uint8_t> out;
+    out.reserve(std::min<size_t>(max_bytes, std::max<size_t>(4096, src_len * 4)));
+    std::array<uint8_t, 32768> buf{};
+    size_t in_offset = 0;
+
+    while (true) {
+        if (strm.avail_in == 0 && in_offset < src_len) {
+            const size_t chunk = std::min<size_t>(src_len - in_offset, 1u << 24);
+            strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(src + in_offset));
+            strm.avail_in = static_cast<uInt>(chunk);
+            in_offset += chunk;
+        }
+        strm.next_out = buf.data();
+        strm.avail_out = static_cast<uInt>(buf.size());
+        const int rc = inflate(&strm, Z_NO_FLUSH);
+        const size_t produced = buf.size() - strm.avail_out;
+        if (produced > 0) {
+            if (produced > max_bytes - out.size()) {
+                throw ImageError("PNG_CHUNK_TOO_LARGE", "Compressed PNG text chunk exceeds 64 MiB inflate limit");
+            }
+            out.insert(out.end(), buf.data(), buf.data() + produced);
+        }
+        if (rc == Z_STREAM_END) {
+            break;
+        }
+        if (rc != Z_OK) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Corrupt compressed PNG text chunk stream");
+        }
+        if (strm.avail_in == 0 && in_offset >= src_len && produced == 0) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Truncated compressed PNG text chunk stream");
+        }
+    }
+    return out;
 }
 
 void append_text_chunk(std::vector<uint8_t>& out, const CardTextChunk& chunk) {
@@ -409,18 +487,28 @@ struct RgbaImage {
 // downstream-limit(hardware): 100M pixels expands to ~381 MiB per RGBA buffer (~1.15-1.5 GiB peak across decoder, RgbaImage copy, and resize/encode buffers), keeping single-image native allocations below container/mobile RAM limits.
 constexpr uint64_t kMaxDecodePixels = 100'000'000ull;
 constexpr uint64_t kMaxDecodeRgbaBytes = kMaxDecodePixels * 4ull;
+// downstream-limit(hardware): 64 MiB ancillary chunk cache ceiling bounds compressed zTXt/iTXt/iCCP expansion inside libspng while permitting large embedded-lorebook PNGs.
+constexpr size_t kMaxAncillaryCacheBytes = 64u * 1024u * 1024u;
 
-void validate_decode_dimensions(int32_t width, int32_t height) {
+uint64_t resolve_pixel_limit(uint64_t requested_max_pixels) noexcept {
+    if (requested_max_pixels > 0 && requested_max_pixels < kMaxDecodePixels) {
+        return requested_max_pixels;
+    }
+    return kMaxDecodePixels;
+}
+
+void validate_decode_dimensions(int32_t width, int32_t height, uint64_t max_pixels = kMaxDecodePixels) {
     if (width <= 0 || height <= 0) {
         throw ImageError("IMAGE_INVALID_DIMENSIONS", "Image dimensions must be positive");
     }
+    const uint64_t limit = resolve_pixel_limit(max_pixels);
     const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-    if (pixels > kMaxDecodePixels) {
+    if (pixels > limit) {
         throw ImageError(
             "IMAGE_TOO_LARGE",
             "Image dimensions " + std::to_string(width) + "x" + std::to_string(height)
                 + " (" + std::to_string(pixels) + " pixels) exceed maximum safe decode limit of "
-                + std::to_string(kMaxDecodePixels) + " pixels");
+                + std::to_string(limit) + " pixels");
     }
     const uint64_t rgba_bytes = pixels * 4ull;
     if (rgba_bytes > kMaxDecodeRgbaBytes || rgba_bytes > std::numeric_limits<size_t>::max()) {
@@ -440,12 +528,287 @@ size_t checked_pixel_bytes(int32_t width, int32_t height, size_t channels) {
     return static_cast<size_t>(pixels * channels);
 }
 
-RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
+// ---------------------------------------------------------------------------
+// JPEG APP1 EXIF Orientation (1..8) parser & pixel transformer
+// ---------------------------------------------------------------------------
+int parse_exif_tiff_orientation(const uint8_t* tiff, size_t tiff_len) noexcept {
+    if (tiff_len < 8) return 1;
+    bool little_endian = false;
+    if (tiff[0] == 'I' && tiff[1] == 'I') {
+        little_endian = true;
+    } else if (tiff[0] == 'M' && tiff[1] == 'M') {
+        little_endian = false;
+    } else {
+        return 1;
+    }
+
+    auto rd16 = [&](size_t off) noexcept -> uint16_t {
+        return little_endian ? read_le16(tiff + off) : read_be16(tiff + off);
+    };
+    auto rd32 = [&](size_t off) noexcept -> uint32_t {
+        return little_endian ? read_le32(tiff + off) : read_be32(tiff + off);
+    };
+
+    if (rd16(2) != 42u) return 1;
+    const uint32_t ifd0 = rd32(4);
+    if (ifd0 > tiff_len || tiff_len - ifd0 < 2) return 1;
+
+    const uint16_t count = rd16(ifd0);
+    size_t pos = static_cast<size_t>(ifd0) + 2;
+    for (uint16_t i = 0; i < count; ++i, pos += 12) {
+        if (pos + 12 > tiff_len) break;
+        const uint16_t tag = rd16(pos);
+        const uint16_t type = rd16(pos + 2);
+        const uint32_t val_count = rd32(pos + 4);
+        if (tag == 0x0112u && type == 3u && val_count == 1u) {
+            const uint16_t orient = rd16(pos + 8);
+            if (orient >= 1u && orient <= 8u) {
+                return static_cast<int>(orient);
+            }
+            return 1;
+        }
+    }
+    return 1;
+}
+
+struct JpegHeaderInfo {
+    int32_t width = 0;
+    int32_t height = 0;
+    int orientation = 1;
+    bool found_sof = false;
+};
+
+JpegHeaderInfo scan_jpeg_headers(std::span<const uint8_t> data) noexcept {
+    JpegHeaderInfo info;
+    size_t pos = 2;
+    while (pos + 4 <= data.size()) {
+        while (pos < data.size() && data[pos] != 0xFF) ++pos;
+        while (pos < data.size() && data[pos] == 0xFF) ++pos;
+        if (pos >= data.size()) break;
+        const uint8_t marker = data[pos++];
+        if (marker == 0xD9 || marker == 0xDA) break;  // EOI or SOS
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+        if (pos + 2 > data.size()) break;
+        const uint16_t seg_len = read_be16(data.data() + pos);
+        if (seg_len < 2 || pos + seg_len > data.size()) break;
+
+        if (marker == 0xE1 && seg_len >= 16) {
+            const uint8_t* payload = data.data() + pos + 2;
+            const size_t payload_len = static_cast<size_t>(seg_len) - 2;
+            if (std::memcmp(payload, "Exif\0\0", 6) == 0 && info.orientation == 1) {
+                info.orientation = parse_exif_tiff_orientation(payload + 6, payload_len - 6);
+            }
+        } else {
+            const bool is_sof = (marker >= 0xC0 && marker <= 0xCF)
+                && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+            if (is_sof && seg_len >= 7 && !info.found_sof) {
+                const int32_t h = static_cast<int32_t>(read_be16(data.data() + pos + 3));
+                const int32_t w = static_cast<int32_t>(read_be16(data.data() + pos + 5));
+                if (w > 0 && h > 0) {
+                    info.width = w;
+                    info.height = h;
+                    info.found_sof = true;
+                }
+            }
+        }
+        pos += seg_len;
+    }
+    return info;
+}
+
+RgbaImage apply_exif_orientation(RgbaImage&& src, int orientation) {
+    if (orientation <= 1 || orientation > 8) {
+        return std::move(src);
+    }
+    const int32_t w = src.width;
+    const int32_t h = src.height;
+    const bool swap_axes = (orientation >= 5);
+    const int32_t dst_w = swap_axes ? h : w;
+    const int32_t dst_h = swap_axes ? w : h;
+
+    RgbaImage dst;
+    dst.width = dst_w;
+    dst.height = dst_h;
+    dst.pixels.resize(checked_pixel_bytes(dst_w, dst_h, 4));
+
+    const uint8_t* sp = src.pixels.data();
+    uint8_t* dp = dst.pixels.data();
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            int32_t dx = x;
+            int32_t dy = y;
+            switch (orientation) {
+                case 2: dx = w - 1 - x; dy = y; break;
+                case 3: dx = w - 1 - x; dy = h - 1 - y; break;
+                case 4: dx = x; dy = h - 1 - y; break;
+                case 5: dx = y; dy = x; break;
+                case 6: dx = h - 1 - y; dy = x; break;
+                case 7: dx = h - 1 - y; dy = w - 1 - x; break;
+                case 8: dx = y; dy = w - 1 - x; break;
+                default: break;
+            }
+            const size_t src_off = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
+            const size_t dst_off = (static_cast<size_t>(dy) * static_cast<size_t>(dst_w) + static_cast<size_t>(dx)) * 4u;
+            std::memcpy(dp + dst_off, sp + src_off, 4);
+        }
+    }
+    return dst;
+}
+
+// ---------------------------------------------------------------------------
+// libspng PNG decode & encode helpers
+// ---------------------------------------------------------------------------
+RgbaImage decode_png_to_rgba(std::span<const uint8_t> data, uint64_t max_pixels) {
+    struct SpngGuard {
+        spng_ctx* ctx = nullptr;
+        ~SpngGuard() {
+            if (ctx != nullptr) spng_ctx_free(ctx);
+        }
+    } guard{spng_ctx_new(0)};
+
+    if (guard.ctx == nullptr) {
+        throw ImageError("IMAGE_DECODE_FAILED", "Failed to allocate PNG decoder context");
+    }
+
+    if (spng_set_chunk_limits(guard.ctx, kMaxAncillaryCacheBytes, kMaxAncillaryCacheBytes) != 0) {
+        throw ImageError("IMAGE_DECODE_FAILED", "Failed to configure PNG ancillary chunk limits");
+    }
+
+    int err = spng_set_png_buffer(guard.ctx, data.data(), data.size());
+    if (err != 0) {
+        throw ImageError("IMAGE_DECODE_FAILED", std::string("Failed to initialize PNG buffer: ") + spng_strerror(err));
+    }
+
+    spng_ihdr ihdr{};
+    err = spng_get_ihdr(guard.ctx, &ihdr);
+    if (err != 0) {
+        if (err == SPNG_EUSER_WIDTH || err == SPNG_EUSER_HEIGHT || err == SPNG_ECHUNK_LIMITS) {
+            throw ImageError("IMAGE_TOO_LARGE", std::string("PNG exceeds decode limit: ") + spng_strerror(err));
+        }
+        throw ImageError("IMAGE_DECODE_FAILED", std::string("Failed to read PNG IHDR: ") + spng_strerror(err));
+    }
+    if (ihdr.width == 0 || ihdr.height == 0) {
+        throw ImageError("IMAGE_INVALID_DIMENSIONS", "Image dimensions must be positive");
+    }
+    if (ihdr.width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+        || ihdr.height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+        throw ImageError(
+            "IMAGE_TOO_LARGE",
+            "Image dimensions " + std::to_string(ihdr.width) + "x" + std::to_string(ihdr.height)
+                + " exceed maximum safe decode limit");
+    }
+
+    const int32_t width = static_cast<int32_t>(ihdr.width);
+    const int32_t height = static_cast<int32_t>(ihdr.height);
+    validate_decode_dimensions(width, height, max_pixels);
+
+    size_t out_size = 0;
+    err = spng_decoded_image_size(guard.ctx, SPNG_FMT_RGBA8, &out_size);
+    if (err != 0) {
+        if (err == SPNG_ECHUNK_LIMITS) {
+            throw ImageError("IMAGE_TOO_LARGE", std::string("PNG ancillary chunk exceeds decode limit: ") + spng_strerror(err));
+        }
+        throw ImageError("IMAGE_DECODE_FAILED", std::string("Failed to compute decoded PNG size: ") + spng_strerror(err));
+    }
+    const size_t expected_bytes = checked_pixel_bytes(width, height, 4);
+    if (out_size != expected_bytes) {
+        throw ImageError("IMAGE_DECODE_FAILED", "Decoded PNG byte size does not match RGBA dimensions");
+    }
+
+    RgbaImage out;
+    out.width = width;
+    out.height = height;
+    out.pixels.resize(out_size);
+
+    err = spng_decode_image(guard.ctx, out.pixels.data(), out.pixels.size(), SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
+    if (err != 0) {
+        if (err == SPNG_ECHUNK_LIMITS) {
+            throw ImageError("IMAGE_TOO_LARGE", std::string("PNG ancillary chunk exceeds decode limit: ") + spng_strerror(err));
+        }
+        throw ImageError("IMAGE_DECODE_FAILED", std::string("Failed to decode PNG image: ") + spng_strerror(err));
+    }
+    return out;
+}
+
+std::vector<uint8_t> encode_rgba_to_png(const RgbaImage& img) {
+    struct SpngGuard {
+        spng_ctx* ctx = nullptr;
+        ~SpngGuard() {
+            if (ctx != nullptr) spng_ctx_free(ctx);
+        }
+    } guard{spng_ctx_new(SPNG_CTX_ENCODER)};
+
+    if (guard.ctx == nullptr) {
+        throw ImageError("IMAGE_ENCODE_FAILED", "Failed to allocate PNG encoder context");
+    }
+
+    int err = spng_set_option(guard.ctx, SPNG_ENCODE_TO_BUFFER, 1);
+    if (err != 0) {
+        throw ImageError("IMAGE_ENCODE_FAILED", std::string("Failed to configure PNG encoder buffer: ") + spng_strerror(err));
+    }
+    (void)spng_set_option(guard.ctx, SPNG_IMG_COMPRESSION_LEVEL, 6);
+
+    const size_t pixel_count = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
+    const uint8_t* src = img.pixels.data();
+    bool has_transparency = false;
+    for (size_t i = 0; i < pixel_count; ++i) {
+        if (src[i * 4 + 3] != 0xFFu) {
+            has_transparency = true;
+            break;
+        }
+    }
+
+    spng_ihdr ihdr{};
+    ihdr.width = static_cast<uint32_t>(img.width);
+    ihdr.height = static_cast<uint32_t>(img.height);
+    ihdr.bit_depth = 8;
+    ihdr.color_type = has_transparency ? SPNG_COLOR_TYPE_TRUECOLOR_ALPHA : SPNG_COLOR_TYPE_TRUECOLOR;
+    err = spng_set_ihdr(guard.ctx, &ihdr);
+    if (err != 0) {
+        throw ImageError("IMAGE_ENCODE_FAILED", std::string("Failed to set PNG IHDR: ") + spng_strerror(err));
+    }
+
+    std::vector<uint8_t> rgb;
+    const void* encode_ptr = src;
+    size_t encode_len = img.pixels.size();
+    if (!has_transparency) {
+        rgb.resize(checked_pixel_bytes(img.width, img.height, 3));
+        uint8_t* dst = rgb.data();
+        for (size_t i = 0; i < pixel_count; ++i) {
+            dst[i * 3] = src[i * 4];
+            dst[i * 3 + 1] = src[i * 4 + 1];
+            dst[i * 3 + 2] = src[i * 4 + 2];
+        }
+        encode_ptr = rgb.data();
+        encode_len = rgb.size();
+    }
+
+    err = spng_encode_image(guard.ctx, encode_ptr, encode_len, SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
+    if (err != 0) {
+        throw ImageError("IMAGE_ENCODE_FAILED", std::string("Failed to encode PNG output: ") + spng_strerror(err));
+    }
+
+    size_t png_size = 0;
+    void* raw_png = spng_get_png_buffer(guard.ctx, &png_size, &err);
+    std::unique_ptr<void, decltype(&std::free)> raw_guard(raw_png, &std::free);
+    if (err != 0 || raw_png == nullptr || png_size == 0) {
+        throw ImageError("IMAGE_ENCODE_FAILED", std::string("Failed to retrieve encoded PNG buffer: ") + spng_strerror(err));
+    }
+
+    const auto* bytes = static_cast<const uint8_t*>(raw_png);
+    return std::vector<uint8_t>(bytes, bytes + png_size);
+}
+
+RgbaImage decode_to_rgba(std::span<const uint8_t> data, uint64_t max_pixels = 0) {
     if (data.empty()) {
         throw ImageError("IMAGE_EMPTY", "Image buffer is empty");
     }
     if (data.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
         throw ImageError("IMAGE_TOO_LARGE", "Image buffer exceeds 2 GiB decoder limit");
+    }
+
+    if (has_png_signature(data)) {
+        return decode_png_to_rgba(data, max_pixels);
     }
 
     if (has_webp_signature(data)) {
@@ -455,7 +818,7 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             || info_width <= 0 || info_height <= 0) {
             throw ImageError("IMAGE_DECODE_FAILED", "Failed to read WebP image header");
         }
-        validate_decode_dimensions(info_width, info_height);
+        validate_decode_dimensions(info_width, info_height, max_pixels);
 
         int width = 0;
         int height = 0;
@@ -467,13 +830,22 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             throw ImageError("IMAGE_DECODE_FAILED", "Failed to decode WebP image");
         }
         std::unique_ptr<uint8_t, decltype(&WebPFree)> decoded_guard(decoded, &WebPFree);
-        validate_decode_dimensions(width, height);
+        validate_decode_dimensions(width, height, max_pixels);
         const size_t total = checked_pixel_bytes(width, height, 4);
         RgbaImage out;
         out.width = width;
         out.height = height;
         out.pixels.assign(decoded, decoded + total);
         return out;
+    }
+
+    int jpeg_orientation = 1;
+    if (has_jpeg_signature(data)) {
+        const auto jpg_hdr = scan_jpeg_headers(data);
+        if (jpg_hdr.found_sof) {
+            validate_decode_dimensions(jpg_hdr.width, jpg_hdr.height, max_pixels);
+        }
+        jpeg_orientation = jpg_hdr.orientation;
     }
 
     int info_width = 0;
@@ -490,7 +862,7 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             "IMAGE_DECODE_FAILED",
             std::string("Failed to decode image: ") + (reason != nullptr ? reason : "unsupported or corrupt format"));
     }
-    validate_decode_dimensions(info_width, info_height);
+    validate_decode_dimensions(info_width, info_height, max_pixels);
 
     int width = 0;
     int height = 0;
@@ -509,12 +881,15 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             std::string("Failed to decode image: ") + (reason != nullptr ? reason : "unsupported or corrupt format"));
     }
     std::unique_ptr<unsigned char, decltype(&stbi_image_free)> decoded_guard(decoded, &stbi_image_free);
-    validate_decode_dimensions(width, height);
+    validate_decode_dimensions(width, height, max_pixels);
     const size_t total = checked_pixel_bytes(width, height, 4);
     RgbaImage out;
     out.width = width;
     out.height = height;
     out.pixels.assign(decoded, decoded + total);
+    if (jpeg_orientation > 1) {
+        return apply_exif_orientation(std::move(out), jpeg_orientation);
+    }
     return out;
 }
 
@@ -623,50 +998,39 @@ ImageProbeResult probe_gif(std::span<const uint8_t> data) {
 }
 
 ImageProbeResult probe_jpeg(std::span<const uint8_t> data) {
-    size_t pos = 2;
-    while (pos + 4 <= data.size()) {
-        // Skip fill 0xFF bytes.
-        while (pos < data.size() && data[pos] != 0xFF) {
-            ++pos;
-        }
-        while (pos < data.size() && data[pos] == 0xFF) {
-            ++pos;
-        }
-        if (pos >= data.size()) {
-            break;
-        }
-        const uint8_t marker = data[pos++];
-        if (marker == 0xD9 || marker == 0xDA) {
-            break;  // EOI or SOS
-        }
-        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
-            continue;  // Standalone markers without length
-        }
-        if (pos + 2 > data.size()) {
-            break;
-        }
-        const uint16_t seg_len = read_be16(data.data() + pos);
-        if (seg_len < 2 || pos + seg_len > data.size()) {
-            break;
-        }
-        const bool is_sof = (marker >= 0xC0 && marker <= 0xCF)
-            && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-        if (is_sof && seg_len >= 7) {
-            const int32_t height = static_cast<int32_t>(read_be16(data.data() + pos + 3));
-            const int32_t width = static_cast<int32_t>(read_be16(data.data() + pos + 5));
-            if (width > 0 && height > 0) {
-                return ImageProbeResult{"jpeg", width, height, false};
-            }
-        }
-        pos += seg_len;
+    const auto info = scan_jpeg_headers(data);
+    if (!info.found_sof || info.width <= 0 || info.height <= 0) {
+        throw ImageError("IMAGE_PROBE_FAILED", "Could not locate JPEG SOF frame header");
     }
-    throw ImageError("IMAGE_PROBE_FAILED", "Could not locate JPEG SOF frame header");
+    const bool swap_axes = (info.orientation >= 5 && info.orientation <= 8);
+    return ImageProbeResult{
+        "jpeg",
+        swap_axes ? info.height : info.width,
+        swap_axes ? info.width : info.height,
+        false,
+    };
 }
 
 ImageProbeResult probe_bmp(std::span<const uint8_t> data) {
-    const int32_t width = read_le32_signed(data.data() + 18);
-    const int32_t height_raw = read_le32_signed(data.data() + 22);
-    const int32_t height = height_raw < 0 ? -height_raw : height_raw;
+    if (data.size() < 26) {
+        throw ImageError("IMAGE_PROBE_FAILED", "Truncated BMP header");
+    }
+    const uint32_t dib_size = read_le32(data.data() + 14);
+    int32_t width = 0;
+    int32_t height = 0;
+    if (dib_size == 12u) {
+        width = static_cast<int32_t>(read_le16(data.data() + 18));
+        height = static_cast<int32_t>(read_le16(data.data() + 20));
+    } else if (dib_size >= 40u) {
+        width = read_le32_signed(data.data() + 18);
+        const int32_t height_raw = read_le32_signed(data.data() + 22);
+        if (height_raw == std::numeric_limits<int32_t>::min()) {
+            throw ImageError("IMAGE_PROBE_FAILED", "Invalid BMP dimensions");
+        }
+        height = height_raw < 0 ? -height_raw : height_raw;
+    } else {
+        throw ImageError("IMAGE_PROBE_FAILED", "Unsupported BMP DIB header");
+    }
     if (width <= 0 || height <= 0) {
         throw ImageError("IMAGE_PROBE_FAILED", "Invalid BMP dimensions");
     }
@@ -709,11 +1073,12 @@ RgbaImage resize_rgba_region(
     int32_t src_h,
     int32_t src_stride_bytes,
     int32_t dst_w,
-    int32_t dst_h) {
+    int32_t dst_h,
+    uint64_t max_pixels) {
     if (dst_w <= 0 || dst_h <= 0) {
         throw ImageError("IMAGE_INVALID_RESIZE", "Target resize dimensions must be positive");
     }
-    validate_decode_dimensions(dst_w, dst_h);
+    validate_decode_dimensions(dst_w, dst_h, max_pixels);
     RgbaImage dst;
     dst.width = dst_w;
     dst.height = dst_h;
@@ -762,7 +1127,7 @@ PngCardReadResult read_card_chunks(std::span<const uint8_t> png_bytes) {
     bool has_any_text = false;
 
     for (const auto& chunk : chunks) {
-        if (std::memcmp(chunk.name, "tEXt", 4) != 0) {
+        if (!is_any_text_chunk(chunk.name)) {
             continue;
         }
         has_any_text = true;
@@ -789,21 +1154,73 @@ PngCardReadResult read_card_chunks(std::span<const uint8_t> png_bytes) {
     }
 
     const uint8_t* payload = bytes + selected->data_offset;
-    const void* nul = std::memchr(payload, 0, selected->data_length);
+    const size_t payload_len = selected->data_length;
+    const void* nul = std::memchr(payload, 0, payload_len);
     if (nul == nullptr) {
-        throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid tEXt chunk: missing keyword separator");
+        throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid PNG text chunk: missing keyword separator");
     }
     const size_t sep = static_cast<size_t>(static_cast<const uint8_t*>(nul) - payload);
-    const size_t text_offset = sep + 1;
-    const size_t text_len = selected->data_length - text_offset;
-    if (std::memchr(payload + text_offset, 0, text_len) != nullptr) {
+
+    std::vector<uint8_t> inflated;
+    const uint8_t* b64_ptr = nullptr;
+    size_t b64_len = 0;
+
+    if (std::memcmp(selected->name, "tEXt", 4) == 0) {
+        const size_t text_offset = sep + 1;
+        b64_ptr = payload + text_offset;
+        b64_len = payload_len - text_offset;
+    } else if (std::memcmp(selected->name, "zTXt", 4) == 0) {
+        if (sep + 2 > payload_len) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid zTXt chunk: missing compression method");
+        }
+        if (payload[sep + 1] != 0) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Unsupported zTXt compression method");
+        }
+        inflated = inflate_png_text_stream(payload + sep + 2, payload_len - (sep + 2), kMaxCardTextInflateBytes);
+        b64_ptr = inflated.data();
+        b64_len = inflated.size();
+    } else {
+        // iTXt: keyword\0<compression_flag><compression_method><language_tag>\0<translated_keyword>\0<text>
+        if (sep + 5 > payload_len) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Truncated iTXt chunk header");
+        }
+        const uint8_t comp_flag = payload[sep + 1];
+        const uint8_t comp_method = payload[sep + 2];
+        if (comp_flag > 1 || (comp_flag == 1 && comp_method != 0)) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid iTXt compression header");
+        }
+        const size_t lang_start = sep + 3;
+        const void* lang_nul = std::memchr(payload + lang_start, 0, payload_len - lang_start);
+        if (lang_nul == nullptr) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid iTXt chunk: unterminated language tag");
+        }
+        const size_t trans_start = static_cast<size_t>(static_cast<const uint8_t*>(lang_nul) - payload) + 1;
+        if (trans_start > payload_len) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid iTXt chunk: missing translated keyword");
+        }
+        const void* trans_nul = std::memchr(payload + trans_start, 0, payload_len - trans_start);
+        if (trans_nul == nullptr) {
+            throw ImageError("PNG_INVALID_TEXT_CHUNK", "Invalid iTXt chunk: unterminated translated keyword");
+        }
+        const size_t text_offset = static_cast<size_t>(static_cast<const uint8_t*>(trans_nul) - payload) + 1;
+        if (comp_flag == 1) {
+            inflated = inflate_png_text_stream(payload + text_offset, payload_len - text_offset, kMaxCardTextInflateBytes);
+            b64_ptr = inflated.data();
+            b64_len = inflated.size();
+        } else {
+            b64_ptr = payload + text_offset;
+            b64_len = payload_len - text_offset;
+        }
+    }
+
+    if (b64_len > 0 && std::memchr(b64_ptr, 0, b64_len) != nullptr) {
         throw ImageError(
             "PNG_INVALID_TEXT_CHUNK",
-            "Invalid NULL character found. 0x00 character is not permitted in tEXt content");
+            "Invalid NULL character found. 0x00 character is not permitted in text content");
     }
 
     return PngCardReadResult{
-        base64_decode(payload + text_offset, text_len),
+        base64_decode(b64_ptr, b64_len),
         selected == ccv3_chunk ? "ccv3" : "chara",
     };
 }
@@ -871,8 +1288,8 @@ ImageProbeResult probe_image(std::span<const uint8_t> data) {
     throw ImageError("IMAGE_PROBE_FAILED", "Unrecognized or unsupported image header");
 }
 
-std::string average_color_hex(std::span<const uint8_t> data) {
-    const RgbaImage img = decode_to_rgba(data);
+std::string average_color_hex(std::span<const uint8_t> data, uint64_t max_pixels) {
+    const RgbaImage img = decode_to_rgba(data, max_pixels);
     const uint64_t pixel_count = static_cast<uint64_t>(img.width) * static_cast<uint64_t>(img.height);
     if (pixel_count == 0) {
         return "#808080";
@@ -896,7 +1313,7 @@ std::string average_color_hex(std::span<const uint8_t> data) {
 }
 
 ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions& options) {
-    RgbaImage img = decode_to_rgba(input);
+    RgbaImage img = decode_to_rgba(input, options.max_pixels);
     const int32_t source_width = img.width;
     const int32_t source_height = img.height;
 
@@ -905,11 +1322,33 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
             || !std::isfinite(options.crop.width) || !std::isfinite(options.crop.height)) {
             throw ImageError("IMAGE_INVALID_CROP", "Crop coordinates must be finite numbers");
         }
-        const int32_t rx = std::max(0, static_cast<int32_t>(std::floor(options.crop.x)));
-        const int32_t ry = std::max(0, static_cast<int32_t>(std::floor(options.crop.y)));
-        const int32_t rw = static_cast<int32_t>(std::lround(options.crop.width));
-        const int32_t rh = static_cast<int32_t>(std::lround(options.crop.height));
-        img = crop_rgba(img, rx, ry, rw, rh);
+        constexpr double kMaxCoord = 1.0e8;
+        if (options.crop.x < -kMaxCoord || options.crop.x > kMaxCoord
+            || options.crop.y < -kMaxCoord || options.crop.y > kMaxCoord
+            || options.crop.width <= 0.0 || options.crop.width > kMaxCoord
+            || options.crop.height <= 0.0 || options.crop.height > kMaxCoord) {
+            throw ImageError("IMAGE_INVALID_CROP", "Crop coordinates out of valid bounds");
+        }
+        const int64_t x0 = static_cast<int64_t>(std::floor(options.crop.x));
+        const int64_t y0 = static_cast<int64_t>(std::floor(options.crop.y));
+        const int64_t w0 = std::llround(options.crop.width);
+        const int64_t h0 = std::llround(options.crop.height);
+        if (w0 <= 0 || h0 <= 0) {
+            throw ImageError("IMAGE_INVALID_CROP", "Crop dimensions must be positive");
+        }
+        const int64_t cx0 = std::max<int64_t>(0, x0);
+        const int64_t cy0 = std::max<int64_t>(0, y0);
+        const int64_t cx1 = std::min<int64_t>(img.width, x0 + w0);
+        const int64_t cy1 = std::min<int64_t>(img.height, y0 + h0);
+        if (cx1 <= cx0 || cy1 <= cy0) {
+            throw ImageError("IMAGE_INVALID_CROP", "Crop region is empty or outside image bounds");
+        }
+        img = crop_rgba(
+            img,
+            static_cast<int32_t>(cx0),
+            static_cast<int32_t>(cy0),
+            static_cast<int32_t>(cx1 - cx0),
+            static_cast<int32_t>(cy1 - cy0));
     }
 
     if (options.resize.enabled) {
@@ -927,7 +1366,8 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
                     img.height,
                     img.width * 4,
                     target_w,
-                    target_h);
+                    target_h,
+                    options.max_pixels);
             }
         } else if (options.resize.mode == ResizeMode::Contain) {
             const double scale = std::min(
@@ -942,7 +1382,8 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
                     img.height,
                     img.width * 4,
                     out_w,
-                    out_h);
+                    out_h,
+                    options.max_pixels);
             }
         } else if (options.resize.mode == ResizeMode::Cover) {
             const double src_aspect = static_cast<double>(img.width) / static_cast<double>(img.height);
@@ -978,7 +1419,8 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
                     crop_h,
                     static_cast<int32_t>(src_stride),
                     target_w,
-                    target_h);
+                    target_h,
+                    options.max_pixels);
             }
         }
     }
@@ -987,18 +1429,7 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
     std::string fmt_name;
     if (options.format == OutputFormat::Png) {
         fmt_name = "png";
-        encoded.reserve(checked_pixel_bytes(img.width, img.height, 4) / 2 + 1024);
-        const int ok = stbi_write_png_to_func(
-            stbi_write_callback,
-            &encoded,
-            img.width,
-            img.height,
-            4,
-            img.pixels.data(),
-            img.width * 4);
-        if (ok == 0 || encoded.empty()) {
-            throw ImageError("IMAGE_ENCODE_FAILED", "Failed to encode PNG output");
-        }
+        encoded = encode_rgba_to_png(img);
     } else if (options.format == OutputFormat::Webp) {
         fmt_name = "webp";
         // downstream-limit(protocol): WebP lossy encoder quality range is 1..100 per libwebp API specification.

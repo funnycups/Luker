@@ -2,7 +2,9 @@
 #include "luker_native/modules.hpp"
 #include "luker_native/napi_helpers.hpp"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -136,13 +138,55 @@ bool parse_number_prop(napi_env env, napi_value obj, const char* key, double* ou
         napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", std::string("Expected number for option: ") + key);
         return false;
     }
-    return napi::check_status(env, napi_get_value_double(env, val, out), "napi_get_value_double");
+    if (!napi::check_status(env, napi_get_value_double(env, val, out), "napi_get_value_double")) {
+        return false;
+    }
+    if (!std::isfinite(*out)) {
+        napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", std::string("Option must be a finite number: ") + key);
+        return false;
+    }
+    return true;
 }
 
 bool parse_int32_prop(napi_env env, napi_value obj, const char* key, int32_t* out) {
     double v = 0.0;
     if (!parse_number_prop(env, obj, key, &v)) return false;
-    *out = static_cast<int32_t>(v);
+    if (v < static_cast<double>(std::numeric_limits<int32_t>::min())
+        || v > static_cast<double>(std::numeric_limits<int32_t>::max())) {
+        napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", std::string("Integer option out of range: ") + key);
+        return false;
+    }
+    *out = static_cast<int32_t>(std::lround(v));
+    return true;
+}
+
+bool parse_optional_max_pixels(napi_env env, napi_value opts_val, uint64_t* out_max_pixels) {
+    *out_max_pixels = 0;
+    if (opts_val == nullptr) return true;
+    napi_valuetype type = napi_undefined;
+    if (!napi::check_status(env, napi_typeof(env, opts_val, &type), "napi_typeof")) return false;
+    if (type == napi_undefined || type == napi_null) return true;
+    if (type != napi_object) {
+        napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", "options must be an object");
+        return false;
+    }
+    napi_value mp_val = nullptr;
+    bool has_mp = false;
+    if (!get_optional_property(env, opts_val, "maxPixels", &mp_val, &has_mp)) return false;
+    if (!has_mp) return true;
+    napi_valuetype mpt = napi_undefined;
+    if (!napi::check_status(env, napi_typeof(env, mp_val, &mpt), "napi_typeof")) return false;
+    if (mpt != napi_number) {
+        napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", "options.maxPixels must be a positive finite number");
+        return false;
+    }
+    double mp = 0.0;
+    if (!napi::check_status(env, napi_get_value_double(env, mp_val, &mp), "napi_get_value_double")) return false;
+    if (!std::isfinite(mp) || mp <= 0.0 || mp > 4503599627370495.0) {
+        napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", "options.maxPixels must be a positive finite number");
+        return false;
+    }
+    *out_max_pixels = static_cast<uint64_t>(std::floor(mp));
     return true;
 }
 
@@ -233,11 +277,26 @@ bool parse_process_options(napi_env env, napi_value opts_val, image::ProcessOpti
     bool has_quality = false;
     if (!get_optional_property(env, opts_val, "quality", &quality_val, &has_quality)) return false;
     if (has_quality) {
+        napi_valuetype qt = napi_undefined;
+        if (!napi::check_status(env, napi_typeof(env, quality_val, &qt), "napi_typeof")) return false;
+        if (qt != napi_number) {
+            napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", "options.quality must be a finite number");
+            return false;
+        }
         double q = 95.0;
         if (!napi::check_status(env, napi_get_value_double(env, quality_val, &q), "napi_get_value_double")) {
             return false;
         }
-        out->quality = static_cast<int32_t>(q);
+        if (!std::isfinite(q)) {
+            napi::throw_type_error(env, "IMAGE_INVALID_OPTIONS", "options.quality must be a finite number");
+            return false;
+        }
+        const double clamped = std::clamp(q, -1000000.0, 1000000.0);
+        out->quality = static_cast<int32_t>(std::lround(clamped));
+    }
+
+    if (!parse_optional_max_pixels(env, opts_val, &out->max_pixels)) {
+        return false;
     }
 
     return true;
@@ -404,8 +463,8 @@ napi_value napi_probe_image(napi_env env, napi_callback_info info) {
 }
 
 napi_value napi_average_color_hex(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value args[1] = {nullptr};
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
     if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, nullptr, nullptr), "napi_get_cb_info")) {
         return nullptr;
     }
@@ -415,14 +474,136 @@ napi_value napi_average_color_hex(napi_env env, napi_callback_info info) {
     std::span<const uint8_t> data;
     if (!extract_buffer_span(env, args[0], &data)) return nullptr;
 
+    uint64_t max_pixels = 0;
+    if (!parse_optional_max_pixels(env, argc >= 2 ? args[1] : nullptr, &max_pixels)) {
+        return nullptr;
+    }
+
     try {
-        const auto hex = image::average_color_hex(data);
+        const auto hex = image::average_color_hex(data, max_pixels);
         return napi::make_string(env, hex);
     } catch (const image::ImageError& err) {
         return napi::throw_error(env, err.code().c_str(), err.what());
     } catch (const std::exception& err) {
         return napi::throw_error(env, "IMAGE_ERROR", err.what());
     }
+}
+
+struct AsyncAvgColorJob {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    napi_ref input_ref = nullptr;
+    std::span<const uint8_t> input_span;
+    uint64_t max_pixels = 0;
+    std::string hex;
+    std::string error_code;
+    std::string error_message;
+    bool ok = false;
+};
+
+void execute_avg_color_async(napi_env /* env */, void* raw) {
+    auto* job = static_cast<AsyncAvgColorJob*>(raw);
+    try {
+        job->hex = image::average_color_hex(job->input_span, job->max_pixels);
+        job->ok = true;
+    } catch (const image::ImageError& err) {
+        job->error_code = err.code();
+        job->error_message = err.what();
+    } catch (const std::exception& err) {
+        job->error_code = "IMAGE_ERROR";
+        job->error_message = err.what();
+    } catch (...) {
+        job->error_code = "IMAGE_ERROR";
+        job->error_message = "Unknown native image average color error";
+    }
+}
+
+void complete_avg_color_async(napi_env env, napi_status status, void* raw) {
+    std::unique_ptr<AsyncAvgColorJob> job(static_cast<AsyncAvgColorJob*>(raw));
+    if (job->input_ref != nullptr) {
+        napi_delete_reference(env, job->input_ref);
+        job->input_ref = nullptr;
+    }
+    if (status == napi_cancelled) {
+        napi_value err = create_error_value(env, "IMAGE_CANCELLED", "Async average color job cancelled");
+        napi_reject_deferred(env, job->deferred, err);
+    } else if (job->ok) {
+        napi_value out = napi::make_string(env, job->hex);
+        if (out != nullptr) {
+            napi_resolve_deferred(env, job->deferred, out);
+        } else {
+            napi_value err = create_error_value(env, "IMAGE_ERROR", "Failed to construct hex string");
+            napi_reject_deferred(env, job->deferred, err);
+        }
+    } else {
+        napi_value err = create_error_value(
+            env,
+            job->error_code.empty() ? "IMAGE_ERROR" : job->error_code.c_str(),
+            job->error_message.empty() ? "Average color calculation failed" : job->error_message);
+        napi_reject_deferred(env, job->deferred, err);
+    }
+    napi_delete_async_work(env, job->work);
+}
+
+napi_value napi_average_color_hex_async(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, args, nullptr, nullptr), "napi_get_cb_info")) {
+        return nullptr;
+    }
+    if (argc < 1) {
+        return napi::throw_type_error(env, "IMAGE_INVALID_ARGS", "averageColorHexAsync requires an image Buffer");
+    }
+    std::span<const uint8_t> data;
+    if (!extract_buffer_span(env, args[0], &data)) return nullptr;
+
+    uint64_t max_pixels = 0;
+    if (!parse_optional_max_pixels(env, argc >= 2 ? args[1] : nullptr, &max_pixels)) {
+        return nullptr;
+    }
+
+    auto job = std::make_unique<AsyncAvgColorJob>();
+    job->input_span = data;
+    job->max_pixels = max_pixels;
+    if (!napi::check_status(env, napi_create_reference(env, args[0], 1, &job->input_ref), "napi_create_reference")) {
+        return nullptr;
+    }
+
+    napi_value promise = nullptr;
+    if (!napi::check_status(env, napi_create_promise(env, &job->deferred, &promise), "napi_create_promise")) {
+        napi_delete_reference(env, job->input_ref);
+        return nullptr;
+    }
+
+    napi_value resource_name = napi::make_string(env, "luker.native.image.averageColorHexAsync");
+    if (resource_name == nullptr) {
+        napi_delete_reference(env, job->input_ref);
+        return nullptr;
+    }
+
+    if (!napi::check_status(
+            env,
+            napi_create_async_work(
+                env,
+                nullptr,
+                resource_name,
+                execute_avg_color_async,
+                complete_avg_color_async,
+                job.get(),
+                &job->work),
+            "napi_create_async_work")) {
+        napi_delete_reference(env, job->input_ref);
+        return nullptr;
+    }
+
+    if (!napi::check_status(env, napi_queue_async_work(env, job->work), "napi_queue_async_work")) {
+        napi_delete_async_work(env, job->work);
+        napi_delete_reference(env, job->input_ref);
+        return nullptr;
+    }
+
+    job.release();
+    return promise;
 }
 
 napi_value napi_process_image(napi_env env, napi_callback_info info) {
@@ -455,7 +636,8 @@ napi_value napi_process_image(napi_env env, napi_callback_info info) {
 struct AsyncProcessJob {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
-    std::vector<uint8_t> input;
+    napi_ref input_ref = nullptr;
+    std::span<const uint8_t> input_span;
     image::ProcessOptions options;
     image::ProcessResult result;
     std::string error_code;
@@ -466,7 +648,7 @@ struct AsyncProcessJob {
 void execute_process_async(napi_env /* env */, void* raw) {
     auto* job = static_cast<AsyncProcessJob*>(raw);
     try {
-        job->result = image::process_image(job->input, job->options);
+        job->result = image::process_image(job->input_span, job->options);
         job->ok = true;
     } catch (const image::ImageError& err) {
         job->error_code = err.code();
@@ -482,6 +664,10 @@ void execute_process_async(napi_env /* env */, void* raw) {
 
 void complete_process_async(napi_env env, napi_status status, void* raw) {
     std::unique_ptr<AsyncProcessJob> job(static_cast<AsyncProcessJob*>(raw));
+    if (job->input_ref != nullptr) {
+        napi_delete_reference(env, job->input_ref);
+        job->input_ref = nullptr;
+    }
     if (status == napi_cancelled) {
         napi_value err = create_error_value(env, "IMAGE_CANCELLED", "Async image job cancelled");
         napi_reject_deferred(env, job->deferred, err);
@@ -521,16 +707,23 @@ napi_value napi_process_image_async(napi_env env, napi_callback_info info) {
     }
 
     auto job = std::make_unique<AsyncProcessJob>();
-    job->input.assign(data.begin(), data.end());
+    job->input_span = data;
     job->options = opts;
+    if (!napi::check_status(env, napi_create_reference(env, args[0], 1, &job->input_ref), "napi_create_reference")) {
+        return nullptr;
+    }
 
     napi_value promise = nullptr;
     if (!napi::check_status(env, napi_create_promise(env, &job->deferred, &promise), "napi_create_promise")) {
+        napi_delete_reference(env, job->input_ref);
         return nullptr;
     }
 
     napi_value resource_name = napi::make_string(env, "luker.native.image.processImageAsync");
-    if (resource_name == nullptr) return nullptr;
+    if (resource_name == nullptr) {
+        napi_delete_reference(env, job->input_ref);
+        return nullptr;
+    }
 
     if (!napi::check_status(
             env,
@@ -543,11 +736,13 @@ napi_value napi_process_image_async(napi_env env, napi_callback_info info) {
                 job.get(),
                 &job->work),
             "napi_create_async_work")) {
+        napi_delete_reference(env, job->input_ref);
         return nullptr;
     }
 
     if (!napi::check_status(env, napi_queue_async_work(env, job->work), "napi_queue_async_work")) {
         napi_delete_async_work(env, job->work);
+        napi_delete_reference(env, job->input_ref);
         return nullptr;
     }
 
@@ -567,6 +762,7 @@ bool register_image_module(napi_env env, napi_value root_exports) {
     if (!napi::set_named_function(env, ns, "stripCardMetadata", napi_strip_card_metadata)) return false;
     if (!napi::set_named_function(env, ns, "probeImage", napi_probe_image)) return false;
     if (!napi::set_named_function(env, ns, "averageColorHex", napi_average_color_hex)) return false;
+    if (!napi::set_named_function(env, ns, "averageColorHexAsync", napi_average_color_hex_async)) return false;
     if (!napi::set_named_function(env, ns, "processImage", napi_process_image)) return false;
     if (!napi::set_named_function(env, ns, "processImageAsync", napi_process_image_async)) return false;
 
