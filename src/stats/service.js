@@ -431,11 +431,16 @@ function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
             if (uniqueGenStartTimes.has(hash)) continue;
             if (hash) uniqueGenStartTimes.add(hash);
         }
+        // The displayed text and timings already represent the selected swipe.
+        const swipeCount = Array.isArray(json.swipes) ? json.swipes.length : 0;
+        const selected = Number.isInteger(json.swipe_id) && json.swipe_id >= 0 && json.swipe_id < swipeCount
+            ? json.swipe_id
+            : 0;
         if (json.gen_started && json.gen_finished) {
             const genTime = calculateGenTime(json.gen_started, json.gen_finished);
             totalGenTime += genTime;
-            if (json.swipes && !json.swipe_info) {
-                totalGenTime += genTime * json.swipes.length;
+            if (swipeCount > 1 && !json.swipe_info) {
+                totalGenTime += genTime * (swipeCount - 1);
             }
         }
         if (json.mes) {
@@ -443,16 +448,18 @@ function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
             json.is_user ? (userWordCount += wordCount) : (nonUserWordCount += wordCount);
             json.is_user ? userMsgCount++ : nonUserMsgCount++;
         }
-        if (json.swipes && json.swipes.length > 1) {
-            totalSwipeCount += json.swipes.length - 1;
-            for (let i = 1; i < json.swipes.length; i++) {
+        if (swipeCount > 1) {
+            totalSwipeCount += swipeCount - 1;
+            for (let i = 0; i < swipeCount; i++) {
+                if (i === selected || typeof json.swipes[i] !== 'string') continue;
                 const wordCount = countWordsInString(json.swipes[i]);
                 json.is_user ? (userWordCount += wordCount) : (nonUserWordCount += wordCount);
                 json.is_user ? userMsgCount++ : nonUserMsgCount++;
             }
         }
-        if (json.swipe_info && json.swipe_info.length > 1) {
-            for (let i = 1; i < json.swipe_info.length; i++) {
+        if (Array.isArray(json.swipe_info)) {
+            for (let i = 0; i < json.swipe_info.length; i++) {
+                if (i === selected) continue;
                 const swipe = json.swipe_info[i];
                 if (swipe && swipe.gen_started && swipe.gen_finished) {
                     totalGenTime += calculateGenTime(swipe.gen_started, swipe.gen_finished);
