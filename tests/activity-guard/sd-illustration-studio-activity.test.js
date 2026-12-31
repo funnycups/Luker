@@ -6,6 +6,10 @@ import { createIllustrationPipeline } from '../../public/scripts/extensions/stab
 import { createImageService } from '../../public/scripts/extensions/stable-diffusion/illustration/image-service.js';
 import { GenerationQueue } from '../../public/scripts/extensions/stable-diffusion/illustration/queue.js';
 
+function flushAsync() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
 function deferred() {
     let resolve;
     let reject;
@@ -123,7 +127,7 @@ describe('Auto Illustration & Studio activity guard leases', () => {
         });
 
         const runPromise = pipeline.runForMessage({ messageId: 0, source: 'manual' });
-        await new Promise(r => setTimeout(r, 20));
+        await flushAsync();
 
         expect(registry.hasChatSwitchGuard()).toBe(true);
         expect(registry.getChatSwitchBlockingLabels()).toEqual(['Illustration generation']);
@@ -141,7 +145,7 @@ describe('Auto Illustration & Studio activity guard leases', () => {
                 args: { prompt: 'harbor dusk', insert_after: 'alpha', insert_before: 'beta' },
             }],
         });
-        await new Promise(r => setTimeout(r, 20));
+        await flushAsync();
 
         // Still holding sd:illustration while saveChat is pending!
         expect(bridgeGenerateCalls).toHaveLength(1);
@@ -187,7 +191,7 @@ describe('Auto Illustration & Studio activity guard leases', () => {
         });
 
         const abortRun = pipeline.runForMessage({ messageId: 1, source: 'manual' });
-        await new Promise(r => setTimeout(r, 20));
+        await flushAsync();
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'sd:illustration', scope: 'chat' }),
         ]);

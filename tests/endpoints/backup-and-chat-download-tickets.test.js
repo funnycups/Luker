@@ -14,6 +14,12 @@ import { router as usersPrivateRouter } from '../../src/endpoints/users-private.
 import * as storageIndex from '../../src/storage/index.js';
 import { evictUserDirectoriesCache, getUserDirectories, toKey } from '../../src/users.js';
 
+async function flushAsync(turns = 2) {
+    for (let i = 0; i < turns; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+}
+
 function binaryGet(app, url, headers = {}) {
     return new Promise((resolve, reject) => {
         const req = request(app).get(url);
@@ -359,8 +365,10 @@ describe('backup and chat export download tickets', () => {
         try {
             realEngine.kind = 'sqlite';
             // Case 1: dumpUser rejects after manifest.json has already flushed HTTP response headers.
+            let notifyHeadersFlushed;
+            const headersFlushed = new Promise((resolve) => { notifyHeadersFlushed = resolve; });
             jest.spyOn(realEngine, 'dumpUser').mockImplementation(async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25));
+                await headersFlushed;
                 throw new Error('sqlite dump query failed');
             });
 
@@ -369,32 +377,24 @@ describe('backup and chat export download tickets', () => {
                 .send({ handle: 'alice', selection: { settings: true } })
                 .expect(200);
 
-            const outcome = await new Promise((resolve, reject) => {
-                const hangTimer = setTimeout(() => {
-                    reject(new Error('HTTP response hung after post-header dumpUser failure'));
-                }, 800);
+            const outcome = await new Promise((resolve) => {
                 const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
+                    notifyHeadersFlushed();
                     res.resume();
-                    res.on('aborted', () => {
-                        clearTimeout(hangTimer);
-                        resolve('aborted');
-                    });
-                    res.on('error', () => {
-                        clearTimeout(hangTimer);
-                        resolve('stream-error');
-                    });
+                    res.on('aborted', () => resolve('aborted'));
+                    res.on('error', () => resolve('stream-error'));
                     res.on('close', () => {
                         if (!res.complete) {
-                            clearTimeout(hangTimer);
                             resolve('closed-incomplete');
                         }
                     });
                 });
                 req.on('error', () => {
-                    clearTimeout(hangTimer);
+                    notifyHeadersFlushed();
                     resolve('request-error');
                 });
             });
+            await flushAsync();
 
             expect(['aborted', 'stream-error', 'closed-incomplete', 'request-error']).toContain(outcome);
 
@@ -406,9 +406,9 @@ describe('backup and chat export download tickets', () => {
 
             // Case 2: activeDumpStream emits an asynchronous error mid-archive and is destroyed during teardown.
             jest.spyOn(realEngine, 'dumpUser').mockImplementation(async () => {
-                setTimeout(() => {
+                setImmediate(() => {
                     leakedDumpStream.emit('error', new Error('corrupt dump row'));
-                }, 25);
+                });
                 return leakedDumpStream;
             });
 
@@ -417,25 +417,16 @@ describe('backup and chat export download tickets', () => {
                 .send({ handle: 'alice', selection: { settings: true } })
                 .expect(200);
 
-            await new Promise((resolve, reject) => {
-                const hangTimer = setTimeout(() => {
-                    reject(new Error('HTTP response hung after dumpStream error'));
-                }, 800);
+            await new Promise((resolve) => {
                 const req = http.get(`${baseUrl}${ticketRes2.body.downloadUrl}`, (res) => {
                     res.resume();
-                    const done = () => {
-                        clearTimeout(hangTimer);
-                        resolve();
-                    };
-                    res.on('aborted', done);
-                    res.on('error', done);
-                    res.on('close', done);
+                    res.on('aborted', resolve);
+                    res.on('error', () => resolve());
+                    res.on('close', resolve);
                 });
-                req.on('error', () => {
-                    clearTimeout(hangTimer);
-                    resolve();
-                });
+                req.on('error', () => resolve());
             });
+            await flushAsync();
 
             expect(leakedDumpStream.destroyed).toBe(true);
             const statusRes2 = await request(app)
@@ -524,7 +515,20 @@ describe('backup and chat export download tickets', () => {
             null,
         );
 
-        const server = http.createServer(app);
+        const trackedApp = express();
+        /** @type {(() => void) | null} */
+        let onNextServerResponseClosed = null;
+        trackedApp.use((_req, res, next) => {
+            res.once('close', () => {
+                const notify = onNextServerResponseClosed;
+                onNextServerResponseClosed = null;
+                notify?.();
+            });
+            next();
+        });
+        trackedApp.use(app);
+
+        const server = http.createServer(trackedApp);
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
         const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -539,22 +543,27 @@ describe('backup and chat export download tickets', () => {
                 .expect(200);
 
             const origGetItem = storage.getItem.bind(storage);
+            let notifyEnteredGetItem;
+            const enteredGetItem = new Promise((resolve) => { notifyEnteredGetItem = resolve; });
+            let releaseGetItem;
+            const getItemGate = new Promise((resolve) => { releaseGetItem = resolve; });
+            const backupServerClosed = new Promise((resolve) => { onNextServerResponseClosed = resolve; });
             const getItemSpy = jest.spyOn(storage, 'getItem').mockImplementation(async (key) => {
-                await new Promise((resolve) => setTimeout(resolve, 50));
+                notifyEnteredGetItem();
+                await getItemGate;
                 return origGetItem(key);
             });
 
-            await new Promise((resolve) => {
-                const req = http.get(
-                    `${baseUrl}${backupTicket.body.downloadUrl}`,
-                    { headers: { 'x-test-admin': '1' } },
-                );
-                req.on('error', () => {});
-                setTimeout(() => {
-                    req.destroy();
-                }, 10);
-                setTimeout(resolve, 110);
-            });
+            const backupReq = http.get(
+                `${baseUrl}${backupTicket.body.downloadUrl}`,
+                { headers: { 'x-test-admin': '1' } },
+            );
+            backupReq.on('error', () => {});
+            await enteredGetItem;
+            backupReq.destroy();
+            await backupServerClosed;
+            releaseGetItem();
+            await flushAsync(3);
             getItemSpy.mockRestore();
 
             const backupStatus = await request(app)
@@ -574,19 +583,24 @@ describe('backup and chat export download tickets', () => {
 
             const chatRepo = storageIndex.getChatRepo();
             const origChatGet = chatRepo.get.bind(chatRepo);
+            let notifyEnteredChatGet;
+            const enteredChatGet = new Promise((resolve) => { notifyEnteredChatGet = resolve; });
+            let releaseChatGet;
+            const chatGetGate = new Promise((resolve) => { releaseChatGet = resolve; });
+            const chatServerClosed = new Promise((resolve) => { onNextServerResponseClosed = resolve; });
             const chatGetSpy = jest.spyOn(chatRepo, 'get').mockImplementation(async (...args) => {
-                await new Promise((resolve) => setTimeout(resolve, 50));
+                notifyEnteredChatGet();
+                await chatGetGate;
                 return origChatGet(...args);
             });
 
-            await new Promise((resolve) => {
-                const req = http.get(`${baseUrl}${chatTicket.body.downloadUrl}`);
-                req.on('error', () => {});
-                setTimeout(() => {
-                    req.destroy();
-                }, 10);
-                setTimeout(resolve, 110);
-            });
+            const chatReq = http.get(`${baseUrl}${chatTicket.body.downloadUrl}`);
+            chatReq.on('error', () => {});
+            await enteredChatGet;
+            chatReq.destroy();
+            await chatServerClosed;
+            releaseChatGet();
+            await flushAsync(3);
             chatGetSpy.mockRestore();
 
             const chatStatus = await request(app)
@@ -628,10 +642,15 @@ describe('backup and chat export download tickets', () => {
         }
 
         let serverResponseClosed = false;
+        /** @type {(() => void) | null} */
+        let notifyResponseClosed = null;
         const trackedApp = express();
         trackedApp.use((_req, res, next) => {
             res.on('close', () => {
                 serverResponseClosed = true;
+                const fn = notifyResponseClosed;
+                notifyResponseClosed = null;
+                fn?.();
             });
             next();
         });
@@ -673,15 +692,15 @@ describe('backup and chat export download tickets', () => {
                 .send({ handle: 'alice', selection: { settings: true, assets: true } })
                 .expect(200);
 
-            await new Promise((resolve) => {
-                const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
-                    res.once('data', () => {
-                        req.destroy();
-                    });
+            const firstResponseClosed = new Promise((resolve) => { notifyResponseClosed = resolve; });
+            const req1 = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
+                res.once('data', () => {
+                    req1.destroy();
                 });
-                req.on('error', () => {});
-                setTimeout(resolve, 150);
             });
+            req1.on('error', () => {});
+            await firstResponseClosed;
+            await flushAsync(4);
 
             expect(serverResponseClosed).toBe(true);
             expect(assetWalksAfterClose).toBe(0);
@@ -693,6 +712,7 @@ describe('backup and chat export download tickets', () => {
                 .send({ handle: 'alice', selection: { settings: true, assets: true } })
                 .expect(200);
 
+            const errResponseClosed = new Promise((resolve) => { notifyResponseClosed = resolve; });
             await new Promise((resolve) => {
                 const req = http.get(`${baseUrl}${errTicket.body.downloadUrl}`, (res) => {
                     res.resume();
@@ -701,7 +721,8 @@ describe('backup and chat export download tickets', () => {
                 });
                 req.on('error', () => resolve());
             });
-            await new Promise((resolve) => setTimeout(resolve, 40));
+            await errResponseClosed;
+            await flushAsync(3);
 
             expect(unhandledRejections).toEqual([]);
             const errStatus = await request(trackedApp)
@@ -837,14 +858,13 @@ describe('backup and chat export download tickets', () => {
                 .send({ handle: 'alice', selection: { settings: true } })
                 .expect(200);
 
-            const downloadClosed = new Promise((resolve, reject) => {
-                const hangTimer = setTimeout(() => {
-                    reject(new Error('HTTP backup download did not terminate after server cancel'));
-                }, 1500);
+            let firstChunkStarted;
+            const firstChunkReady = new Promise((resolve) => { firstChunkStarted = resolve; });
+            const downloadClosed = new Promise((resolve) => {
                 const req = http.get(`${baseUrl}${activeTicket.body.downloadUrl}`, (res) => {
+                    res.once('data', () => firstChunkStarted());
                     res.resume();
                     const finish = (reason) => {
-                        clearTimeout(hangTimer);
                         resolve(reason);
                     };
                     res.on('aborted', () => finish('aborted'));
@@ -856,14 +876,11 @@ describe('backup and chat export download tickets', () => {
                     });
                 });
                 req.on('error', () => {
-                    clearTimeout(hangTimer);
                     resolve('request-error');
                 });
             });
 
-            await dumpReady;
-            // Give archiver a tick to start piping the dump stream.
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await Promise.all([dumpReady, firstChunkReady]);
 
             await request(app)
                 .post(activeTicket.body.cancelUrl)
@@ -932,15 +949,14 @@ describe('backup and chat export download tickets', () => {
                 return origChatGet(...args);
             });
 
-            const reqTerminated = new Promise((resolve, reject) => {
-                const hangTimer = setTimeout(() => reject(new Error('chat export download did not abort on cancel')), 1500);
+            const reqTerminated = new Promise((resolve) => {
                 const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
                     res.resume();
-                    res.on('close', () => { clearTimeout(hangTimer); resolve('res-close'); });
-                    res.on('error', () => { clearTimeout(hangTimer); resolve('res-error'); });
+                    res.on('close', () => resolve('res-close'));
+                    res.on('error', () => resolve('res-error'));
                 });
-                req.on('error', () => { clearTimeout(hangTimer); resolve('req-error'); });
-                req.on('close', () => { clearTimeout(hangTimer); resolve('req-close'); });
+                req.on('error', () => resolve('req-error'));
+                req.on('close', () => resolve('req-close'));
             });
 
             await exportEntered;

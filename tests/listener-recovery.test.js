@@ -157,6 +157,16 @@ describe('listener-recovery', () => {
         let totalCalls = 0;
         /** @type {(() => void) | null} */
         let releaseFirstCall = null;
+        /** @type {(() => void) | null} */
+        let notifyFirstCallEntered = null;
+        const firstCallEntered = new Promise((resolve) => {
+            notifyFirstCallEntered = resolve;
+        });
+        /** @type {(() => void) | null} */
+        let notifySecondCallSettled = null;
+        const secondCallSettled = new Promise((resolve) => {
+            notifySecondCallSettled = resolve;
+        });
 
         const handle = installHostWakeupListener({
             stream,
@@ -165,11 +175,15 @@ describe('listener-recovery', () => {
                 activeCalls += 1;
                 maxConcurrent = Math.max(maxConcurrent, activeCalls);
                 if (totalCalls === 1) {
+                    notifyFirstCallEntered?.();
                     await new Promise((resolve) => {
                         releaseFirstCall = resolve;
                     });
                 }
                 activeCalls -= 1;
+                if (totalCalls === 2) {
+                    notifySecondCallSettled?.();
+                }
             },
         });
 
@@ -179,12 +193,13 @@ describe('listener-recovery', () => {
         stream.write('resume\nresume\n');
         stream.write('ignore-other\nresume\n');
 
-        await new Promise((r) => setTimeout(r, 20));
+        await firstCallEntered;
         expect(totalCalls).toBe(1);
         expect(maxConcurrent).toBe(1);
 
         releaseFirstCall?.();
-        await new Promise((r) => setTimeout(r, 30));
+        await secondCallSettled;
+        await new Promise((r) => setImmediate(r));
 
         // Coalesced trailing run executes once after the in-flight run settles.
         expect(totalCalls).toBe(2);
@@ -192,7 +207,7 @@ describe('listener-recovery', () => {
 
         handle.dispose();
         stream.write('resume\n');
-        await new Promise((r) => setTimeout(r, 20));
+        await new Promise((r) => setImmediate(r));
         expect(totalCalls).toBe(2);
     });
 
@@ -221,12 +236,17 @@ describe('listener-recovery', () => {
         recovery.register({ server: httpServer, host: '127.0.0.1', port, ipv6Only: true });
 
         let shutdownHookCalls = 0;
+        let resolveRecoveryDone;
+        const recoveryDone = new Promise((resolve) => {
+            resolveRecoveryDone = resolve;
+        });
         const delivery = createDeliveryServer({
             httpServer,
             verifyTicket: (ticket) => (ticket === 'valid' ? { user_handle: 'default-user' } : null),
             onKernelSocketShutdown: async () => {
                 shutdownHookCalls += 1;
                 await recovery.ensureListening();
+                resolveRecoveryDone();
             },
         });
 
@@ -243,7 +263,8 @@ describe('listener-recovery', () => {
                 transientWs.once('close', resolve);
                 transientWs.close();
             });
-            await new Promise((r) => setTimeout(r, 20));
+            await new Promise((r) => setImmediate(r));
+            await new Promise((r) => setImmediate(r));
             expect(shutdownHookCalls).toBe(0);
 
             // Live WebSocket open when kernel shuts down process sockets.
@@ -263,13 +284,9 @@ describe('listener-recovery', () => {
                 }
             }
 
-            // Wait briefly for the ENOTCONN handler to finish rebinding in place
+            // Wait deterministically for the ENOTCONN handler to finish rebinding in place
             // WITHOUT any external call to recovery.ensureListening().
-            const deadline = Date.now() + 1000;
-            while (Date.now() < deadline && shutdownHookCalls === 0) {
-                await new Promise((r) => setTimeout(r, 15));
-            }
-            await new Promise((r) => setTimeout(r, 25));
+            await recoveryDone;
 
             expect(shutdownHookCalls).toBeGreaterThanOrEqual(1);
             expect(await isTcpListenerReachable({ host: '127.0.0.1', port })).toBe(true);

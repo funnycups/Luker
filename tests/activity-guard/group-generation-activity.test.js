@@ -7,6 +7,10 @@ import {
 } from '../../public/scripts/activity-guard.js';
 import { createGroupGenerationController } from '../../public/scripts/lib/group-generation-controller.js';
 
+function flushAsync() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
 function deferred() {
     let resolve;
     let reject;
@@ -245,7 +249,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         });
 
         const promise = controller.generateGroupWrapper(false, 'normal');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
 
         expect(observedActivities).toHaveLength(1);
         expect(observedActivities[0]).toMatchObject({
@@ -298,7 +302,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         });
 
         const promise = controller.generateGroupWrapper(false, 'normal', { signal: externalController.signal });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
 
         expect(hasActiveSource('core:group-generation')).toBe(true);
         cancelChatSwitchActivities();
@@ -320,7 +324,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         });
 
         const promise = controller.generateGroupWrapper(false, 'normal');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         expect(isGroupGenerating).toBe(true);
 
         setCharacterIdMock.mockClear();
@@ -395,13 +399,13 @@ describe('group generation controller activity lease, epoch fencing, and delete 
             .mockImplementationOnce(async () => Object.assign(new String('fresh bob'), { messageChunk: 'fresh bob' }));
 
         const stalePromise = controller.generateGroupWrapper(false, 'normal');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         expect(GenerateMock).toHaveBeenCalledTimes(1);
 
         await expect(controller.openGroupById('grp-2')).resolves.toBe(true);
         isGroupGenerating = false;
         const freshPromise = controller.generateGroupWrapper(false, 'normal');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         expect(GenerateMock).toHaveBeenCalledTimes(2);
 
         const freshQueueRef = groupChatQueueOrder;
@@ -428,7 +432,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
             });
 
         const continuePromise = controller.generateGroupWrapper(false, 'normal');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         const activeQueue = groupChatQueueOrder;
         epoch += 1;
         continueGate.resolve();
@@ -453,7 +457,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
 
         try {
             const promise = controller.generateGroupWrapper(false, 'normal');
-            await new Promise((r) => setTimeout(r, 10));
+            await flushAsync();
             expect(sendMessageAsUserMock).toHaveBeenCalledTimes(1);
 
             epoch += 1;
@@ -544,7 +548,7 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         });
 
         const preemptedOpen = controller.openGroupChat('grp-1', 'grp-chat-1', { skipSwitchGuard: true });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         groupChatLoadSequence += 1;
         loadGate.resolve();
 

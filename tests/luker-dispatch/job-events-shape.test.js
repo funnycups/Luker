@@ -48,7 +48,7 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('events-envelope-chunk-1', 'events-shape-alice');
         expect(task).not.toBeNull();
@@ -71,7 +71,7 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('events-envelope-end-1', 'events-shape-alice');
         const endEntry = task.events[task.events.length - 1];
@@ -88,7 +88,7 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('events-envelope-head-1', 'events-shape-alice');
         const headEntry = task.events.find(e => e?.data?.kind === 'head');
@@ -114,7 +114,7 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('events-envelope-wsguard-1', 'events-shape-alice');
         const survived = task.events.map(e => eventToFrameGuardMirror(e));
@@ -186,7 +186,11 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await Promise.all([
+            req1.lukerGenerationJob.dispatchPromise,
+            req2.lukerGenerationJob.dispatchPromise,
+            req3.lukerGenerationJob.dispatchPromise,
+        ]);
 
         const t1 = getTaskByRequestId('events-envelope-text-1', 'events-shape-alice');
         const t2 = getTaskByRequestId('events-envelope-split-1', 'events-shape-alice');
@@ -227,7 +231,7 @@ describe('runLukerDispatch — task.events envelope shape (WS delivery contract)
                 ctx.emit.end();
             },
         });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('events-envelope-nonstream-1', 'events-shape-alice');
         try {

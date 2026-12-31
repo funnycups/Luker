@@ -62,7 +62,7 @@ describe('runLukerDispatch', () => {
         const select = () => async (ctx) => { ctx.emit.end(); };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         expect(res.state.headers['x-luker-generation-id']).toBe('body-id-wins');
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(getTaskByRequestId('body-id-wins', 'alice')).not.toBeNull();
     });
 
@@ -106,7 +106,7 @@ describe('runLukerDispatch', () => {
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'sd/comfy', select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(observedSignal?.aborted).toBe(true);
     });
 
@@ -115,7 +115,7 @@ describe('runLukerDispatch', () => {
         const res = fakeResponse();
         const select = () => async () => { throw new Error('upstream 500'); };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const task = getTaskByRequestId('err-in-dispatch-1', 'alice');
         expect(task).not.toBeNull();
         expect(task.status).toBe('failed');
@@ -151,7 +151,10 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await Promise.all([
+            imgReq.lukerGenerationJob.dispatchPromise,
+            txtReq.lukerGenerationJob.dispatchPromise,
+        ]);
 
         const imgTask = getTaskByRequestId('complete-img-1', 'alice');
         expect(imgTask.status).toBe('completed');
@@ -192,7 +195,7 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('complete-persisted-1', 'alice');
         expect(task.status).toBe('awaiting_ack');
@@ -213,7 +216,7 @@ describe('runLukerDispatch', () => {
         expect(attached).not.toBeNull();
         expect(attached.id).toBe('attach-job-1');
         expect(req.lukerGenerationJob).toBe(attached);
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
     });
 
     test('runner completes chat request-inspector entry on dispatch success via text pipeline', async () => {
@@ -231,7 +234,7 @@ describe('runLukerDispatch', () => {
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'chat-completions', pipeline: chatPipeline(), select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
         expect(entry.status).toBe('success');
@@ -249,7 +252,7 @@ describe('runLukerDispatch', () => {
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'chat-completions', pipeline: chatPipeline(), select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
         expect(entry.status).toBe('error');
@@ -265,7 +268,7 @@ describe('runLukerDispatch', () => {
             throw new Error('upstream 401');
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
         expect(entry.status).toBe('error');
@@ -297,7 +300,7 @@ describe('runLukerDispatch', () => {
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const decoded = emittedChunks.map(b => new TextDecoder().decode(b)).join('');
         expect(decoded).toBe('data: {"delta":"hi"}\n\n');
@@ -349,7 +352,11 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 25));
+        await Promise.all([
+            reqMissing.lukerGenerationJob.dispatchPromise,
+            reqStream.lukerGenerationJob.dispatchPromise,
+            reqImg.lukerGenerationJob.dispatchPromise,
+        ]);
 
         expect(getTaskByRequestId('head-ct-nonstream-1', 'alice').events.find(e => e.data?.kind === 'head').data.data.headers['content-type'])
             .toBe('application/json; charset=utf-8');
@@ -369,7 +376,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.error(new Error('network reset'));
             },
         });
-        await new Promise(r => setTimeout(r, 25));
+        await req.lukerGenerationJob.dispatchPromise;
         const task = getTaskByRequestId('emit-err-no-throw-1', 'alice');
         expect(task).not.toBeNull();
         expect(task.status).toBe('failed');
@@ -393,7 +400,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.end();
             },
         });
-        await new Promise(r => setTimeout(r, 25));
+        await req.lukerGenerationJob.dispatchPromise;
         const task = getTaskByRequestId('upstream-429-1', 'alice');
         expect(task.status).toBe('failed');
         expect(task.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
@@ -459,7 +466,10 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await Promise.all([
+            reqProviderErr.lukerGenerationJob.dispatchPromise,
+            reqMalformedSse.lukerGenerationJob.dispatchPromise,
+        ]);
 
         const task1 = getTaskByRequestId('stream-provider-err-1', 'alice');
         expect(task1.status).toBe('failed');
@@ -506,7 +516,7 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('client-abort-race-1', 'alice');
         expect(task.status).toBe('failed');
@@ -556,7 +566,7 @@ describe('runLukerDispatch', () => {
                     ctx.emit.end();
                 },
             });
-            await new Promise(r => setTimeout(r, 30));
+            await req.lukerGenerationJob.dispatchPromise;
             const task = getTaskByRequestId('transient-ignore-persist-1', 'alice', session.id);
             expect(task.status).toBe('completed');
             expect(task.externalAckRequired).toBe(false);
@@ -612,7 +622,7 @@ describe('runLukerDispatch', () => {
                 },
             });
 
-            await new Promise(r => setTimeout(r, 40));
+            await req.lukerGenerationJob.dispatchPromise;
 
             expect(dispatchCalls).toBe(1);
             const task = getTaskByRequestId('transient-bad-json-1', 'alice', session.id);
@@ -656,7 +666,7 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('ai21-forced-nonstream-1', 'alice');
         expect(task.status).toBe('completed');
@@ -707,7 +717,10 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await Promise.all([
+            reqNoBody.lukerGenerationJob.dispatchPromise,
+            reqDirectErr.lukerGenerationJob.dispatchPromise,
+        ]);
 
         const entryNoBody = getBufferForHandle('alice').find(e => e.id === reqNoBody.__inspectorId);
         expect(entryNoBody.status).toBe('error');
@@ -790,7 +803,10 @@ describe('runLukerDispatch', () => {
                 },
             });
 
-            await new Promise(r => setTimeout(r, 40));
+            await Promise.all([
+                req.lukerGenerationJob.dispatchPromise,
+                reqLateFlip.lukerGenerationJob.dispatchPromise,
+            ]);
 
             expect(dispatchCalls).toBe(1);
             const task = getTaskByRequestId('transient-nonstream-sse-1', 'alice', session.id);
@@ -837,7 +853,10 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await Promise.all([
+            reqThrow.lukerGenerationJob.dispatchPromise,
+            reqAbort.lukerGenerationJob.dispatchPromise,
+        ]);
 
         const buf = getBufferForHandle('alice');
         const throwEntry = buf.find(e => e.id === reqThrow.__inspectorId);
@@ -888,7 +907,7 @@ describe('runLukerDispatch', () => {
                 };
             },
         });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(seenBody).not.toHaveProperty('luker_streaming_tool_reply');
         expect(seenStreamingToolReply).toEqual({
             name: 'reply',
@@ -922,6 +941,7 @@ describe('runLukerDispatch', () => {
                 throw new Error('attempt-1 aborted after supersede');
             },
         });
+        const attempt1Done = req1.lukerGenerationJob.dispatchPromise;
         await attempt1Started;
         expect(res1.state.headers['x-luker-generation-attempt']).toBe('1');
 
@@ -938,10 +958,10 @@ describe('runLukerDispatch', () => {
             },
         });
         expect(res2.state.headers['x-luker-generation-attempt']).toBe('2');
-        await new Promise(r => setTimeout(r, 30));
+        await req2.lukerGenerationJob.dispatchPromise;
 
         finishAttempt1();
-        await new Promise(r => setTimeout(r, 30));
+        await attempt1Done;
 
         const task = getTaskByRequestId('recycled-attempt-isolation-1', 'alice');
         expect(task).not.toBeNull();
@@ -966,7 +986,7 @@ describe('runLukerDispatch', () => {
                 throw new SecretResolutionError(400, 'secret_not_found', 'Secret "missing-id" was not found for api_key_claude.');
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const job = getTaskByRequestId('prehead-secret-throw-1', 'alice');
         expect(job).not.toBeNull();
         expect(job.status).toBe('failed');
@@ -998,7 +1018,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.error(new SecretResolutionError(400, 'invalid_secret_id', 'secret_id must be a string.'));
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const job = getTaskByRequestId('prehead-secret-emit-1', 'alice');
         expect(job).not.toBeNull();
         expect(job.status).toBe('failed');
@@ -1039,7 +1059,7 @@ describe('runLukerDispatch', () => {
             },
         });
         expect(res.state.statusCode).toBe(200);
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const job = getTaskByRequestId('revproxy-noise-secret-1', 'alice');
         expect(job).not.toBeNull();
         expect(job.events[0].data.data.status).toBe(200);
@@ -1058,7 +1078,7 @@ describe('runLukerDispatch', () => {
                 throw new Error('late thrown error');
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         const job = getTaskByRequestId('post-end-guard-1', 'alice');
         expect(job).not.toBeNull();
         expect(job.status).toBe('failed');
@@ -1078,7 +1098,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.error(err);
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(findEntry(req)?.httpStatus).toBe(503);
     });
 
@@ -1094,7 +1114,7 @@ describe('runLukerDispatch', () => {
         const task = getTaskByRequestId('pre-aborted-before-dispatch-1', 'alice');
         expect(task).not.toBeNull();
         task.abortController.abort();
-        await new Promise(r => setTimeout(r, 30));
+        await task.dispatchPromise;
 
         expect(dispatchCalls).toBe(0);
         expect(task.events.some(e => e.data?.kind === 'error')).toBe(true);
@@ -1130,7 +1150,7 @@ describe('runLukerDispatch', () => {
                     ctx.emit.end();
                 },
             });
-            await new Promise(r => setTimeout(r, 40));
+            await req.lukerGenerationJob.dispatchPromise;
 
             const chunkIdx = seen.findIndex(f => f.type === 'event' && f.entry?.data?.kind === 'chunk');
             const progressIdx = seen.findIndex(f => f.type === 'status' && f.status === 'running' && f.text === 'Hello');
@@ -1178,7 +1198,7 @@ describe('runLukerDispatch', () => {
                     endpoint: item.endpoint,
                     select: () => item.fn,
                 });
-                await new Promise(r => setTimeout(r, 30));
+                await req.lukerGenerationJob.dispatchPromise;
 
                 const task = getTaskByRequestId(item.id, 'alice');
                 expect(task).not.toBeNull();
@@ -1261,7 +1281,7 @@ describe('runLukerDispatch', () => {
                 handleProviderDispatchError(ctx, abortErr, 'OpenAI');
             },
         });
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
 
         const task = getTaskByRequestId('abort-code-norm-1', 'alice');
         expect(task.status).toBe('cancelled');
@@ -1277,6 +1297,8 @@ describe('runLukerDispatch', () => {
         const triggerSignal = '<Function_AB12_Start/>';
         let releaseUpstream;
         const upstreamGate = new Promise((resolve) => { releaseUpstream = resolve; });
+        let markUpstreamEntered;
+        const upstreamEntered = new Promise((resolve) => { markUpstreamEntered = resolve; });
 
         const req = fakeRequest({
             requestId,
@@ -1308,6 +1330,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
                 ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"Sure, checking now.\\n<Function_"}}]}\n\n'));
                 ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"AB12_Start/>\\n<Function_AB12_Call>\\n{\\"name\\":\\"get_weather\\""}}]}\n\n'));
+                markUpstreamEntered();
                 await upstreamGate;
                 if (ctx.signal.aborted) {
                     const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -1318,7 +1341,7 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 30));
+        await upstreamEntered;
         const task = getTaskByRequestId(requestId, 'alice');
         expect(task).not.toBeNull();
         expect(getChatPersistenceState(task)?.plainTextMaskActive).toBe(true);
@@ -1327,7 +1350,7 @@ describe('runLukerDispatch', () => {
         // Abort mid-tool-call and confirm pre-trigger prose survives while raw XML stays stripped.
         expect(await cancelDeliveryTaskForRequest(req, requestId)).toMatchObject({ ok: true, cancelled: true });
         releaseUpstream();
-        await new Promise(r => setTimeout(r, 30));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(task.status).toBe('cancelled');
         expect(getTaskDisplayText(task)).toBe('Sure, checking now.\n');
     });
@@ -1369,7 +1392,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.end();
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
 
         expect(chunkFrames).toHaveLength(2);
         expect(new TextDecoder().decode(chunkFrames[0])).toBe('data: {"delta":"a"}\n\n');
@@ -1390,7 +1413,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.end();
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await nsReq.lukerGenerationJob.dispatchPromise;
         const nsTask = getTaskByRequestId('meta-nonstream-1', 'meta-alice');
         expect(nsTask.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
         expect(new TextDecoder().decode(nsTask.events[0].data.data)).toBe('{"content":"non-stream body"}');
@@ -1427,7 +1450,7 @@ describe('runLukerDispatch', () => {
                 ctx.emit.end();
             },
         });
-        await new Promise(r => setTimeout(r, 20));
+        await req.lukerGenerationJob.dispatchPromise;
         expect(metaFrames).toEqual([{
             generation_id: 'meta-persisted-1',
             persisted: true,

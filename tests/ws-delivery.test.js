@@ -83,21 +83,73 @@ function waitClose(ws) {
     });
 }
 
+let fenceSeq = 0;
+
+function isFencePong(parsed) {
+    return parsed?.type === 'pong' && typeof parsed.ts === 'string' && parsed.ts.startsWith('__fence_');
+}
+
+async function flushAsync(turns = 3) {
+    for (let i = 0; i < turns; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+}
+
+function syncWs(ws) {
+    const token = `__fence_${++fenceSeq}`;
+    return new Promise((resolve, reject) => {
+        const onMessage = (data) => {
+            const parsed = JSON.parse(String(data));
+            if (parsed?.type === 'pong' && parsed.ts === token) {
+                cleanup();
+                resolve();
+            }
+        };
+        const onClose = () => {
+            cleanup();
+            reject(new Error('WebSocket closed before syncWs fence completed'));
+        };
+        const cleanup = () => {
+            ws.off('message', onMessage);
+            ws.off('close', onClose);
+        };
+        ws.on('message', onMessage);
+        ws.on('close', onClose);
+        ws.send(JSON.stringify({ type: 'ping', ts: token }));
+    });
+}
+
+function trackMessages(ws) {
+    const received = [];
+    ws.on('message', (raw) => {
+        const parsed = JSON.parse(String(raw));
+        if (!isFencePong(parsed)) {
+            received.push(parsed);
+        }
+    });
+    return received;
+}
+
 function makeMsgQueue(ws) {
     const pending = [];
     const waiters = [];
     ws.on('message', (data) => {
         const parsed = JSON.parse(String(data));
+        if (isFencePong(parsed)) {
+            return;
+        }
         if (waiters.length) waiters.shift()(parsed);
         else pending.push(parsed);
     });
     ws.on('error', (err) => {
         while (waiters.length) waiters.shift()(Promise.reject(err));
     });
-    return () => new Promise((resolve) => {
+    const nextMsg = () => new Promise((resolve) => {
         if (pending.length) resolve(pending.shift());
         else waiters.push(resolve);
     });
+    nextMsg.peekPending = () => pending.slice();
+    return nextMsg;
 }
 
 describe('ws-delivery server', () => {
@@ -135,7 +187,7 @@ describe('ws-delivery server', () => {
             await waitOpen(ws);
             const nextMsg = makeMsgQueue(ws);
             ws.send(JSON.stringify({ type: 'subscribe', request_id: 'deliv-1' }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.from([65, 66, 67]).toString('base64') });
             const msg = await nextMsg();
             expect(msg.type).toBe('chunk');
@@ -174,7 +226,7 @@ describe('ws-delivery server', () => {
             await waitOpen(ws);
             const nextMsg = makeMsgQueue(ws);
             ws.send(JSON.stringify({ type: 'subscribe', request_id: 'b64-test-1' }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             appendDeliveryEvent(task, { kind: 'chunk', data: new Uint8Array([104, 105]) });
             const msg = await nextMsg();
             expect(msg.type).toBe('chunk');
@@ -194,7 +246,7 @@ describe('ws-delivery server', () => {
             await waitOpen(ws);
             const nextMsg = makeMsgQueue(ws);
             ws.send(JSON.stringify({ type: 'subscribe', request_id: 'b64-test-2' }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             const preEncoded = Buffer.from([1, 2, 3]).toString('base64');
             appendDeliveryEvent(task, { kind: 'chunk', data: preEncoded });
             const msg = await nextMsg();
@@ -215,7 +267,7 @@ describe('ws-delivery server', () => {
             await waitOpen(ws);
             const nextMsg = makeMsgQueue(ws);
             ws.send(JSON.stringify({ type: 'subscribe', request_id: 'meta-test-1' }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             appendDeliveryEvent(task, { kind: 'meta', data: { generation_id: 'meta-test-1', persisted: true, status: 'completed' } });
             const msg = await nextMsg();
             expect(msg.type).toBe('meta');
@@ -262,13 +314,13 @@ describe('ws-delivery server', () => {
             await waitOpen(ws1);
             const nextMsg1 = makeMsgQueue(ws1);
             ws1.send(JSON.stringify({ type: 'subscribe', request_id: 'dedup-1' }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws1);
 
             const ws2 = server.connect('good');
             await waitOpen(ws2);
             const nextMsg2 = makeMsgQueue(ws2);
             ws2.send(JSON.stringify({ type: 'resume', request_id: 'dedup-1', from_seq: 1 }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws2);
 
             appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.from([88]).toString('base64') });
 
@@ -276,11 +328,8 @@ describe('ws-delivery server', () => {
             expect(msg2.type).toBe('chunk');
             expect(msg2.data).toBe(Buffer.from([88]).toString('base64'));
 
-            const raced = await Promise.race([
-                nextMsg1().then(m => ({ got: m })),
-                new Promise(r => setTimeout(() => r({ got: null }), 100)),
-            ]);
-            expect(raced.got).toBeNull();
+            await syncWs(ws1);
+            expect(nextMsg1.peekPending()).toEqual([]);
 
             ws1.close();
             ws2.close();
@@ -298,8 +347,10 @@ describe('ws-delivery server', () => {
             const ws = server.connect('good');
             ws.on('error', () => {});
             await waitOpen(ws);
+            const closed = waitClose(ws);
             ws._socket.write(Buffer.from([0xFF, 0x80, 0, 0, 0, 0]));
-            await new Promise(r => setTimeout(r, 200));
+            await closed;
+            await flushAsync();
             expect(uncaught).toEqual([]);
         } finally {
             process.removeListener('uncaughtException', record);
@@ -339,7 +390,7 @@ describe('ws-delivery server', () => {
             const nextMsg = makeMsgQueue(ws);
 
             ws.send(JSON.stringify({ type: 'resume', request_id: 'retry-same-id', from_seq: 1 }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             appendDeliveryEvent(task1, { kind: 'head', data: { status: 502, headers: {} } });
             appendDeliveryEvent(task1, { kind: 'chunk', data: Buffer.from('bad gateway').toString('base64') });
             appendDeliveryEvent(task1, { kind: 'end', data: null });
@@ -376,13 +427,12 @@ describe('ws-delivery server', () => {
             const task1 = createDeliveryTask(request, { taskId: 'retry-overlap-id' });
             const ws = server.connect('good');
             await waitOpen(ws);
-            const received = [];
-            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+            const received = trackMessages(ws);
 
             ws.send(JSON.stringify({ type: 'resume', request_id: 'retry-overlap-id', from_seq: 1 }));
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             appendDeliveryEvent(task1, { kind: 'head', data: { status: 502, headers: {} } });
-            await new Promise(r => setTimeout(r, 20));
+            await syncWs(ws);
             expect(received).toHaveLength(1);
             expect(received[0]).toMatchObject({ type: 'head', status: 502 });
 
@@ -391,11 +441,11 @@ describe('ws-delivery server', () => {
             appendDeliveryEvent(task2, { kind: 'chunk', data: Buffer.from('fresh').toString('base64') });
             appendDeliveryEvent(task2, { kind: 'end', data: null });
 
-            await new Promise(r => setTimeout(r, 40));
+            await syncWs(ws);
             expect(received).toHaveLength(1);
 
             ws.send(JSON.stringify({ type: 'resume', request_id: 'retry-overlap-id', from_seq: 1 }));
-            await new Promise(r => setTimeout(r, 40));
+            await syncWs(ws);
             expect(received.slice(1)).toMatchObject([
                 { type: 'head', status: 200 },
                 { type: 'chunk', data: Buffer.from('fresh').toString('base64') },
@@ -502,11 +552,8 @@ describe('ws-delivery server', () => {
 
             ws.send(JSON.stringify({ type: 'resume', request_id: 'double-terminal-1', from_seq: 1 }));
             expect(await nextMsg()).toMatchObject({ type: 'error', code: 'aborted', request_id: 'double-terminal-1' });
-            const stray = await Promise.race([
-                nextMsg().then(msg => ({ got: msg })),
-                new Promise(r => setTimeout(() => r({ got: null }), 40)),
-            ]);
-            expect(stray.got).toBeNull();
+            await syncWs(ws);
+            expect(nextMsg.peekPending()).toEqual([]);
 
             ws.close();
         } finally { await server.close(); }
@@ -532,7 +579,7 @@ describe('ws-delivery server', () => {
             const bobWs = server.connect('bob');
             await waitOpen(bobWs);
             bobWs.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-image-1', seq: 4, attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(bobWs);
             expect(imageTask.events).toHaveLength(4);
             bobWs.close();
 
@@ -543,7 +590,7 @@ describe('ws-delivery server', () => {
             // Stale seq or mismatched attempt ack does not release buffer.
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-image-1', seq: 3, attempt: 1 }));
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-image-1', seq: 4, attempt: 2 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(imageTask.events).toHaveLength(4);
 
             // Client resumes from seq 2, gets chunk + meta + end, then sends matching ack.
@@ -557,7 +604,7 @@ describe('ws-delivery server', () => {
             expect(endFrame).toMatchObject({ type: 'end', seq: 4 });
 
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-image-1', seq: 4, attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(imageTask.acked).toBe(true);
             expect(imageTask.events).toHaveLength(0);
             expect(imageTask._payloadBytes).toBe(0);
@@ -569,7 +616,7 @@ describe('ws-delivery server', () => {
             appendDeliveryEvent(failedTask, { kind: 'end', data: null });
             failDeliveryTask(failedTask, 'Upstream returned HTTP 500');
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-failed-1', seq: 3, attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(failedTask.events).toHaveLength(0);
 
             // 3) Persisted main-chat task (`externalAckRequired: true`) ignores ws ack.
@@ -581,7 +628,7 @@ describe('ws-delivery server', () => {
             setDeliveryTaskStatus(persistedTask, 'awaiting_ack');
 
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-persisted-1', seq: 3, attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(persistedTask.acked).toBe(false);
             expect(persistedTask.events).toHaveLength(3);
 
@@ -593,7 +640,7 @@ describe('ws-delivery server', () => {
             completeDeliveryTask(nullAttemptTask);
 
             ws.send(JSON.stringify({ type: 'ack', request_id: 'ws-ack-null-attempt-1', seq: 3, attempt: null }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(nullAttemptTask.acked).toBe(true);
             expect(nullAttemptTask.events).toHaveLength(0);
 
@@ -616,13 +663,13 @@ describe('ws-delivery server', () => {
             const ws = server.connect('good');
             await waitOpen(ws);
             ws.send(JSON.stringify({ type: 'defer_persist', request_id: 'ws-defer-1', attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
             expect(state.persistenceTimer).toBeNull();
 
             // Socket disconnect must re-arm fallback persistence timer.
             ws.close();
             await waitClose(ws);
-            await new Promise(r => setTimeout(r, 30));
+            await flushAsync(4);
             expect(state.persistenceTimer).not.toBeNull();
             clearTimeout(state.persistenceTimer);
             state.persistenceTimer = null;
@@ -646,7 +693,7 @@ describe('ws-delivery server', () => {
             const bobWs = server.connect('bob');
             await waitOpen(bobWs);
             bobWs.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(bobWs);
             expect(task.status).toBe('awaiting_ack');
             expect(task.acked).toBe(false);
             bobWs.close();
@@ -656,14 +703,14 @@ describe('ws-delivery server', () => {
 
             // Stale attempt ack_persist is ignored.
             ws.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 2 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(ws);
             expect(task.status).toBe('awaiting_ack');
 
             // Real tool-stop sequence: defer_persist -> ack_persist -> resume_persist.
             ws.send(JSON.stringify({ type: 'defer_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
             ws.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
             ws.send(JSON.stringify({ type: 'resume_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
 
             expect(task.acked).toBe(true);
             expect(task.status).toBe('completed');
@@ -698,18 +745,18 @@ describe('ws-delivery server', () => {
 
             const ws = server.connect('good');
             await waitOpen(ws);
-            const received = [];
-            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+            const received = trackMessages(ws);
 
             ws.send(JSON.stringify({ type: 'resume', request_id: 'persisting-race-1', from_seq: 1 }));
-            await new Promise(r => setTimeout(r, 40));
+            await syncWs(ws);
             // Must NOT emit stale awaiting_ack / persisted:false while disk write is in flight.
             expect(received).toEqual([]);
 
             markDeliveryTaskPersisted(task);
             completeDeliveryTask(task);
             resolvePersist();
-            await new Promise(r => setTimeout(r, 40));
+            await flushAsync();
+            await syncWs(ws);
 
             const metaFrame = received.find(f => f.type === 'meta');
             const endFrame = received.find(f => f.type === 'end');
@@ -740,24 +787,23 @@ describe('ws-delivery server', () => {
 
             const ws = server.connect('good');
             await waitOpen(ws);
-            const received = [];
-            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+            const received = trackMessages(ws);
 
             // Subscribe on attempt 2.
             ws.send(JSON.stringify({ type: 'resume', request_id: 'attempt-fence-1', from_seq: 1, attempt: 2 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(ws);
 
             // Stale attempt-1 resume & unsubscribe must NOT evict or cancel the active attempt-2 subscription.
             ws.send(JSON.stringify({ type: 'resume', request_id: 'attempt-fence-1', from_seq: 1, attempt: 1 }));
             ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'attempt-fence-1', attempt: 1 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(ws);
 
             appendDeliveryEvent(task2, { kind: 'head', data: { status: 200, headers: {} } });
             appendDeliveryEvent(task2, { kind: 'chunk', data: Buffer.from('attempt2-ok', 'utf8') });
             appendDeliveryEvent(task2, { kind: 'meta', data: { generation_id: 'attempt-fence-1', persisted: false, status: 'completed' } });
             appendDeliveryEvent(task2, { kind: 'end', data: null });
             completeDeliveryTask(task2);
-            await new Promise(r => setTimeout(r, 30));
+            await syncWs(ws);
 
             expect(received).toMatchObject([
                 { type: 'head', request_id: 'attempt-fence-1', seq: 1, attempt: 2, status: 200 },
@@ -768,11 +814,11 @@ describe('ws-delivery server', () => {
 
             // Stale attempt-1 ack must NOT release attempt-2's buffer; matching attempt-2 ack DOES.
             ws.send(JSON.stringify({ type: 'ack', request_id: 'attempt-fence-1', seq: 4, attempt: 1 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(ws);
             expect(task2.events).toHaveLength(4);
 
             ws.send(JSON.stringify({ type: 'ack', request_id: 'attempt-fence-1', seq: 4, attempt: 2 }));
-            await new Promise(r => setTimeout(r, 25));
+            await syncWs(ws);
             expect(task2.events).toHaveLength(0);
 
             // Missing task echoes requested attempt on not_found error frame so attempt-bound client matches it.
@@ -808,23 +854,23 @@ describe('ws-delivery server', () => {
 
             const ws = server.connect('good');
             await waitOpen(ws);
-            const received = [];
-            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+            const received = trackMessages(ws);
 
             // Start resume while task is still settling, then unsubscribe before settle finishes.
             ws.send(JSON.stringify({ type: 'resume', request_id: 'settle-unsub-1', from_seq: 1, attempt: 1 }));
-            await new Promise((r) => setTimeout(r, 25));
+            await syncWs(ws);
 
             // Stale attempt unsubscribe must not cancel the pending attempt-1 wait,
             // while matching attempt-1 unsubscribe cancels it cleanly.
             ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'settle-unsub-1', attempt: 99 }));
-            await new Promise((r) => setTimeout(r, 15));
+            await syncWs(ws);
             ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'settle-unsub-1', attempt: 1 }));
-            await new Promise((r) => setTimeout(r, 25));
+            await syncWs(ws);
 
             completeDeliveryTask(task);
             releaseSettle();
-            await new Promise((r) => setTimeout(r, 40));
+            await flushAsync();
+            await syncWs(ws);
 
             expect(received).toEqual([]);
             ws.close();

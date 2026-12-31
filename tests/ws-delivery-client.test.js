@@ -31,11 +31,16 @@ function createWsDeliveryFixture() {
             this.readyState = 0;
             this.sent = [];
             this._closed = false;
+            this._autoOpenCancelled = false;
             sockets.push(this);
-            this._openTimer = setTimeout(() => {
-                this._openTimer = null;
-                if (!this._closed) this._open();
-            }, 0);
+            queueMicrotask(() => {
+                if (!this._closed && !this._autoOpenCancelled) {
+                    this._open();
+                }
+            });
+        }
+        _cancelAutoOpen() {
+            this._autoOpenCancelled = true;
         }
         _open() {
             this.readyState = 1;
@@ -43,10 +48,7 @@ function createWsDeliveryFixture() {
         }
         send(data) { this.sent.push(data); }
         close(code = 1000, reason = '') {
-            if (this._openTimer) {
-                clearTimeout(this._openTimer);
-                this._openTimer = null;
-            }
+            this._autoOpenCancelled = true;
             if (this._closed) return;
             this._closed = true;
             this.readyState = 3;
@@ -107,10 +109,7 @@ function createWsDeliveryFixture() {
                 }
                 deliveries.clear();
                 for (const ws of sockets) {
-                    if (ws._openTimer) {
-                        clearTimeout(ws._openTimer);
-                        ws._openTimer = null;
-                    }
+                    ws._autoOpenCancelled = true;
                     if (!ws._closed) {
                         ws._closed = true;
                         ws.readyState = MockWebSocket.CLOSED;
@@ -136,12 +135,21 @@ function createWsDeliveryFixture() {
 
 let fixture;
 
+function advance(ms) {
+    return jest.advanceTimersByTimeAsync(ms);
+}
+
 beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     fixture = createWsDeliveryFixture();
 });
 
 afterEach(async () => {
-    await fixture.teardown();
+    try {
+        await fixture.teardown();
+    } finally {
+        jest.useRealTimers();
+    }
 });
 
 describe('lukerDelivery client', () => {
@@ -265,8 +273,8 @@ describe('lukerDelivery client', () => {
         await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
         // Kill WS
         ws1.close();
-        // Wait for reconnect
-        await new Promise(r => setTimeout(r, 30));
+        // Advance past reconnect backoff
+        await advance(10);
         expect(fixture.sockets).toHaveLength(2);
         const ws2 = fixture.sockets[1];
         // Should have sent resume with from_seq=2
@@ -331,8 +339,8 @@ describe('lukerDelivery client', () => {
         delivery.forceReconnect('online');
         delivery.forceReconnect('visibilitychange:visible');
         delivery.forceReconnect('stale-check');
-        // Wait past the reconnect backoff so all pending timers fire.
-        await new Promise(r => setTimeout(r, 40));
+        // Advance past the reconnect backoff so all pending timers fire.
+        await advance(10);
         // Exactly ONE new WS should exist (total 2: original + one reconnect),
         // not one per trigger source.
         expect(fixture.sockets).toHaveLength(2);
@@ -349,7 +357,7 @@ describe('lukerDelivery client', () => {
         ws1.close();
         delivery.forceReconnect('online');
         delivery.forceReconnect('visibilitychange:visible');
-        await new Promise(r => setTimeout(r, 40));
+        await advance(10);
         // Total sockets: at most 2 (original + one reconnect).
         expect(fixture.sockets.length).toBeLessThanOrEqual(2);
         const ws2 = fixture.sockets[fixture.sockets.length - 1];
@@ -376,7 +384,7 @@ describe('lukerDelivery client', () => {
         ws1.close();
         delivery.forceReconnect('online');
         delivery.forceReconnect('visibilitychange:visible');
-        await new Promise(r => setTimeout(r, 40));
+        await advance(10);
         // Whatever set of live sockets ends up existing, deliver the same
         // chunk on ALL of them (simulates the server fanning out to N
         // subscribers because the client opened N sockets that each did
@@ -403,14 +411,15 @@ describe('lukerDelivery client', () => {
 });
 
 describe('lukerDelivery request inactivity timeout', () => {
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const waitFor = async (predicate, timeoutMs = 1000, intervalMs = 5) => {
-        const deadline = Date.now() + timeoutMs;
+    const sleep = (ms) => advance(ms);
+    const waitFor = async (predicate, timeoutMs = 1000, stepMs = 5) => {
+        let elapsed = 0;
         while (!predicate()) {
-            if (Date.now() >= deadline) {
+            if (elapsed >= timeoutMs) {
                 throw new Error(`waitFor timed out after ${timeoutMs}ms`);
             }
-            await sleep(intervalMs);
+            await advance(stepMs);
+            elapsed += stepMs;
         }
     };
 
@@ -418,7 +427,9 @@ describe('lukerDelivery request inactivity timeout', () => {
         const { delivery, ws } = await fixture.connect();
         const onTimeout = jest.fn();
         const { headPromise } = delivery.subscribe('req-t1', {}, { timeoutMs: 40, onTimeout });
-        await expect(headPromise).rejects.toMatchObject({ name: 'TimeoutError' });
+        const headOutcome = headPromise.then(() => null, (err) => err);
+        await advance(45);
+        expect(await headOutcome).toMatchObject({ name: 'TimeoutError' });
         expect(onTimeout).toHaveBeenCalledWith('req-t1');
         expect(ws.sent.some(s => s.includes('"unsubscribe"'))).toBe(true);
     });
@@ -729,8 +740,7 @@ describe('lukerDelivery request inactivity timeout', () => {
                 super(url, protocols);
                 created += 1;
                 if (created === 2) {
-                    clearTimeout(this._openTimer);
-                    this._openTimer = null;
+                    this._cancelAutoOpen();
                 }
             }
         }
@@ -769,8 +779,7 @@ describe('lukerDelivery request inactivity timeout', () => {
                 super(url, protocols);
                 created += 1;
                 if (created === 2) {
-                    clearTimeout(this._openTimer);
-                    this._openTimer = null;
+                    this._cancelAutoOpen();
                 }
             }
         }
@@ -818,8 +827,7 @@ describe('lukerDelivery request inactivity timeout', () => {
                 super(url, protocols);
                 created += 1;
                 if (created === 1) {
-                    clearTimeout(this._openTimer);
-                    this._openTimer = null;
+                    this._cancelAutoOpen();
                 }
             }
         }
@@ -831,7 +839,11 @@ describe('lukerDelivery request inactivity timeout', () => {
             reconnectBackoffMs: 10,
             connectTimeoutMs: 30,
         });
-        await expect(delivery.connect(async () => `tik-${++ticketSeq}`)).rejects.toThrow(/connect-timeout/);
+        const connectOutcome = delivery.connect(async () => `tik-${++ticketSeq}`).then(() => null, (err) => err);
+        await advance(31);
+        const connectError = await connectOutcome;
+        expect(connectError).toBeInstanceOf(Error);
+        expect(connectError.message).toMatch(/connect-timeout/);
         expect(delivery.isConnected()).toBe(false);
 
         const { headPromise } = delivery.subscribe('req-after-initial-timeout', {});
@@ -879,12 +891,11 @@ describe('lukerDelivery request inactivity timeout', () => {
                 super(url, protocols);
                 created += 1;
                 if (created === 1) {
-                    clearTimeout(this._openTimer);
-                    this._openTimer = setTimeout(() => {
-                        this._openTimer = null;
+                    this._cancelAutoOpen();
+                    queueMicrotask(() => {
                         capturedFirstOnClose = this.onclose;
                         if (this.onerror) this.onerror(new Error('handshake rejected'));
-                    }, 0);
+                    });
                 }
             }
         }

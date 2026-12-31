@@ -2,7 +2,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
     acknowledgeExternalTaskPersistence,
@@ -224,36 +224,53 @@ describe('Layer 2 chat-persistence', () => {
             const socketToken = { id: 'ws-1' };
 
             // Case A: Healthy multi-turn stays deferred well past grace period without premature server persistence.
-            const taskA = createDeliveryTask(req, { taskId: 'cp-defer-healthy', endpoint: 'chat-completions' });
-            attachChatPersistence(taskA, { request: req, persistTarget, ackGraceMs: 35 });
-            await completePersistedTask(taskA, { text: 'round 1 partial', modelName: 'gpt-4o' });
-            expect(deferPersistedTask(taskA, socketToken)).toBe(true);
-            expect(getChatPersistenceState(taskA).persistenceTimer).toBeNull();
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            try {
+                const taskA = createDeliveryTask(req, { taskId: 'cp-defer-healthy', endpoint: 'chat-completions' });
+                attachChatPersistence(taskA, { request: req, persistTarget, ackGraceMs: 35 });
+                await completePersistedTask(taskA, { text: 'round 1 partial', modelName: 'gpt-4o' });
+                expect(deferPersistedTask(taskA, socketToken)).toBe(true);
+                expect(getChatPersistenceState(taskA).persistenceTimer).toBeNull();
 
-            await new Promise(r => setTimeout(r, 80));
-            expect(taskA.persisted).toBe(false);
-            expect(taskA.status).toBe('awaiting_ack');
+                await jest.advanceTimersByTimeAsync(80);
+                expect(taskA.persisted).toBe(false);
+                expect(taskA.status).toBe('awaiting_ack');
 
-            // Final client save ACKs cleanly.
-            expect(acknowledgePersistedTasksById(req, ['cp-defer-healthy'])).toEqual(['cp-defer-healthy']);
-            expect(taskA.status).toBe('completed');
-            expect(taskA.persisted).toBe(false);
+                // Final client save ACKs cleanly.
+                expect(acknowledgePersistedTasksById(req, ['cp-defer-healthy'])).toEqual(['cp-defer-healthy']);
+                expect(taskA.status).toBe('completed');
+                expect(taskA.persisted).toBe(false);
 
-            // Case B: Mid-turn disconnect releases deferral and server persists after grace period.
-            const taskB = createDeliveryTask(req, { taskId: 'cp-defer-disconnect', endpoint: 'chat-completions' });
-            attachChatPersistence(taskB, { request: req, persistTarget, ackGraceMs: 35 });
-            await completePersistedTask(taskB, { text: 'recovered after drop', modelName: 'gpt-4o' });
-            expect(deferPersistedTask(taskB, socketToken)).toBe(true);
+                // Case B: Mid-turn disconnect releases deferral and server persists after grace period.
+                const taskB = createDeliveryTask(req, { taskId: 'cp-defer-disconnect', endpoint: 'chat-completions' });
+                attachChatPersistence(taskB, { request: req, persistTarget, ackGraceMs: 35 });
+                await completePersistedTask(taskB, { text: 'recovered after drop', modelName: 'gpt-4o' });
+                expect(deferPersistedTask(taskB, socketToken)).toBe(true);
 
-            await new Promise(r => setTimeout(r, 60));
-            expect(taskB.persisted).toBe(false);
+                await jest.advanceTimersByTimeAsync(60);
+                expect(taskB.persisted).toBe(false);
 
-            expect(releasePersistedTaskDeferral(taskB, socketToken)).toBe(true);
-            expect(getChatPersistenceState(taskB).persistenceTimer).not.toBeNull();
+                let resolvePersistedStatus;
+                const persistedDone = new Promise((resolve) => { resolvePersistedStatus = resolve; });
+                const unsub = subscribeToTask(taskB.id, (p) => {
+                    if (p.type === 'status' && p.status === 'completed') {
+                        resolvePersistedStatus();
+                    }
+                });
+                try {
+                    expect(releasePersistedTaskDeferral(taskB, socketToken)).toBe(true);
+                    expect(getChatPersistenceState(taskB).persistenceTimer).not.toBeNull();
 
-            await new Promise(r => setTimeout(r, 120));
-            expect(taskB.persisted).toBe(true);
-            expect(taskB.status).toBe('completed');
+                    await jest.advanceTimersByTimeAsync(40);
+                    await persistedDone;
+                } finally {
+                    unsub();
+                }
+                expect(taskB.persisted).toBe(true);
+                expect(taskB.status).toBe('completed');
+            } finally {
+                jest.useRealTimers();
+            }
 
             const raw = await fs.readFile(path.join(groupChatsDir, `${groupId}.jsonl`), 'utf8');
             const savedLines = raw.trim().split('\n').map(l => JSON.parse(l));
@@ -301,6 +318,7 @@ describe('Layer 2 chat-persistence', () => {
     });
 
     test('notifyTaskTextProgress throttles bursts with leading + trailing edge and cancels pending trailing frame on terminal transition', async () => {
+        jest.useFakeTimers();
         const persistTarget = { kind: 'group', id: 'grp-throttle-1' };
         const req = {
             user: { profile: { handle: 'cp-throttle' }, directories: {} },
@@ -314,12 +332,12 @@ describe('Layer 2 chat-persistence', () => {
             syncPersistedTaskPreview(task, { text: 'a' });
             syncPersistedTaskPreview(task, { text: 'a' }); // dedup unchanged
             syncPersistedTaskPreview(task, { text: 'ab' });
-            await new Promise(r => setTimeout(r, 50));
+            await jest.advanceTimersByTimeAsync(50);
             syncPersistedTaskPreview(task, { text: 'abc' });
             expect(received).toHaveLength(1);
             expect(received[0].text).toBe('a');
 
-            await new Promise(r => setTimeout(r, 400));
+            await jest.advanceTimersByTimeAsync(300);
             expect(received).toHaveLength(2);
             expect(received[1].text).toBe('abc');
 
@@ -327,11 +345,12 @@ describe('Layer 2 chat-persistence', () => {
             syncPersistedTaskPreview(task, { text: 'abcd' });
             syncPersistedTaskPreview(task, { text: 'abcde' });
             failDeliveryTask(task, 'upstream gone');
-            await new Promise(r => setTimeout(r, 400));
+            await jest.advanceTimersByTimeAsync(400);
             expect(received.at(-1)).toMatchObject({ status: 'failed', error: 'upstream gone' });
             expect(received.filter(f => f.status === 'running').map(f => f.text)).toEqual(['a', 'abc']);
         } finally {
             unsub();
+            jest.useRealTimers();
         }
     });
 

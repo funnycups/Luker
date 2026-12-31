@@ -4,6 +4,10 @@ import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globa
 import { createActivityGuardRegistry } from '../../public/scripts/activity-guard.js';
 import { createSdGenerationTracker } from '../../public/scripts/extensions/stable-diffusion/generation-tracking.js';
 
+function flushAsync() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
 function deferred() {
     let resolve;
     let reject;
@@ -120,7 +124,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         };
 
         const promise = tracker.generateServiceImage({ prompt: 'a brass lantern in rain' });
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(emittedEvents.map(e => e.event)).toEqual([EVENT_TYPES.IMAGE_GENERATION_STARTED]);
         expect(registry.hasChatSwitchGuard()).toBe(true);
@@ -154,7 +158,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         sendGenerationRequestImpl = () => gate.promise;
 
         const promise = tracker.generateServiceImage({ prompt: 'a studio portrait', attribution: 'none' });
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(registry.hasChatSwitchGuard()).toBe(false);
         expect(registry.hasUnloadGuard()).toBe(true);
@@ -183,7 +187,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         sendGenerationRequestImpl = () => gate1.promise;
 
         const servicePromise = tracker.generateServiceImage({ prompt: 'illustrated scene', skipActivityLease: true });
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(emittedEvents.map(e => e.event)).toEqual([EVENT_TYPES.IMAGE_GENERATION_STARTED]);
         expect(registry.getActiveActivities()).toEqual([]);
@@ -199,7 +203,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         const gate2 = deferred();
         sendGenerationRequestImpl = () => gate2.promise;
         const bridgePromise = tracker.generateBridgeImage('illustrated scene 2', { skipActivityLease: true });
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(emittedEvents.map(e => e.event)).toEqual([EVENT_TYPES.IMAGE_GENERATION_STARTED]);
         expect(registry.getActiveActivities()).toEqual([]);
@@ -217,7 +221,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         sendGenerationRequestImpl = () => gate1.promise;
 
         const p1 = tracker.generateBridgeImage('harbor mist');
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'sd:image', scope: 'chat', guardChatSwitch: true }),
@@ -230,7 +234,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         const gate2 = deferred();
         sendGenerationRequestImpl = () => gate2.promise;
         const p2 = tracker.generateBridgeImage('studio lamp', { attribution: 'none' });
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'sd:image', scope: 'global', guardChatSwitch: false }),
@@ -292,7 +296,7 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
             abortController,
         );
 
-        await new Promise(r => setTimeout(r, 10));
+        await flushAsync();
         expect(onStart).toHaveBeenCalledTimes(1);
         expect(emittedEvents.map(e => e.event)).toEqual([EVENT_TYPES.IMAGE_GENERATION_STARTED]);
         expect(registry.getActiveActivities()).toEqual([

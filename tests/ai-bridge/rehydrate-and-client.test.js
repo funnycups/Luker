@@ -17,6 +17,12 @@ import {
     streamingProcessor,
 } from '../../public/scripts/state/generation-runtime-store.js';
 
+async function flushAsync(turns = 2) {
+    for (let i = 0; i < turns; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+}
+
 describe('ai-bridge targeted live cache rehydration', () => {
     afterEach(() => {
         disposeDeferredChatRehydrations({ clearQueue: true });
@@ -257,7 +263,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
 
         generating = false;
         fakeEs.emit('generation_ended');
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
         expect(depsBusy.reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
         await flushDeferredChatRehydrations();
@@ -286,7 +292,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         // Simulate an async extension listener on CHARACTER_MESSAGE_RENDERED so that any microtask queued
         // during emit(CHARACTER_MESSAGE_RENDERED) executes BEFORE onFinishStreaming returns, matching real production!
         fakeEs.on('character_message_rendered', async () => {
-            await new Promise((r) => setTimeout(r, 5));
+            await flushAsync();
         });
 
         const reloadCurrentChat = jest.fn(async () => {});
@@ -331,7 +337,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         setIsSendPress(false);
         await fakeEs.emit('generation_stopped');
         await fakeEs.emit('generation_ended');
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).not.toHaveBeenCalled();
         expect(getPendingDeferredChatRehydrations()).toContain('Alice/chat_1');
 
@@ -351,7 +357,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         //    ONLY AFTER onFinishStreaming() returns does orchestrator.js:2315 call setStreamingProcessor(null),
         //    with ZERO subsequent EventSource events! Must flush via onGenerationRuntimeSettled without starving!
         setStreamingProcessor(null);
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
         // Rehydration listener on generation_ended was cleanly unbound once queue drained
@@ -375,7 +381,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         setIsSendPress(false);
         expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
         setStreamingProcessor(null);
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(2);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
 
@@ -423,7 +429,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
 
         setIsGroupGenerating(false);
         groupEs.emit('group_wrapper_finished');
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(groupReload).toHaveBeenCalledTimes(1);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
 
@@ -456,7 +462,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(fakeEs.listenerCount('generation_ended')).toBe(0);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
         setIsSendPress(false);
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(2);
 
         // 7. Concurrent deferred mutation arriving while an in-flight flush check is suspended is merged without loss
@@ -499,7 +505,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
 
         setIsSendPress(false);
         setStreamingProcessor(null);
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(3);
         expect(mgApi.reloadActiveStore).toHaveBeenCalledTimes(1);
         expect(mgApi.syncVectorsForMutation).toHaveBeenCalledWith({
@@ -560,7 +566,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             expect(getPendingDeferredChatRehydrations()).toEqual(['Alice/chat_1']);
 
             setIsSendPress(false);
-            await new Promise((r) => setTimeout(r, 15));
+            await flushAsync();
             expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
             expect(getPendingDeferredChatRehydrations()).toEqual([]);
             expect(fakeEs.listenerCount('generation_ended')).toBe(0);
@@ -579,7 +585,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         setIsSendPress(true);
         await rehydrateMutations([{ domain: 'chat', target: 'Alice/chat_1', action: 'write' }], baseOverrides);
         setIsSendPress(false);
-        await new Promise((r) => setTimeout(r, 5));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(2);
         expect(typeof resolveSlowReload).toBe('function');
 
@@ -594,7 +600,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(reloadCurrentChat).toHaveBeenCalledTimes(2);
 
         resolveSlowReload();
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(3);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
         expect(fakeEs.listenerCount('generation_ended')).toBe(0);
@@ -614,7 +620,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         disposeDeferredChatRehydrations({ clearQueue: true });
 
         await Promise.all([nextEpochEnqueue, nextEpochSettle]);
-        await new Promise((r) => setTimeout(r, 15));
+        await flushAsync();
         expect(reloadCurrentChat).toHaveBeenCalledTimes(4);
         expect(getPendingDeferredChatRehydrations()).toEqual([]);
         expect(fakeEs.listenerCount('generation_ended')).toBe(0);
@@ -1048,12 +1054,12 @@ describe('ai-bridge WebSocket client protocol', () => {
         // ai_vfs_mutated routes to rehydrate
         const mutations = [{ domain: 'worldbook', target: { name: 'Lore' }, action: 'write' }];
         ws.triggerMessage({ type: 'ai_vfs_mutated', sourceTabId: 'other-tab', mutations });
-        await new Promise((r) => setTimeout(r, 0));
+        await flushAsync();
         expect(rehydrate).toHaveBeenCalledWith(mutations);
 
         // rpc_request succeeds and sends rpc_response
         ws.triggerMessage({ type: 'rpc_request', callId: 'c1', action: 'app_snapshot', params: { depth: 4 } });
-        await new Promise((r) => setTimeout(r, 0));
+        await flushAsync();
         expect(ws.sent.find((m) => m.type === 'rpc_response' && m.callId === 'c1')).toEqual({
             type: 'rpc_response',
             callId: 'c1',
@@ -1063,11 +1069,11 @@ describe('ai-bridge WebSocket client protocol', () => {
 
         // rpc_cancel aborts in-flight RPC signal
         ws.triggerMessage({ type: 'rpc_request', callId: 'c2', action: 'slow_rpc', params: {} });
-        await new Promise((r) => setTimeout(r, 0));
+        await flushAsync();
         expect(capturedSignal).not.toBeNull();
         expect(capturedSignal.aborted).toBe(false);
         ws.triggerMessage({ type: 'rpc_cancel', callId: 'c2' });
-        await new Promise((r) => setTimeout(r, 0));
+        await flushAsync();
         expect(capturedSignal.aborted).toBe(true);
         expect(ws.sent.find((m) => m.type === 'rpc_response' && m.callId === 'c2')).toMatchObject({
             type: 'rpc_response',
@@ -1165,23 +1171,28 @@ describe('ai-bridge WebSocket client protocol', () => {
             }),
         });
 
-        await client.connect();
-        const ws = instances[0];
-        ws.triggerOpen();
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            await client.connect();
+            const ws = instances[0];
+            ws.triggerOpen();
 
-        // Workbench slot accepts images even though main RP chat disabled media_inlining
-        expect(ws.sent[0].context.acceptsImages).toBe(true);
+            // Workbench slot accepts images even though main RP chat disabled media_inlining
+            expect(ws.sent[0].context.acceptsImages).toBe(true);
 
-        // Server ping triggers immediate pong reply
-        ws.triggerMessage({ type: 'ping', ts: 12345 });
-        await new Promise((r) => setTimeout(r, 0));
-        expect(ws.sent.some((f) => f.type === 'pong' && f.ts === 12345)).toBe(true);
+            // Server ping triggers immediate pong reply
+            ws.triggerMessage({ type: 'ping', ts: 12345 });
+            await flushAsync();
+            expect(ws.sent.some((f) => f.type === 'pong' && f.ts === 12345)).toBe(true);
 
-        // Stopping server frames past staleThresholdMs tears down zombie socket
-        await new Promise((r) => setTimeout(r, 110));
-        expect(ws.closed).toBe(true);
-        expect(client.isConnected()).toBe(false);
-        client.disconnect();
+            // Stopping server frames past staleThresholdMs tears down zombie socket
+            await jest.advanceTimersByTimeAsync(110);
+            expect(ws.closed).toBe(true);
+            expect(client.isConnected()).toBe(false);
+        } finally {
+            client.disconnect();
+            jest.useRealTimers();
+        }
     });
 
     test('late onclose from superseded socket never aborts in-flight RPCs or disconnects replacement socket', async () => {
@@ -1247,42 +1258,47 @@ describe('ai-bridge WebSocket client protocol', () => {
             dispatchRpc,
         });
 
-        await client.connect();
-        const ws1 = instances[0];
-        ws1.triggerOpen();
-        expect(client.isConnected()).toBe(true);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            await client.connect();
+            const ws1 = instances[0];
+            ws1.triggerOpen();
+            expect(client.isConnected()).toBe(true);
 
-        // Stale monitor closes ws1 without ws1's onclose firing yet, then reconnect opens ws2
-        await new Promise((r) => setTimeout(r, 80));
-        expect(ws1.closed).toBe(true);
-        await client.connect();
-        expect(instances).toHaveLength(2);
-        const ws2 = instances[1];
-        ws2.triggerOpen();
-        expect(client.isConnected()).toBe(true);
+            // Stale monitor closes ws1 without ws1's onclose firing yet, then reconnect opens ws2
+            await jest.advanceTimersByTimeAsync(80);
+            expect(ws1.closed).toBe(true);
+            await client.connect();
+            expect(instances).toHaveLength(2);
+            const ws2 = instances[1];
+            ws2.triggerOpen();
+            expect(client.isConnected()).toBe(true);
 
-        // Start an in-flight RPC on ws2
-        ws2.triggerMessage({ type: 'rpc_request', callId: 'call_ws2', action: 'slow_ws2', params: {} });
-        await new Promise((r) => setTimeout(r, 0));
-        expect(ws2Signal).not.toBeNull();
-        expect(ws2Signal.aborted).toBe(false);
+            // Start an in-flight RPC on ws2
+            ws2.triggerMessage({ type: 'rpc_request', callId: 'call_ws2', action: 'slow_ws2', params: {} });
+            await flushAsync();
+            expect(ws2Signal).not.toBeNull();
+            expect(ws2Signal.aborted).toBe(false);
 
-        // Late onclose fires from superseded ws1 -> must be ignored completely
-        ws1.triggerClose();
-        await new Promise((r) => setTimeout(r, 0));
-        expect(client.isConnected()).toBe(true);
-        expect(ws2Signal.aborted).toBe(false);
+            // Late onclose fires from superseded ws1 -> must be ignored completely
+            ws1.triggerClose();
+            await flushAsync();
+            expect(client.isConnected()).toBe(true);
+            expect(ws2Signal.aborted).toBe(false);
 
-        // ws2 RPC completes normally
-        resolveWs2Rpc({ ok: true, survived: true });
-        await new Promise((r) => setTimeout(r, 0));
-        expect(ws2.sent.find((f) => f.type === 'rpc_response' && f.callId === 'call_ws2')).toEqual({
-            type: 'rpc_response',
-            callId: 'call_ws2',
-            ok: true,
-            result: { ok: true, survived: true },
-        });
-        client.disconnect();
+            // ws2 RPC completes normally
+            resolveWs2Rpc({ ok: true, survived: true });
+            await flushAsync();
+            expect(ws2.sent.find((f) => f.type === 'rpc_response' && f.callId === 'call_ws2')).toEqual({
+                type: 'rpc_response',
+                callId: 'call_ws2',
+                ok: true,
+                result: { ok: true, survived: true },
+            });
+        } finally {
+            client.disconnect();
+            jest.useRealTimers();
+        }
     });
 
     test('createAiBridgeClient replies response_too_large when an RPC response exceeds maxPayloadBytes without dropping socket or concurrent RPCs', async () => {
