@@ -9,7 +9,7 @@ on:
     branches:
       - "**"
     tags:
-      - "*"
+      - "v*"
 
 permissions:
   contents: write
@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
 
-  build-macos:
+  build-macos-arm64:
     if: github.repository == 'funnycups/Luker'
     needs: version
     runs-on: macos-latest
@@ -50,16 +50,30 @@ jobs:
           node-version: "24"
           cache: "npm"
 
-      - name: Install server dependencies
-        run: npm ci --omit=dev
+      - name: Build macOS arm64 native-core addon
+        run: |
+          cmake -S native-core -B native-core/build-arm64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=ON
+          cmake --build native-core/build-arm64 -j
+          ctest --test-dir native-core/build-arm64 --output-on-failure
 
-      - name: Install desktop dependencies
-        working-directory: desktop-app
-        run: npm install --ignore-scripts=false
+      - name: Install server, desktop, and test dependencies
+        run: |
+          npm ci --omit=dev
+          npm ci --ignore-scripts --prefix tests
+          (cd desktop-app && npm install --ignore-scripts=false)
 
-      - name: Build mac artifacts
+      - name: Build macOS arm64 artifacts
         working-directory: desktop-app
-        run: node scripts/build-desktop.mjs mac
+        run: node scripts/build-desktop.mjs mac --arch arm64 --native-addon ../native-core/build-arm64/luker_native.node
+
+      - name: Verify packaged macOS arm64 app launches with native-core
+        run: npm run test:e2e:desktop:packaged --prefix tests
 
       - name: Upload the Apple Silicon disk image
         uses: actions/upload-artifact@v4
@@ -75,6 +89,41 @@ jobs:
           path: desktop-app/dist/Luker-*-mac-arm64.zip
           if-no-files-found: error
 
+  build-macos-x64:
+    if: github.repository == 'funnycups/Luker'
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Cross-build macOS x64 native-core addon
+        run: |
+          cmake -S native-core -B native-core/build-x64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build-x64 -j
+          lipo -archs native-core/build-x64/luker_native.node | grep -q "x86_64"
+
+      - name: Install server and desktop dependencies
+        run: |
+          npm ci --omit=dev
+          (cd desktop-app && npm install --ignore-scripts=false)
+
+      - name: Build macOS x64 artifacts
+        working-directory: desktop-app
+        run: node scripts/build-desktop.mjs mac --arch x64 --native-addon ../native-core/build-x64/luker_native.node
+
       - name: Upload the Intel disk image
         uses: actions/upload-artifact@v4
         with:
@@ -89,7 +138,7 @@ jobs:
           path: desktop-app/dist/Luker-*-mac-x64.zip
           if-no-files-found: error
 
-  build-windows:
+  build-windows-x64:
     if: github.repository == 'funnycups/Luker'
     needs: version
     runs-on: windows-latest
@@ -103,16 +152,29 @@ jobs:
           node-version: "24"
           cache: "npm"
 
-      - name: Install server dependencies
-        run: npm ci --omit=dev
+      - name: Build Windows x64 native-core addon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S native-core -B native-core/build-x64 -A x64 `
+            -DLUKER_NATIVE_BUILD_STATIC=OFF `
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON `
+            -DLUKER_NATIVE_BUILD_TESTS=ON
+          cmake --build native-core/build-x64 --config Release --parallel
+          ctest --test-dir native-core/build-x64 -C Release --output-on-failure
 
-      - name: Install desktop dependencies
-        working-directory: desktop-app
-        run: npm install --ignore-scripts=false
+      - name: Install server, desktop, and test dependencies
+        run: |
+          npm ci --omit=dev
+          npm ci --ignore-scripts --prefix tests
+          npm --prefix desktop-app install --ignore-scripts=false
 
-      - name: Build Windows artifacts
+      - name: Build Windows x64 artifacts
         working-directory: desktop-app
-        run: node scripts/build-desktop.mjs win
+        run: node scripts/build-desktop.mjs win --arch x64 --native-addon ../native-core/build-x64/luker_native.node
+
+      - name: Verify packaged Windows x64 app launches with native-core
+        run: npm run test:e2e:desktop:packaged --prefix tests
 
       - name: Upload the Intel installer
         uses: actions/upload-artifact@v4
@@ -128,6 +190,44 @@ jobs:
           path: desktop-app/dist/Luker-*-win-x64.zip
           if-no-files-found: error
 
+  build-windows-arm64:
+    if: github.repository == 'funnycups/Luker'
+    needs: version
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Build Windows arm64 native-core addon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake -S native-core -B native-core/build-arm64 -A ARM64 `
+            -DLUKER_NATIVE_BUILD_STATIC=OFF `
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON `
+            -DLUKER_NATIVE_BUILD_TESTS=ON
+          cmake --build native-core/build-arm64 --config Release --parallel
+          ctest --test-dir native-core/build-arm64 -C Release --output-on-failure
+
+      - name: Install server, desktop, and test dependencies
+        run: |
+          npm ci --omit=dev
+          npm ci --ignore-scripts --prefix tests
+          npm --prefix desktop-app install --ignore-scripts=false
+
+      - name: Build Windows arm64 artifacts
+        working-directory: desktop-app
+        run: node scripts/build-desktop.mjs win --arch arm64 --native-addon ../native-core/build-arm64/luker_native.node
+
+      - name: Verify packaged Windows arm64 app launches with native-core
+        run: npm run test:e2e:desktop:packaged --prefix tests
+
       - name: Upload the Arm installer
         uses: actions/upload-artifact@v4
         with:
@@ -142,7 +242,7 @@ jobs:
           path: desktop-app/dist/Luker-*-win-arm64.zip
           if-no-files-found: error
 
-  build-linux:
+  build-linux-x64:
     if: github.repository == 'funnycups/Luker'
     needs: version
     runs-on: ubuntu-latest
@@ -156,16 +256,33 @@ jobs:
           node-version: "24"
           cache: "npm"
 
-      - name: Install server dependencies
-        run: npm ci --omit=dev
+      - name: Build portable Linux x64 native-core addon (manylinux_2_28)
+        run: |
+          docker run --rm -v "${PWD}:/work" -w /work quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
+            cmake -S native-core -B native-core/build-x64 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLUKER_NATIVE_STATIC_STDLIB=ON \
+              -DLUKER_NATIVE_BUILD_STATIC=OFF \
+              -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+              -DLUKER_NATIVE_BUILD_TESTS=ON
+            cmake --build native-core/build-x64 -j
+            ctest --test-dir native-core/build-x64 --output-on-failure
+          '
 
-      - name: Install desktop dependencies
-        working-directory: desktop-app
-        run: npm install --ignore-scripts=false
+      - name: Install server, desktop, test, and display dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2t64 libgbm1
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --omit=dev
+          npm ci --ignore-scripts --prefix tests
+          (cd desktop-app && npm install --ignore-scripts=false)
 
-      - name: Build Linux artifacts
+      - name: Build Linux x64 artifacts
         working-directory: desktop-app
-        run: node scripts/build-desktop.mjs linux
+        run: node scripts/build-desktop.mjs linux --arch x64 --native-addon ../native-core/build-x64/luker_native.node
+
+      - name: Verify packaged Linux x64 app launches with native-core
+        run: xvfb-run -a npm run test:e2e:desktop:packaged --prefix tests
 
       - name: Upload the Intel AppImage
         uses: actions/upload-artifact@v4
@@ -187,6 +304,48 @@ jobs:
           name: luker-desktop-linux-x64-rpm
           path: desktop-app/dist/Luker-*-linux-x86_64.rpm
           if-no-files-found: error
+
+  build-linux-arm64:
+    if: github.repository == 'funnycups/Luker'
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Build portable Linux arm64 native-core addon (manylinux_2_28)
+        run: |
+          docker run --rm -v "${PWD}:/work" -w /work quay.io/pypa/manylinux_2_28_aarch64 bash -euo pipefail -c '
+            cmake -S native-core -B native-core/build-arm64 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLUKER_NATIVE_STATIC_STDLIB=ON \
+              -DLUKER_NATIVE_BUILD_STATIC=OFF \
+              -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+              -DLUKER_NATIVE_BUILD_TESTS=ON
+            cmake --build native-core/build-arm64 -j
+            ctest --test-dir native-core/build-arm64 --output-on-failure
+          '
+
+      - name: Install server, desktop, test, and display dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2t64 libgbm1
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm ci --omit=dev
+          npm ci --ignore-scripts --prefix tests
+          (cd desktop-app && npm install --ignore-scripts=false)
+
+      - name: Build Linux arm64 artifacts
+        working-directory: desktop-app
+        run: node scripts/build-desktop.mjs linux --arch arm64 --native-addon ../native-core/build-arm64/luker_native.node
+
+      - name: Verify packaged Linux arm64 app launches with native-core
+        run: xvfb-run -a npm run test:e2e:desktop:packaged --prefix tests
 
       - name: Upload the Arm AppImage
         uses: actions/upload-artifact@v4
@@ -215,9 +374,12 @@ jobs:
   publish:
     if: github.repository == 'funnycups/Luker' && startsWith(github.ref, 'refs/tags/')
     needs:
-      - build-macos
-      - build-windows
-      - build-linux
+      - build-macos-arm64
+      - build-macos-x64
+      - build-windows-x64
+      - build-windows-arm64
+      - build-linux-x64
+      - build-linux-arm64
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

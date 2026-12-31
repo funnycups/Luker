@@ -133,6 +133,11 @@ function copyPrunedNodeModules(repoRoot, destination) {
             if (devPrefixes.has(relPath)) {
                 continue;
             }
+            // Never leak build-host optional native packages into packaged desktop builds;
+            // the target architecture addon is staged explicitly into native-core/build/.
+            if (relPath.startsWith('@funnycups/luker-native-')) {
+                continue;
+            }
 
             const fullSrc = path.join(currentSrc, entry.name);
             let stat;
@@ -167,9 +172,23 @@ function copyPrunedNodeModules(repoRoot, destination) {
     walk(nodeModulesSrc, destination, '');
 }
 
-export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEND, env = process.env } = {}) {
+export function copyBackendTree({
+    repoRoot = REPO_ROOT,
+    staging = STAGING_BACKEND,
+    env = process.env,
+    nativeAddonPath = env?.LUKER_DESKTOP_NATIVE_ADDON || null,
+} = {}) {
     // Resolved first: an unusable checkout has to fail before anything is
     // written, not after a partial tree has been staged.
+    const explicitNativeAddon = nativeAddonPath ? path.resolve(String(nativeAddonPath).trim()) : null;
+    if (explicitNativeAddon) {
+        if (!fs.existsSync(explicitNativeAddon) || !fs.statSync(explicitNativeAddon).isFile()) {
+            throw new Error(`desktop native addon missing or not a file: ${explicitNativeAddon}`);
+        }
+    }
+    const defaultLocalAddon = path.join(repoRoot, 'native-core', 'build', 'luker_native.node');
+    const resolvedNativeAddon = explicitNativeAddon
+        ?? (fs.existsSync(defaultLocalAddon) && fs.statSync(defaultLocalAddon).isFile() ? defaultLocalAddon : null);
     const shippable = GIT_DERIVED_ENTRIES.map(entry => ({
         entry,
         files: listShippableFiles(repoRoot, entry),
@@ -201,6 +220,12 @@ export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEN
     }
 
     copyPrunedNodeModules(repoRoot, path.join(staging, 'node_modules'));
+
+    if (resolvedNativeAddon) {
+        const destAddon = path.join(staging, 'native-core', 'build', 'luker_native.node');
+        fs.mkdirSync(path.dirname(destAddon), { recursive: true });
+        fs.copyFileSync(resolvedNativeAddon, destAddon);
+    }
 
     for (const { files } of shippable) {
         for (const relative of files) {
@@ -255,9 +280,9 @@ export function stageBundles({ repoRoot = REPO_ROOT, bundleDir = BUNDLE_DIR } = 
     }
 }
 
-export async function prepareBackend() {
+export async function prepareBackend({ nativeAddonPath = process.env.LUKER_DESKTOP_NATIVE_ADDON || null } = {}) {
     compileFrontendBundles();
-    copyBackendTree();
+    copyBackendTree({ nativeAddonPath });
     stageBundles();
 }
 

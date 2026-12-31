@@ -97,7 +97,7 @@ jobs:
             tests/package-lock.json
 
       - name: Install native build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++ zlib1g-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
 
       - name: Install root dependencies
         run: npm ci --ignore-scripts
@@ -113,6 +113,51 @@ jobs:
 
       - name: Run managed native parity & integration tests
         run: npm run test:native --prefix tests
+
+  run-desktop-smoke:
+    name: ✅ Desktop Electron Smoke (Linux + native-core) on PR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop-app/package-lock.json
+            tests/package-lock.json
+
+      - name: Install native and display dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++ xvfb xauth libgtk-3-0 libnss3 libasound2t64 libgbm1
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Install root, desktop, and test dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix tests
+          (cd desktop-app && npm ci --ignore-scripts=false)
+
+      - name: Build native-core addon and frontend bundles
+        run: |
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build -j
+          node docker/build-lib.js
+
+      - name: Run Electron desktop boot smoke test
+        env:
+          PW_INCLUDE_DESKTOP: "1"
+          LUKER_PREBUILT_BUNDLES_DIR: ${{ github.workspace }}/dist/_prebuilt-bundles
+        run: xvfb-run -a node tests/harness/run.js --profile desktop -- e2e/desktop/01-boot-and-first-turn.e2e.js
 
   run-runtime-smoke:
     name: ✅ Runtime Smoke (${{ matrix.runtime }}) on PR

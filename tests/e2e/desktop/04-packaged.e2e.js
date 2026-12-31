@@ -9,6 +9,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { launchLukerDesktop } from '../_lib/desktop.js';
 import { awaitMainUI } from '../_lib/page.js';
 
@@ -42,4 +43,46 @@ test('a first run writes its config and data root under userData', async ({ reso
     expect(existsSync(join(userData, 'data'))).toBe(true);
     await awaitMainUI(d.page, d.baseURL);
     await d.close();
+});
+
+test('the packaged app bundles and activates its embedded native-core addon', async ({ resources }) => {
+    const d = await launchLukerDesktop({ scope: resources, scenarioId: 'packaged-native', packaged: true });
+    try {
+        await awaitMainUI(d.page, d.baseURL);
+        const addonFile = join(d.artifact.resourcesDir, 'luker', 'native-core', 'build', 'luker_native.node');
+        expect(existsSync(addonFile)).toBe(true);
+
+        const versionResp = await fetch(`${d.baseURL}/version`);
+        expect(versionResp.ok).toBe(true);
+
+        const bindingUrl = pathToFileURL(join(d.artifact.resourcesDir, 'luker', 'src', 'native', 'binding.js')).href;
+        const sqliteDriverUrl = pathToFileURL(join(d.artifact.resourcesDir, 'luker', 'src', 'storage', 'engines', 'sqlite-driver.js')).href;
+        const probe = await d.electronApp.evaluate(async (_electron, urls) => {
+            const { EXPECTED_NATIVE_ABI_VERSION, getNativeBinding } = await import(urls.bindingUrl);
+            const { resolveSqliteDriver } = await import(urls.sqliteDriverUrl);
+            const binding = getNativeBinding();
+            if (!binding) {
+                return { loaded: false };
+            }
+            const { driver } = resolveSqliteDriver();
+            return {
+                loaded: true,
+                abiVersion: binding.abiVersion,
+                expectedAbi: EXPECTED_NATIVE_ABI_VERSION,
+                ping: binding.ping(),
+                capabilities: binding.capabilities,
+                sqliteDriver: driver,
+            };
+        }, { bindingUrl, sqliteDriverUrl });
+
+        expect(probe.loaded).toBe(true);
+        expect(probe.abiVersion).toBe(probe.expectedAbi);
+        expect(probe.ping).toBe('pong');
+        expect(probe.sqliteDriver).toBe('native');
+        for (const [cap, active] of Object.entries(probe.capabilities)) {
+            expect({ cap, active }).toEqual({ cap, active: true });
+        }
+    } finally {
+        await d.close();
+    }
 });
