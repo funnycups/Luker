@@ -28,8 +28,14 @@ import { accountWindow, openUserManagement, pageHead } from './account-window.js
  * enabled Auto-connect.
  */
 export async function awaitMainUI(page, baseURL) {
-    if (baseURL) await page.goto(baseURL);
-    else await page.goto('/');
+    if (baseURL !== undefined) {
+        if (typeof baseURL !== 'string' || !baseURL) {
+            throw new Error(`awaitMainUI requires a valid baseURL (got ${String(baseURL)}; current page URL: ${page.url()})`);
+        }
+        await page.goto(baseURL);
+    } else {
+        await page.goto('/');
+    }
     const gate = page.locator('#userList .userSelect:last-child');
     try {
         await gate.waitFor({ state: 'visible', timeout: 2000 });

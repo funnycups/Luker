@@ -18,6 +18,7 @@ import {
 import { failureFrom, failureGroup } from '../../harness/resources/errors.js';
 import { materializeSeed } from '../../harness/seed.js';
 import { SETTINGS_ONBOARDING_IDS } from '../../../public/scripts/lib/settings-onboarding-state.js';
+import { PORT_PROBE_COUNT, probePort } from '../../../desktop-app/startup-config.js';
 
 export {
     DesktopRuntimeError,
@@ -33,6 +34,51 @@ const DESKTOP_APP_DIR = resolve(REPO_ROOT, 'desktop-app');
 // origin once the server announces it is up. `browserLaunch.hostname` is
 // `auto`, so the host may be either loopback spelling.
 const BACKEND_URL = /^https?:\/\/(127\.0\.0\.1|localhost):\d+\//;
+
+// Stay above privileged ports (1024) and strictly below every OS default
+// outbound ephemeral range (Linux 32768-60999, macOS/Windows 49152-65535),
+// while spacing each slot wider than PORT_PROBE_COUNT (50) so concurrent
+// Playwright workers' pickPort() probe windows never overlap.
+const DESKTOP_TEST_PORT_BASE = 15_000;
+const DESKTOP_TEST_PORT_SLOT_STRIDE = PORT_PROBE_COUNT * 2;
+const DESKTOP_TEST_WORKER_PARTITIONS = 16;
+const DESKTOP_TEST_SLOTS_PER_WORKER = 10;
+const DESKTOP_TEST_TOTAL_SLOTS = DESKTOP_TEST_WORKER_PARTITIONS * DESKTOP_TEST_SLOTS_PER_WORKER;
+const LOOPBACK_PROBE_TARGETS = Object.freeze([
+    Object.freeze({ host: '127.0.0.1', ipv6Only: false, optional: false }),
+]);
+let nextWorkerPortSlotOffset = 0;
+
+export async function allocateDesktopTestPort() {
+    const rawWorkerIndex = Number.parseInt(
+        process.env.TEST_WORKER_INDEX ?? process.env.PLAYWRIGHT_WORKER_INDEX ?? '0',
+        10,
+    );
+    const workerPartition = Number.isInteger(rawWorkerIndex) && rawWorkerIndex >= 0
+        ? rawWorkerIndex % DESKTOP_TEST_WORKER_PARTITIONS
+        : 0;
+    const workerBaseSlot = workerPartition * DESKTOP_TEST_SLOTS_PER_WORKER;
+
+    for (let attempt = 0; attempt < DESKTOP_TEST_SLOTS_PER_WORKER; attempt += 1) {
+        const slotOffset = nextWorkerPortSlotOffset % DESKTOP_TEST_SLOTS_PER_WORKER;
+        nextWorkerPortSlotOffset += 1;
+        const candidate = DESKTOP_TEST_PORT_BASE + (workerBaseSlot + slotOffset) * DESKTOP_TEST_PORT_SLOT_STRIDE;
+        if (await probePort(candidate, LOOPBACK_PROBE_TARGETS)) {
+            return candidate;
+        }
+    }
+
+    for (let slot = 0; slot < DESKTOP_TEST_TOTAL_SLOTS; slot += 1) {
+        const candidate = DESKTOP_TEST_PORT_BASE + slot * DESKTOP_TEST_PORT_SLOT_STRIDE;
+        if (await probePort(candidate, LOOPBACK_PROBE_TARGETS)) {
+            return candidate;
+        }
+    }
+
+    throw new Error(
+        `No free desktop test port slot between ${DESKTOP_TEST_PORT_BASE} and ${DESKTOP_TEST_PORT_BASE + DESKTOP_TEST_TOTAL_SLOTS * DESKTOP_TEST_PORT_SLOT_STRIDE - 1}`,
+    );
+}
 
 function isSettled(url) {
     return BACKEND_URL.test(url.href) || (url.protocol === 'file:' && url.searchParams.has('error'));
@@ -183,6 +229,9 @@ export async function launchLukerDesktop({
         : null;
     const directory = verifiedDefault ?? verifiedUserData ?? autoDirectory;
     const resolvedUserData = directory.path;
+    const effectivePort = port !== null
+        ? port
+        : (passPort ? await allocateDesktopTestPort() : null);
 
     let autoDirectoryReleased = false;
     let inFlightLaunch = null;
@@ -306,7 +355,7 @@ export async function launchLukerDesktop({
             executablePath: artifact.executablePath,
             args: [
                 ...(packaged ? [] : [artifact.appDir]),
-                ...(passPort && port !== null ? [`--port=${port}`] : []),
+                ...(passPort && effectivePort !== null ? [`--port=${effectivePort}`] : []),
             ],
             env: launchEnv,
             ...(launchTimeout !== undefined ? { timeout: launchTimeout } : {}),

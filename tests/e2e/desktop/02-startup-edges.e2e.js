@@ -2,23 +2,13 @@ import { test, expect } from '../../harness/playwright.js';
 import { writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import net from 'node:net';
-import { launchLukerDesktop } from '../_lib/desktop.js';
+import { allocateDesktopTestPort, launchLukerDesktop } from '../_lib/desktop.js';
 import { materializeSeed } from '../../harness/seed.js';
 import { awaitMainUI } from '../_lib/page.js';
+import { PORT_PROBE_COUNT } from '../../../desktop-app/startup-config.js';
 
 const SEED_CONFIG = resolve(import.meta.dirname, '../../../default/config.yaml');
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
-
-async function pickUnusedPort() {
-    const probe = net.createServer();
-    await new Promise((resolvePromise, rejectPromise) => {
-        probe.once('error', rejectPromise);
-        probe.listen({ host: '127.0.0.1', port: 0 }, resolvePromise);
-    });
-    const { port } = probe.address();
-    await new Promise(r => probe.close(r));
-    return port;
-}
 
 test('a first run creates config.yaml and the data root under userData', async ({ resources }) => {
     const directory = await resources.directory('desktop first run');
@@ -32,21 +22,27 @@ test('a first run creates config.yaml and the data root under userData', async (
 });
 
 test('a busy preferred port does not stop startup', async ({ resources }) => {
+    const busyPort = await allocateDesktopTestPort();
     const blocker = net.createServer();
+    await new Promise((resolvePromise, rejectPromise) => {
+        blocker.once('error', rejectPromise);
+        blocker.listen({ host: '127.0.0.1', port: busyPort }, resolvePromise);
+    });
     try {
-        await new Promise((r, j) => {
-            blocker.once('error', j);
-            blocker.listen({ host: '127.0.0.1', port: 8000 }, r);
-        });
-    } catch { /* port 8000 already busy */ }
-    const d = await launchLukerDesktop({ scope: resources, scenarioId: 'busy-port' });
-    expect(d.port).not.toBe(8000);
-    await d.close();
-    await new Promise(r => blocker.close(r));
+        const d = await launchLukerDesktop({ scope: resources, scenarioId: 'busy-port', port: busyPort });
+        try {
+            expect(d.port).toBeGreaterThan(busyPort);
+            expect(d.port).toBeLessThan(busyPort + PORT_PROBE_COUNT);
+        } finally {
+            await d.close();
+        }
+    } finally {
+        await new Promise(r => blocker.close(r));
+    }
 });
 
 test('a port configured in config.yaml is used when no CLI port is passed', async ({ resources }) => {
-    const customPort = await pickUnusedPort();
+    const customPort = await allocateDesktopTestPort();
     const directory = await resources.directory('desktop config port');
     const userData = directory.path;
     const seeded = await materializeSeed(resources, { settingsOverrides: { firstRun: false, power_user: { auto_connect: false } } });
