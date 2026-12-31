@@ -30,12 +30,6 @@ import {
 
 const HEADER = { user_name: 'tester', character_name: 'Alice', chat_metadata: {} };
 
-async function waitNextMillisecond(previousTimestamp) {
-    while (Date.now() <= previousTimestamp) {
-        await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-}
-
 describe('stats service lifecycle and bounded recreation', () => {
     const touchedHandles = new Set();
 
@@ -72,6 +66,56 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Alice.user_word_count).toBe(10);
     });
 
+    testWithResources('updates in the same millisecond as a flush are saved exactly once', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'same-tick', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const saves = jest.spyOn(getStatsRepo(), 'save');
+        jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 1 } });
+        await flushStatsForHandle(owner);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 2 } });
+        await flushStatsForHandle(owner);
+        await flushStatsForHandle(owner);
+
+        expect((await getStatsRepo().get(handle)).Alice.user_word_count).toBe(2);
+        expect(saves).toHaveBeenCalledTimes(2);
+    });
+
+    testWithResources('a flush cannot mark an update received during save as persisted', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'during-save', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const repo = getStatsRepo();
+        const save = repo.save.bind(repo);
+        jest.spyOn(repo, 'save').mockImplementationOnce(async (key, stats) => {
+            updateCharStatsForHandle(handle, { Alice: { user_word_count: 9 } });
+            await save(key, stats);
+        });
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 4 } });
+        await flushStatsForHandle(owner);
+        expect((await repo.get(handle)).Alice.user_word_count).toBe(4);
+        await flushStatsForHandle(owner);
+        expect((await repo.get(handle)).Alice.user_word_count).toBe(9);
+    });
+
+    testWithResources('an update after a future-dated restore stays pending if saving fails', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'clock-skew', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const repo = getStatsRepo();
+        await repo.save(handle, { timestamp: Date.now() + 60_000 });
+        await replaceStatsFromStorage(handle);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 7 } });
+
+        jest.spyOn(repo, 'save').mockRejectedValueOnce(new Error('disk full'));
+        await expect(flushStatsForHandle(owner)).rejects.toThrow('disk full');
+        await flushStatsForHandle(owner);
+        expect((await repo.get(handle)).Alice.user_word_count).toBe(7);
+    });
+
     testWithResources('replaceStatsFromStorage overwrites unsaved in-memory stats and prevents stale flush', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'replace-user', mount: mountStats });
         touchedHandles.add(harness.handle);
@@ -106,7 +150,7 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(await getStatsRepo().get(harness.handle)).toBeNull();
     });
 
-    testWithResources('evictStatsForHandle clears STATS, TIMESTAMPS, and SAVED so get returns empty object', async (scope) => {
+    testWithResources('evictStatsForHandle clears cached, pending and saved stats so get returns empty object', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'evict-user', mount: mountStats });
         touchedHandles.add(harness.handle);
         const owner = { handle: harness.handle, userRoot: harness.dirs.root };
@@ -140,7 +184,6 @@ describe('stats service lifecycle and bounded recreation', () => {
         // 1. Saved baseline + newer unsaved update -> merge over incoming storage doc.
         updateCharStatsForHandle(harness.handle, { Alice: { user_word_count: 1 }, Dropped: { user_word_count: 3 } });
         await flushStatsForHandle(owner);
-        await waitNextMillisecond(Date.now());
 
         updateCharStatsForHandle(harness.handle, { Alice: { user_word_count: 7 }, Added: { user_word_count: 2 } });
         await getStatsRepo().save(harness.handle, { Alice: { user_word_count: 4 }, Remote: { user_word_count: 8 }, timestamp: 10 });
@@ -328,7 +371,7 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Existing.user_word_count).toBe(55);
     });
 
-    testWithResources('init seeds TIMESTAMPS for persisted stats so reloadStatsForHandle with null evicts cleanly', async (scope) => {
+    testWithResources('init treats future-dated stats as clean so a reload with null evicts them', async (scope) => {
         const prevDataRoot = globalThis.DATA_ROOT;
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'init-seed', mount: mountStats });
         touchedHandles.add(harness.handle);

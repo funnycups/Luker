@@ -24,23 +24,15 @@ const STATS_RECREATION_CONCURRENCY = 4;
  */
 const STATS = new Map();
 /**
- * @type {Map<string, number>} The timestamps for each user.
+ * @type {Set<string>} Handles with pending updates, independent of clock skew and timestamp precision.
  */
-const TIMESTAMPS = new Map();
+const DIRTY = new Set();
 
 /**
  * @type {Map<string, Object>} The stats each user last saved or loaded, the
  * base of a merge with a synced `stats.json`.
  */
 const SAVED = new Map();
-
-/**
- * @param {string} handle
- * @returns {boolean} whether the in-memory stats changed since the last save
- */
-function hasUnsavedStats(handle) {
-    return STATS.has(handle) && STATS.get(handle).timestamp > (TIMESTAMPS.get(handle) || 0);
-}
 
 /**
  * Computes UTF-8 byte length of a chat record's header and body payloads.
@@ -111,7 +103,7 @@ export async function recreateStats(handle, _chatsPath, charactersPath) {
     // without iterating every user's saved stats.
     await getStatsRepo().save(handle, stats);
     STATS.set(handle, stats);
-    TIMESTAMPS.set(handle, stats.timestamp || Date.now());
+    DIRTY.delete(handle);
     SAVED.set(handle, structuredClone(stats));
 }
 
@@ -130,7 +122,7 @@ export async function init() {
                     await recreateStats(handle, directories.chats, directories.characters);
                 } else {
                     STATS.set(handle, stats);
-                    TIMESTAMPS.set(handle, Math.max(Date.now(), Number(stats.timestamp) || 0));
+                    DIRTY.delete(handle);
                     SAVED.set(handle, structuredClone(stats));
                 }
             } catch (err) {
@@ -168,6 +160,7 @@ export function updateCharStatsForHandle(handle, body) {
     assertWritable();
     body.timestamp = Date.now();
     STATS.set(handle, body);
+    DIRTY.add(handle);
 }
 
 /**
@@ -178,7 +171,7 @@ export function updateCharStatsForHandle(handle, body) {
  */
 export function evictStatsForHandle(handle) {
     STATS.delete(handle);
-    TIMESTAMPS.delete(handle);
+    DIRTY.delete(handle);
     SAVED.delete(handle);
 }
 
@@ -195,7 +188,7 @@ export async function replaceStatsFromStorage(handle) {
         return;
     }
     STATS.set(handle, stats);
-    TIMESTAMPS.set(handle, Math.max(Date.now(), Number(stats.timestamp) || 0));
+    DIRTY.delete(handle);
     SAVED.set(handle, structuredClone(stats));
 }
 
@@ -208,12 +201,13 @@ export async function replaceStatsFromStorage(handle) {
  * @param {{ dirty?: boolean }} [options] `dirty: false` when the save is part of a sync
  */
 export async function flushStatsForHandle({ handle, userRoot }, { dirty = true } = {}) {
-    if (!hasUnsavedStats(handle)) return;
+    if (!DIRTY.has(handle)) return;
     await runGatedWrite({ handle, userRoot }, async () => {
-        if (!hasUnsavedStats(handle)) return;
+        if (!DIRTY.has(handle)) return;
         const stats = STATS.get(handle);
         await getStatsRepo().save(handle, stats);
-        TIMESTAMPS.set(handle, Date.now());
+        // A newer POST can replace the cached document while this save is in flight.
+        if (STATS.get(handle) === stats) DIRTY.delete(handle);
         SAVED.set(handle, structuredClone(stats));
     }, { dirty });
 }
@@ -243,7 +237,7 @@ export async function flushAllStats() {
 export async function replaceAllStatsFromStorage() {
     const userHandles = await getAllUserHandles();
     const activeHandles = new Set(userHandles);
-    for (const handle of new Set([...STATS.keys(), ...TIMESTAMPS.keys(), ...SAVED.keys()])) {
+    for (const handle of new Set([...STATS.keys(), ...SAVED.keys()])) {
         if (!activeHandles.has(handle)) {
             evictStatsForHandle(handle);
         }
@@ -272,16 +266,15 @@ export async function replaceAllStatsFromStorage() {
 export async function reloadStatsForHandle(handle) {
     const stats = await getStatsRepo().get(handle);
     if (stats == null) {
-        if (!hasUnsavedStats(handle)) {
+        if (!DIRTY.has(handle)) {
             evictStatsForHandle(handle);
         }
         return;
     }
-    if (hasUnsavedStats(handle)) {
+    if (DIRTY.has(handle)) {
         STATS.set(handle, mergeStatsDocuments(SAVED.get(handle), STATS.get(handle), stats));
     } else {
         STATS.set(handle, stats);
-        TIMESTAMPS.set(handle, Math.max(Date.now(), Number(stats.timestamp) || 0));
     }
     SAVED.set(handle, structuredClone(stats));
 }
