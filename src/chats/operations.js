@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import path from 'node:path';
 
 import sanitize from 'sanitize-filename';
@@ -8,6 +9,7 @@ import { assertWritable } from '../storage/read-only-mode.js';
 import { cloneJsonRecord } from '../storage/json-utils.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
+import { assertWithinUserQuota, evictStorageUsageCache } from '../users/quota-middleware.js';
 import { humanizedDateTime, isPathUnderParent } from '../util.js';
 import {
     afterChatWrite,
@@ -24,6 +26,16 @@ import { ChatValidationError } from './errors.js';
 import { parseCharacterJsonImport, parseCharacterJsonlImport, parseGroupJsonlImport } from './importers.js';
 import { deleteRecentChatIndexEntry, getReadyRecentChatIndexEntry, refreshRecentChatIndexEntry } from './recent-index.js';
 import { buildMergedBodyAndHeader, buildSplitSegments, resolveAvailableTargetName } from './transforms.js';
+
+function estimateSerializedChatBytes(header, body) {
+    let total = Buffer.byteLength(JSON.stringify(header ?? {}), 'utf8') + 1;
+    if (Array.isArray(body)) {
+        for (const message of body) {
+            total += Buffer.byteLength(JSON.stringify(message), 'utf8') + 1;
+        }
+    }
+    return total;
+}
 
 /**
  * Merges ordered slices from one or more chats into a new chat, updating group membership, backups, and index.
@@ -78,6 +90,9 @@ export async function mergeChats(
             throw new ChatValidationError('target_name_invalid', 400);
         }
 
+        const outputBytes = estimateSerializedChatBytes(built.header, built.body);
+        await assertWithinUserQuota(owner, outputBytes);
+
         const finalName = await resolveAvailableTargetName(
             repo,
             handle,
@@ -115,6 +130,7 @@ export async function mergeChats(
                 ? { group: String(parentGroupId || finalName) }
                 : targetMeta.indexOverrides,
         });
+        evictStorageUsageCache(handle);
 
         return { file_name: finalName };
     });
@@ -154,6 +170,11 @@ export async function splitChat(
         }
 
         const plans = buildSplitSegments(source, splitPoints, targetNames, new Date().toISOString(), safeSrc);
+        const totalOutputBytes = plans.reduce(
+            (sum, plan) => sum + estimateSerializedChatBytes(plan.header, plan.body),
+            0,
+        );
+        await assertWithinUserQuota(owner, totalOutputBytes);
 
         const newChats = [];
         const partialWrites = [];
@@ -221,6 +242,9 @@ export async function splitChat(
                     ? { group: String(parentGroupId || entry.finalName) }
                     : entry.targetMeta.indexOverrides,
             });
+        }
+        if (writtenEntries.length > 0) {
+            evictStorageUsageCache(handle);
         }
 
         if (writeError) {

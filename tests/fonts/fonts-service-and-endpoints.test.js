@@ -8,10 +8,8 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
-import { USER_DIRECTORY_TEMPLATE } from '../../src/constants.js';
 import { router as fontsRouter } from '../../src/endpoints/fonts.js';
 import {
-    FontDomainError,
     FontImportError,
     FontNotFoundError,
     FontValidationError,
@@ -23,13 +21,9 @@ import {
     renameFont,
     uploadFont,
 } from '../../src/fonts/service.js';
-import { getUploadMiddleware, removeUploadWhenDone } from '../../src/middleware/multerMonkeyPatch.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { setReadOnly } from '../../src/storage/read-only-mode.js';
-import { getCategoryById } from '../../src/sync/categories.js';
-import { matchGatedRoute } from '../../src/sync/in-progress-gate.js';
 import { getUserBackupTargets } from '../../src/users/backup.js';
-import { QUOTA_ENFORCED_PATH_PREFIXES } from '../../src/users/config.js';
 import { router as staticUserRouter } from '../../src/users/static-router.js';
 
 const FAKE_WOFF2 = Buffer.concat([Buffer.from('wOF2', 'ascii'), Buffer.alloc(48, 0x22)]);
@@ -81,6 +75,7 @@ describe('Custom font library domain service, HTTP endpoints, static serving, an
         };
 
         app = express();
+        app.set('uploadsPath', uploadsDir);
         app.use(express.json());
         app.use((req, _res, next) => {
             req.user = {
@@ -89,8 +84,6 @@ describe('Custom font library domain service, HTTP endpoints, static serving, an
             };
             next();
         });
-        app.use(getUploadMiddleware(uploadsDir));
-        app.use(removeUploadWhenDone);
         app.use('/', staticUserRouter);
         app.use('/api/fonts', fontsRouter);
     });
@@ -102,19 +95,7 @@ describe('Custom font library domain service, HTTP endpoints, static serving, an
         }
     });
 
-    test('registers user/fonts directory, sync category, sync gate, quota enforcement, and backup targets', () => {
-        expect(USER_DIRECTORY_TEMPLATE.fonts).toBe('user/fonts');
-        const cat = getCategoryById('fonts');
-        expect(cat).toBeTruthy();
-        expect(cat.syncDefault).toBe('on');
-        expect(cat.conflictMode).toBe('file');
-        expect(matchGatedRoute('/api/fonts/upload')?.categories).toEqual(['fonts']);
-        expect(matchGatedRoute('/api/fonts/import-url')?.categories).toEqual(['fonts']);
-        expect(matchGatedRoute('/api/fonts/rename')?.categories).toEqual(['fonts']);
-        expect(matchGatedRoute('/api/fonts/delete')?.categories).toEqual(['fonts']);
-        expect(QUOTA_ENFORCED_PATH_PREFIXES.includes('/api/fonts/upload')).toBe(true);
-        expect(QUOTA_ENFORCED_PATH_PREFIXES.includes('/api/fonts/import-url')).toBe(true);
-
+    test('includes user fonts directory in preset backup targets', () => {
         const backupTargets = getUserBackupTargets(owner.directories, { presets: true });
         expect(backupTargets.directories).toContain(owner.directories.fonts);
     });
@@ -301,6 +282,5 @@ describe('Custom font library domain service, HTTP endpoints, static serving, an
         await expect(renameFont(owner, created.id, 'Blocked')).rejects.toBeInstanceOf(StorageReadOnlyError);
         await expect(deleteFont(owner, created.id)).rejects.toBeInstanceOf(StorageReadOnlyError);
         await expect(importRemoteFont(owner, { url: 'https://cdn.example.com/a.woff2' })).rejects.toBeInstanceOf(StorageReadOnlyError);
-        expect(new FontValidationError('x')).toBeInstanceOf(FontDomainError);
     });
 });

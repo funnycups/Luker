@@ -26,6 +26,7 @@ const { router: koboldRouter } = await import('../../src/endpoints/backends/kobo
 describe('endpoint HTTP error handling and temp upload cleanup', () => {
     const handle = 'transcribe-cleanup-user';
     let tempRoot;
+    let uploadsDir;
     let userRoot;
     let dirs;
     let prevAllowKeysEnv;
@@ -33,23 +34,15 @@ describe('endpoint HTTP error handling and temp upload cleanup', () => {
     let koboldServer;
     let koboldUrl;
 
-    function createTempAudio(name) {
-        const filePath = path.join(tempRoot, name);
-        fs.writeFileSync(filePath, Buffer.from('fake-wav-bytes'));
-        return filePath;
-    }
-
     function makeApp() {
         const inst = express();
+        inst.set('uploadsPath', uploadsDir);
         inst.use(express.json());
         inst.use((req, _res, next) => {
             req.user = {
                 profile: { handle },
                 directories: dirs,
             };
-            if (req.headers['x-test-file-path']) {
-                req.file = { path: String(req.headers['x-test-file-path']) };
-            }
             next();
         });
         inst.use('/api/translate', translateRouter);
@@ -65,6 +58,8 @@ describe('endpoint HTTP error handling and temp upload cleanup', () => {
         reloadConfigCache();
 
         tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-transcribe-cleanup-'));
+        uploadsDir = path.join(tempRoot, 'uploads');
+        fs.mkdirSync(uploadsDir, { recursive: true });
         userRoot = path.join(tempRoot, handle);
         dirs = {
             root: userRoot,
@@ -121,93 +116,74 @@ describe('endpoint HTTP error handling and temp upload cleanup', () => {
     });
 
     test('/api/translate/lingva returns 500 immediately on non-2xx without reading response body twice', async () => {
-        let textCalls = 0;
-        let jsonCalls = 0;
-        fetchMock.mockResolvedValueOnce({
-            ok: false,
+        const upstreamRes = new Response('lingva down', {
             status: 502,
             statusText: 'Bad Gateway',
-            text: async () => {
-                textCalls += 1;
-                return 'lingva down';
-            },
-            json: async () => {
-                jsonCalls += 1;
-                throw new Error('body used already');
-            },
+            headers: { 'content-type': 'text/plain' },
         });
+        fetchMock.mockResolvedValueOnce(upstreamRes);
 
         const res = await request(app)
             .post('/api/translate/lingva')
             .send({ text: 'hello', lang: 'zh' });
 
         expect(res.status).toBe(500);
-        expect(textCalls).toBe(1);
-        expect(jsonCalls).toBe(0);
+        expect(upstreamRes.bodyUsed).toBe(true);
     });
 
     test('/api/openai/transcribe-audio removes uploaded temp file when upstream returns 500', async () => {
-        const filePath = createTempAudio('openai-500.wav');
-        fetchMock.mockResolvedValueOnce({
-            ok: false,
+        fetchMock.mockResolvedValueOnce(new Response('upstream failed', {
             status: 500,
             statusText: 'Internal Server Error',
-            text: async () => 'upstream failed',
-        });
+        }));
 
         const res = await request(app)
             .post('/api/openai/transcribe-audio')
-            .set('x-test-file-path', filePath)
-            .send({ model: 'whisper-1' });
+            .field('model', 'whisper-1')
+            .attach('avatar', Buffer.from('fake-wav-bytes'), 'openai-500.wav');
 
         expect(res.status).toBe(500);
-        expect(fs.existsSync(filePath)).toBe(false);
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
     });
 
     test('/api/openai/chutes/transcribe-audio removes uploaded temp file when upstream returns non-2xx', async () => {
-        const filePath = createTempAudio('chutes-500.wav');
-        fetchMock.mockResolvedValueOnce({
-            ok: false,
+        fetchMock.mockResolvedValueOnce(new Response('chutes failed', {
             status: 502,
             statusText: 'Bad Gateway',
-            text: async () => 'chutes failed',
-        });
+        }));
 
         const res = await request(app)
             .post('/api/openai/chutes/transcribe-audio')
-            .set('x-test-file-path', filePath)
-            .send({ model: 'whisper-large-v3' });
+            .field('model', 'whisper-large-v3')
+            .attach('avatar', Buffer.from('fake-wav-bytes'), 'chutes-500.wav');
 
         expect(res.status).toBe(500);
-        expect(fs.existsSync(filePath)).toBe(false);
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
     });
 
     test('/api/speech/elevenlabs/recognize removes uploaded temp file when upstream returns non-2xx', async () => {
-        const filePath = createTempAudio('eleven-500.wav');
-        fetchMock.mockResolvedValueOnce({
-            ok: false,
+        fetchMock.mockResolvedValueOnce(new Response('eleven failed', {
             status: 503,
             statusText: 'Service Unavailable',
-            text: async () => 'eleven failed',
-        });
+        }));
 
         const res = await request(app)
             .post('/api/speech/elevenlabs/recognize')
-            .set('x-test-file-path', filePath)
-            .send({ model: 'scribe_v1' });
+            .field('model', 'scribe_v1')
+            .attach('avatar', Buffer.from('fake-wav-bytes'), 'eleven-500.wav');
 
         expect(res.status).toBe(500);
-        expect(fs.existsSync(filePath)).toBe(false);
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
     });
 
     test('/api/backends/kobold/transcribe-audio removes uploaded temp file when upstream fails before read', async () => {
-        const filePath = createTempAudio('kobold-bad.wav');
         const res = await request(app)
             .post('/api/backends/kobold/transcribe-audio')
-            .set('x-test-file-path', filePath)
-            .send({ server: koboldUrl, secret_id: 'sec-does-not-exist' });
+            .field('server', koboldUrl)
+            .field('secret_id', 'sec-does-not-exist')
+            .attach('avatar', Buffer.from('fake-wav-bytes'), 'kobold-bad.wav');
 
         expect(res.status).toBe(400);
-        expect(fs.existsSync(filePath)).toBe(false);
+        expect(fs.readdirSync(uploadsDir)).toEqual([]);
     });
 });

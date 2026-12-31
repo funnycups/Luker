@@ -12,11 +12,14 @@ import bodyParser from 'body-parser';
 import { serverDirectory } from '../server-directory.js';
 import { getRequestBaseUrl } from '../express-common.js';
 import {
+    QuotaExceededError,
     buildOAuthServerMetadata,
     getCookieSecret,
     getCookieSessionName,
     requireLoginMiddleware,
     enforceUserQuotaMiddleware,
+    enforcePostParseUserQuotaMiddleware,
+    quotaErrorHandler,
     setUserDataMiddleware,
     shouldRedirectToLogin,
     getSessionCookieAge,
@@ -27,7 +30,7 @@ import getWebpackServeMiddleware from '../middleware/webpack-serve.js';
 import basicAuthMiddleware from '../middleware/basicAuth.js';
 import getWhitelistMiddleware from '../middleware/whitelist.js';
 import accessLoggerMiddleware from '../middleware/accessLogWriter.js';
-import multerMonkeyPatch, { getUploadMiddleware, removeUploadWhenDone } from '../middleware/multerMonkeyPatch.js';
+import { removeUploadWhenDone } from '../middleware/multerMonkeyPatch.js';
 import { forwardRouteRejections, routeErrorMiddleware } from '../middleware/routeErrors.js';
 import cacheBuster from '../middleware/cacheBuster.js';
 import corsProxyMiddleware from '../middleware/corsProxy.js';
@@ -35,7 +38,7 @@ import hostWhitelistMiddleware from '../middleware/hostWhitelist.js';
 import userCssMiddleware from '../middleware/userCss.js';
 import { createIdempotencyMiddleware } from '../middleware/idempotency.js';
 import { storageErrorHandler } from '../middleware/storage-errors.js';
-import { color, safeReadFileSync, getConfigValue, ensureDirectory } from '../util.js';
+import { color, safeReadFileSync, getConfigValue } from '../util.js';
 import { createSystemUpdateRouter } from '../endpoints/system-update.js';
 import { getBufferForHandle as getInspectorBufferForHandle } from '../request-inspector.js';
 import { UPLOADS_DIRECTORY } from '../constants.js';
@@ -333,6 +336,17 @@ export async function createServerApp({
     // Everything below this line requires authentication
     app.use(requireLoginMiddleware);
 
+    // Lightweight keep-alive endpoint mounted before static middleware, quota,
+    // and the 500MB body parsers so compressed or oversized bodies posted to
+    // /api/ping are never buffered or decompressed.
+    app.post('/api/ping', (request, response) => {
+        if (request.query.extend && request.session) {
+            request.session.touch = Date.now();
+        }
+
+        response.sendStatus(204);
+    });
+
     // Host authenticated frontend bundles, static assets (excluding third-party
     // extensions which are served exclusively through userDataRouter), and
     // browser tokenizer assets ahead of write-side middleware.
@@ -354,26 +368,41 @@ export async function createServerApp({
     // rejected before a single body byte is buffered. Authenticated users
     // legitimately post large payloads (character imports, chat exports,
     // settings saves), so the generous limit applies only inside the trust
-    // boundary.
-    const jsonBodyParser = bodyParser.json({ limit: '500mb' });
-    const urlencodedBodyParser = bodyParser.urlencoded({ extended: true, limit: '500mb' });
+    // boundary. When a non-admin user has a finite remaining storage quota
+    // smaller than the 500MB parser ceiling, cap the parser at their remaining
+    // quota so chunked or gzip-inflated payloads abort immediately instead of
+    // decompressing past quota.
+    const bodyParserCeilingBytes = 500 * 1024 * 1024;
+    const captureQuotaRawBodyBytes = (req, _res, buf) => {
+        req._lukerRawBodyBytes = buf.length;
+        const quota = req._lukerQuotaContext;
+        if (quota && buf.length > quota.transportLimitBytes) {
+            throw new QuotaExceededError(quota.usedBytes, quota.quotaBytes);
+        }
+    };
+    const jsonBodyParser = bodyParser.json({ limit: '500mb', verify: captureQuotaRawBodyBytes });
+    const urlencodedBodyParser = bodyParser.urlencoded({ extended: true, limit: '500mb', verify: captureQuotaRawBodyBytes });
     app.use((req, res, next) => {
         // `/api/ai/vfs/raw` handles arbitrary binary payloads (including raw JSON files) via `express.raw`.
         if (req.path === '/api/ai/vfs/raw') return next();
+        const quota = req._lukerQuotaContext;
+        if (quota && Number.isFinite(quota.transportLimitBytes) && quota.transportLimitBytes < bodyParserCeilingBytes) {
+            req._lukerQuotaCappedBodyLimit = true;
+            return bodyParser.json({ limit: quota.transportLimitBytes, verify: captureQuotaRawBodyBytes })(req, res, next);
+        }
         return jsonBodyParser(req, res, next);
     });
     app.use((req, res, next) => {
         if (req.path === '/api/ai/vfs/raw') return next();
+        const quota = req._lukerQuotaContext;
+        if (quota && Number.isFinite(quota.transportLimitBytes) && quota.transportLimitBytes < bodyParserCeilingBytes) {
+            req._lukerQuotaCappedBodyLimit = true;
+            return bodyParser.urlencoded({ extended: true, limit: quota.transportLimitBytes, verify: captureQuotaRawBodyBytes })(req, res, next);
+        }
         return urlencodedBodyParser(req, res, next);
     });
-
-    app.post('/api/ping', (request, response) => {
-        if (request.query.extend && request.session) {
-            request.session.touch = Date.now();
-        }
-
-        response.sendStatus(204);
-    });
+    app.use(quotaErrorHandler);
+    app.use(enforcePostParseUserQuotaMiddleware);
 
     // On-demand capture of the renderer behind the embedded webview. Mounted
     // after requireLoginMiddleware so the admin predicate can read request.user.
@@ -395,24 +424,19 @@ export async function createServerApp({
         });
     }
 
-    // File uploads — re-ensure destination per request so the upload doesn't
-    // ENOENT if the directory is removed after process start.
+    // Route-level upload middleware resolves the destination from `uploadsPath`;
+    // keep `removeUploadWhenDone` mounted globally so any temporary upload file
+    // attached by an upload route is always cleaned up when the response closes.
     const uploadsPath = path.join(resolvedDataRoot, UPLOADS_DIRECTORY);
-    app.use((_req, _res, next) => {
-        ensureDirectory(uploadsPath);
-        next();
-    });
-    app.use(getUploadMiddleware(uploadsPath));
-    app.use(multerMonkeyPatch);
+    app.set('uploadsPath', uploadsPath);
     app.use(removeUploadWhenDone);
 
     // Sync write gate. Gated write requests hold a per-user reader slot; a sync
     // snapshot or reconcile takes the writer side and new writes wait until it
     // releases. Mounted after the sync router so /api/sync/v1/* is unaffected,
-    // after requireLoginMiddleware so request.user is populated, and after the
-    // multipart parser so an upload streams into the uploads directory before
-    // its request takes a slot. Every router that writes synced data is mounted
-    // below this line by setupPrivateEndpoints.
+    // and after requireLoginMiddleware so request.user is populated. Every
+    // router that writes synced data is mounted below this line by
+    // setupPrivateEndpoints.
     app.use(syncWriteGateMiddleware());
 
     app.use('/', createSystemUpdateRouter());

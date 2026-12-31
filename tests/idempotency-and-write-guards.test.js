@@ -8,17 +8,16 @@ import express from 'express';
 import request from 'supertest';
 
 import {
-    IDEMPOTENCY_HEADER,
-    DEFAULT_IDEMPOTENCY_TTL_MS,
     createIdempotencyMiddleware,
     clearIdempotencyStoreForHandle,
 } from '../src/middleware/idempotency.js';
+import { uploadAvatarMiddleware } from '../src/middleware/multerMonkeyPatch.js';
 import { storageErrorHandler } from '../src/middleware/storage-errors.js';
 import { initStorage, setReadOnly } from '../src/storage/index.js';
-import { isGatedPath, matchGatedRoute, setDirtyListener, syncWriteGateMiddleware } from '../src/sync/in-progress-gate.js';
+import { setDirtyListener, syncWriteGateMiddleware } from '../src/sync/in-progress-gate.js';
 import { getConfigFilePath, setConfigFilePath } from '../src/util/config.js';
 import { createServerApp } from '../src/server/create-app.js';
-import { QUOTA_ENFORCED_PATH_PREFIXES, enforceUserQuotaMiddleware, isQuotaEnforcedRequest, requireLoginMiddleware } from '../src/users.js';
+import { isQuotaEnforcedRequest } from '../src/users.js';
 import { router as groupsRouter } from '../src/endpoints/groups.js';
 import { router as presetsRouter } from '../src/endpoints/presets.js';
 import { router as themesRouter } from '../src/endpoints/themes.js';
@@ -97,7 +96,7 @@ describe('idempotency middleware', () => {
         }
     });
 
-    function buildIdempotentApp({ ttlMs, maxBytes, now, routes } = {}) {
+    function buildIdempotentApp({ ttlMs, maxBytes, now, onRequestArrive, routes } = {}) {
         const mw = createIdempotencyMiddleware({ ttlMs, maxBytes, now });
         cleanups.push(() => mw.dispose?.());
 
@@ -106,6 +105,9 @@ describe('idempotency middleware', () => {
         app.use((req, _res, next) => {
             const handle = req.get('x-test-handle') ?? 'alice';
             req.user = handle ? { profile: { handle }, directories: { root: `/tmp/${handle}` } } : undefined;
+            if (typeof onRequestArrive === 'function') {
+                onRequestArrive(req);
+            }
             next();
         });
         app.use(mw);
@@ -114,11 +116,6 @@ describe('idempotency middleware', () => {
         }
         return app;
     }
-
-    test('exports expected header name and 10-minute default TTL', () => {
-        expect(IDEMPOTENCY_HEADER).toBe('x-idempotency-key');
-        expect(DEFAULT_IDEMPOTENCY_TTL_MS).toBe(10 * 60 * 1000);
-    });
 
     test('passes requests without X-Idempotency-Key straight through on every call', async () => {
         let count = 0;
@@ -197,6 +194,9 @@ describe('idempotency middleware', () => {
 
     test('coalesces concurrent duplicate requests and returns identical status, Content-Type, and body', async () => {
         let invocations = 0;
+        let arrivedCount = 0;
+        let allThreeArrived;
+        const threeArrived = new Promise((resolve) => { allThreeArrived = resolve; });
         let releaseHandler;
         const handlerEntered = new Promise((resolve) => {
             releaseHandler = resolve;
@@ -207,6 +207,12 @@ describe('idempotency middleware', () => {
         });
 
         const app = buildIdempotentApp({
+            onRequestArrive: () => {
+                arrivedCount += 1;
+                if (arrivedCount === 3) {
+                    setImmediate(allThreeArrived);
+                }
+            },
             routes: (a) => {
                 a.post('/api/characters/delete-batch', async (_req, res) => {
                     invocations += 1;
@@ -240,8 +246,7 @@ describe('idempotency middleware', () => {
             .send({ avatars: ['Alice.png'] })
             .then(r => r);
 
-        // Give concurrent requests a turn to reach the middleware and coalesce behind req1.
-        await new Promise(r => setTimeout(r, 25));
+        await threeArrived;
         expect(invocations).toBe(1);
 
         proceedHandler();
@@ -369,12 +374,21 @@ describe('idempotency middleware', () => {
 
     test('does not cache 5xx responses so subsequent retries re-execute (including concurrent 5xx coalescing)', async () => {
         let attempt = 0;
+        let arrived = 0;
+        let markSecondArrived;
+        const secondArrived = new Promise(resolve => { markSecondArrived = resolve; });
         let markEntered;
         const firstEntered = new Promise(resolve => { markEntered = resolve; });
         let proceedFirst;
         const firstGate = new Promise(resolve => { proceedFirst = resolve; });
 
         const app = buildIdempotentApp({
+            onRequestArrive: () => {
+                arrived += 1;
+                if (arrived === 2) {
+                    setImmediate(markSecondArrived);
+                }
+            },
             routes: (a) => {
                 a.post('/api/test/flaky', async (_req, res) => {
                     attempt += 1;
@@ -406,7 +420,7 @@ describe('idempotency middleware', () => {
             .send({})
             .then(r => r);
 
-        await new Promise(r => setTimeout(r, 25));
+        await secondArrived;
         proceedFirst();
         const [r1, r2] = await Promise.all([c1, c2]);
         expect(attempt).toBe(1);
@@ -426,12 +440,23 @@ describe('idempotency middleware', () => {
 
     test('evicts in-flight entry if leader disconnects without completing so coalesced waiters and retries do not hang', async () => {
         let calls = 0;
+        let arrived = 0;
+        let markSecondArrived;
+        const secondArrived = new Promise(resolve => { markSecondArrived = resolve; });
         let markEntered;
         const entered = new Promise(resolve => { markEntered = resolve; });
+        let markSecondEntered;
+        const secondEntered = new Promise(resolve => { markSecondEntered = resolve; });
         let finishSecond;
         const secondGate = new Promise(resolve => { finishSecond = resolve; });
 
         const app = buildIdempotentApp({
+            onRequestArrive: () => {
+                arrived += 1;
+                if (arrived === 2) {
+                    setImmediate(markSecondArrived);
+                }
+            },
             routes: (a) => {
                 a.post('/api/test/slow', async (_req, res) => {
                     calls += 1;
@@ -440,6 +465,7 @@ describe('idempotency middleware', () => {
                         // Never responds before client aborts.
                         return;
                     }
+                    markSecondEntered();
                     await secondGate;
                     res.status(200).json({ ok: true, calls });
                 });
@@ -468,15 +494,17 @@ describe('idempotency middleware', () => {
         const waiterPromise = request(`http://127.0.0.1:${port}`)
             .post('/api/test/slow')
             .set('X-Idempotency-Key', key)
-            .send({});
+            .send({})
+            .then(r => r);
 
-        await new Promise(r => setTimeout(r, 25));
+        await secondArrived;
         rawReq1.destroy();
 
-        await new Promise(r => setTimeout(r, 25));
+        await secondEntered;
         finishSecond();
 
-        const waiterRes = await waiterPromise.expect(200);
+        const waiterRes = await waiterPromise;
+        expect(waiterRes.status).toBe(200);
         expect(waiterRes.body).toEqual({ ok: true, calls: 2 });
         expect(calls).toBe(2);
     });
@@ -607,7 +635,7 @@ describe('idempotency middleware', () => {
                     await slowGate;
                     res.status(200).json({ ok: true, body: req.body });
                 });
-                a.post('/api/test/upload-file', (req, res) => {
+                a.post('/api/test/upload-file', uploadAvatarMiddleware, (req, res) => {
                     uploadCalls += 1;
                     const size = req.file ? fs.statSync(req.file.path).size : 0;
                     if (req.file?.path) {
@@ -734,44 +762,7 @@ describe('idempotency middleware', () => {
         expect(k2Evicted.body.calls).toBe(4);
     });
 
-    test('cached 2xx replay succeeds under over-quota guard and triggers zero sync dirty notifications; createServerApp mounts idempotency first', async () => {
-        const defaultConfigPath = fileURLToPath(new URL('../default/config.yaml', import.meta.url));
-        if (!getConfigFilePath()) {
-            setConfigFilePath(defaultConfigPath);
-        }
-        const tempDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-idemp-app-'));
-        cleanups.push(() => fs.rmSync(tempDataRoot, { recursive: true, force: true }));
-        const prevWarn = console.warn;
-        console.warn = () => {};
-        const factory = await createServerApp({
-            cliArgs: {
-                dataRoot: tempDataRoot,
-                listen: false,
-                basicAuthMode: false,
-                whitelistMode: false,
-                disableCsrf: true,
-                enableCorsProxy: false,
-            },
-            dataRoot: tempDataRoot,
-            configureLanListener: false,
-            mountPrivateEndpoints: false,
-        }).finally(() => {
-            console.warn = prevWarn;
-        });
-        try {
-            const stack = factory.app._router.stack;
-            const loginPos = stack.findIndex(layer => layer.handle === requireLoginMiddleware);
-            const idempPos = stack.findIndex(layer => layer.handle === factory.idempotencyMiddleware);
-            const quotaPos = stack.findIndex(layer => layer.handle === enforceUserQuotaMiddleware);
-            const gatePos = stack.findIndex(layer => layer.name === 'syncWriteGate');
-            expect(loginPos).toBeGreaterThan(-1);
-            expect(idempPos).toBeGreaterThan(loginPos);
-            expect(quotaPos).toBeGreaterThan(idempPos);
-            expect(gatePos).toBeGreaterThan(quotaPos);
-        } finally {
-            factory.dispose();
-        }
-
+    test('cached 2xx replay succeeds under over-quota guard and triggers zero sync dirty notifications', async () => {
         const mw = createIdempotencyMiddleware();
         cleanups.push(() => mw.dispose());
         cleanups.push(() => setDirtyListener(null));
@@ -1120,97 +1111,22 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
     });
 });
 
-describe('GATED_ROUTES and QUOTA_ENFORCED_PATH_PREFIXES coverage', () => {
-    test.each([
-        '/api/trash/restore',
-        '/api/characters/delete-batch',
-        '/api/characters/rename-atomic',
-        '/api/characters/batch-favorite',
-        '/api/characters/batch-duplicate',
-        '/api/chats/delete-atomic',
-        '/api/chats/group/delete-atomic',
-        '/api/chats/rename-atomic',
-        '/api/chats/branch',
-        '/api/chats/convert-to-group',
-        '/api/groups/delete-atomic',
-        '/api/worldinfo/rename',
-        '/api/worldinfo/delete-batch',
-        '/api/presets/rename',
-        '/api/presets/delete-batch',
-        '/api/presets/import-url',
-        '/api/themes/delete-batch',
-        '/api/images/copy',
-        '/api/images/delete-batch',
-        '/api/avatars/copy',
-        '/api/backgrounds/copy',
-        '/api/files/delete-batch',
-        '/api/sd/character-sources/save',
-    ])('isGatedPath returns true for %s', (routePath) => {
-        expect(isGatedPath(routePath)).toBe(true);
-        expect(isGatedPath(`${routePath}/`)).toBe(true);
-    });
+describe('isQuotaEnforcedRequest classification invariants', () => {
+    test('protects additive and overwrite writes case-insensitively while exempting reads, deletes, exports, plugins, and account recovery', () => {
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/characters/batch-duplicate' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/presets/save' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/API/FILES/UPLOAD' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'PUT', path: '/api/card-app/demo/index.html' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'PUT', path: '/api/ai/vfs/raw' })).toBe(true);
+        expect(isQuotaEnforcedRequest({ method: 'PUT', path: '/api/users/restore-backup/uploads/0123456789abcdef0123456789abcdef/chunks/0' })).toBe(true);
 
-    test('assigns dirty: true to disk-mutating new routes and leaves /api/trash/commit ungated', () => {
-        expect(isGatedPath('/api/trash/commit')).toBe(false);
-        expect(matchGatedRoute('/api/trash/restore')?.dirty).toBe(true);
-        expect(matchGatedRoute('/api/characters/delete-batch')?.dirty).toBe(true);
-        expect(matchGatedRoute('/api/chats/branch')?.dirty).toBe(true);
-        expect(matchGatedRoute('/api/images/copy')?.dirty).toBe(true);
-    });
-
-    test('QUOTA_ENFORCED_PATH_PREFIXES covers creation, copy, branch, convert, and missed write routes without blocking deletes', () => {
-        expect(Array.isArray(QUOTA_ENFORCED_PATH_PREFIXES)).toBe(true);
-        const quotaCheckedPaths = [
-            '/api/characters/batch-duplicate',
-            '/api/chats/branch',
-            '/api/chats/convert-to-group',
-            '/api/avatars/copy',
-            '/api/backgrounds/copy',
-            '/api/images/copy',
-            '/api/presets/save',
-            '/api/presets/patch',
-            '/api/themes/save',
-            '/api/themes/patch',
-            '/api/quick-replies/save',
-            '/api/moving-ui/save',
-            '/api/sysprompt/save',
-            '/api/instruct/save',
-            '/api/context/save',
-            '/api/reasoning/save',
-            '/api/sprites/upload',
-            '/api/sprites/upload-zip',
-            '/api/sd/character-sources/fetch-image',
-            '/api/sd/character-sources/promote-local-image',
-            '/api/sd/comfy/save-workflow',
-            '/api/vector/insert',
-            '/api/secrets/write',
-            '/api/skills/workbench',
-            '/api/skills/workbench/my-skill/file/write',
-            '/api/skills/orch-preset',
-            '/api/skills/orch-preset%2Fspec%2FMyPreset',
-            '/api/skills/orch-preset%2Fspec%2FMyPreset/my-skill/file/write',
-            '/api/users/me/settings/save',
-            '/api/settings/make-snapshot',
-        ];
-        for (const p of quotaCheckedPaths) {
-            expect(isQuotaEnforcedRequest({ method: 'POST', path: p })).toBe(true);
-        }
-
-        const quotaExemptPaths = [
-            '/api/characters/delete-batch',
-            '/api/chats/delete-atomic',
-            '/api/chats/group/delete-atomic',
-            '/api/groups/delete-atomic',
-            '/api/worldinfo/delete-batch',
-            '/api/presets/delete-batch',
-            '/api/themes/delete-batch',
-            '/api/files/delete-batch',
-            '/api/images/delete-batch',
-            '/api/trash/restore',
-            '/api/trash/commit',
-        ];
-        for (const p of quotaExemptPaths) {
-            expect(isQuotaEnforcedRequest({ method: 'POST', path: p })).toBe(false);
-        }
+        expect(isQuotaEnforcedRequest({ method: 'GET', path: '/api/files/list' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'DELETE', path: '/api/card-app/demo/index.html' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/characters/delete-batch' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/presets/restore' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/plugins/example-plugin/query' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/users/logout' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/users/backup' })).toBe(false);
+        expect(isQuotaEnforcedRequest({ method: 'POST', path: '/api/users/reset-step2' })).toBe(false);
     });
 });

@@ -5,8 +5,10 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { getWorldInfoRepo } from '../storage/index.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import {
     WorldInfoConflictError,
     WorldInfoDomainError,
@@ -95,6 +97,9 @@ function ownerFromRequest(request) {
 }
 
 function sendWorldLifecycleError(response, error, logLabel) {
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }
@@ -293,7 +298,7 @@ router.post('/delete', async (request, response) => {
     }
 });
 
-router.post('/import', async (request, response) => {
+router.post('/import', uploadAvatarMiddleware, async (request, response) => {
     if (!request.file) return response.sendStatus(400);
 
     const pathToUpload = request.file.path || (request.file.destination && request.file.filename
@@ -313,6 +318,9 @@ router.post('/import', async (request, response) => {
         });
         return response.send({ name: result.name });
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return response.status(503).send({ error: 'storage_read_only', message: err.message });
         }
@@ -346,6 +354,9 @@ router.post('/edit', async (request, response) => {
         response.setHeader('X-World-Version', result.version);
         return response.send({ ok: true });
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return response.status(503).send({ error: 'storage_read_only', message: err.message });
         }
@@ -370,6 +381,9 @@ router.post('/patch', async (request, response) => {
         });
         return response.send({ ok: true, applied: result.applied });
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return response.status(503).send({ error: 'storage_read_only', message: error.message });
         }

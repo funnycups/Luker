@@ -13,6 +13,7 @@ import {
     uploadFont,
 } from '../fonts/service.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { isGatedPath } from '../sync/in-progress-gate.js';
 
 export const router = express.Router();
@@ -64,7 +65,7 @@ router.get('/list', async (request, response) => {
     }
 });
 
-router.post('/upload', async (request, response) => {
+router.post('/upload', uploadAvatarMiddleware, async (request, response) => {
     try {
         if (!request.file) {
             return response.status(400).json({
@@ -95,7 +96,7 @@ router.post('/import-url', async (request, response) => {
             controller.abort();
         }
     };
-    request.on('close', onClose);
+    response.once('close', onClose);
     try {
         const body = request.body && typeof request.body === 'object' ? request.body : {};
         const result = await importRemoteFont(

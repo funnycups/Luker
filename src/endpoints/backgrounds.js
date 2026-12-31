@@ -11,6 +11,7 @@ import { invalidateThumbnail } from './thumbnails.js';
 import { thumbnailDimensions, readMetadataIndex, renameMetadata, removeMetadata, getOrGenerateMetadataBatch } from './image-metadata.js';
 import { getImages, getUniqueName, isPathUnderParent, resolvePathWithinParent } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 
@@ -260,7 +261,7 @@ router.post('/rename', async function (request, response, next) {
     }
 });
 
-router.post('/upload', async function (request, response, next) {
+router.post('/upload', uploadAvatarMiddleware, async function (request, response, next) {
     const img_path = request.file?.destination && request.file?.filename
         ? path.join(request.file.destination, request.file.filename)
         : '';

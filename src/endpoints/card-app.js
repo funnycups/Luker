@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import fs from 'node:fs';
 
@@ -20,6 +21,7 @@ import {
 } from '../http-resource-cache.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { QuotaExceededError, assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../users/quota-middleware.js';
 import {
     getConfigValue,
     isGitMetadataSegment,
@@ -78,6 +80,9 @@ function assertCardAppWritable() {
 }
 
 function sendCardAppError(response, err, message) {
+    if (err instanceof QuotaExceededError) {
+        return response.status(413).json(err.toResponseBody());
+    }
     if (err instanceof StorageReadOnlyError) {
         return response.status(503).json({ error: 'storage_read_only', message: err.message });
     }
@@ -169,7 +174,7 @@ router.get('/:charId/files', (request, response) => {
  * Write (create or overwrite) a CardApp file.
  * PUT /api/card-app/:charId/*
  */
-router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => {
+router.put('/:charId/*', express.json({ limit: '5mb' }), async (request, response) => {
     try {
         assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
@@ -186,17 +191,22 @@ router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => 
             return response.status(400).json({ error: 'Invalid file path' });
         }
 
-        const dir = path.dirname(fullPath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-
         const content = request.body?.content;
         if (typeof content !== 'string') {
             return response.status(400).json({ error: 'Missing content field' });
         }
 
+        const oldBytes = fs.existsSync(fullPath) ? fs.statSync(fullPath).size : 0;
+        const newBytes = Buffer.byteLength(content, 'utf8');
+        await assertNetStorageGrowthWithinQuota(request.user, oldBytes, newBytes);
+
+        const dir = path.dirname(fullPath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+
         writeFileAtomicSync(fullPath, content, 'utf8');
+        evictStorageUsageCache(request.user?.profile?.handle);
         // Auto-commit after write
         autoCommit(charDir, `[Studio] write ${filePath}`).catch(() => {});
         return response.json({ ok: true });

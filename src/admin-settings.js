@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
+import { Buffer } from 'node:buffer';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 
 import storage from 'node-persist';
 
 import { getStorageEngine, isStorageInitialized } from './storage/index.js';
+import { AVATAR_PREFIX } from './users/config.js';
 
 export const SQLITE_ROOT_DB_FILES = Object.freeze(new Set([
     'luker-storage.sqlite',
@@ -252,26 +254,48 @@ export async function getDirectorySizeBytes(directory, { excludeSqliteDbFiles = 
 }
 
 /**
- * Computes total storage bytes for a user across disk files and any active
- * non-FS storage engine without double-counting SQLite database files.
+ * Reads the UTF-8 byte length of a user's custom avatar stored in `_storage`
+ * (`avatar:<handle>`), or 0 when unset or before user storage is initialized.
+ * @param {string} handle
+ * @returns {Promise<number>}
+ */
+async function getStoredUserAvatarBytes(handle) {
+    if (typeof handle !== 'string' || !handle || typeof storage.getItem !== 'function') {
+        return 0;
+    }
+    const avatar = await storage.getItem(`${AVATAR_PREFIX}${handle}`);
+    return typeof avatar === 'string' && avatar.length > 0 ? Buffer.byteLength(avatar, 'utf8') : 0;
+}
+
+/**
+ * Computes total storage bytes for a user across disk files (including hidden
+ * directories such as `<userRoot>/.sync`), custom avatars persisted in
+ * `_storage`, and any active non-FS storage engine without double-counting
+ * SQLite database files.
  * @param {string} handle User handle
  * @param {string} directory User root directory path
  * @returns {Promise<number>} Total size in bytes
  */
 export async function getUserTotalStorageBytes(handle, directory) {
+    const avatarBytesPromise = getStoredUserAvatarBytes(handle);
     if (isStorageInitialized()) {
         const engine = getStorageEngine();
         if (engine.kind !== 'fs') {
-            const [diskBytes, dbUsage] = await Promise.all([
+            const [diskBytes, dbUsage, avatarBytes] = await Promise.all([
                 getDirectorySizeBytes(directory, { excludeSqliteDbFiles: engine.kind === 'sqlite' }),
                 engine.getUserStorageUsage(handle),
+                avatarBytesPromise,
             ]);
             if (!dbUsage || !Number.isFinite(dbUsage.totalBytes)) {
                 throw new Error(`getUserTotalStorageBytes: invalid storage usage returned by ${engine.kind} engine for handle "${handle}"`);
             }
-            return diskBytes + dbUsage.totalBytes;
+            return diskBytes + dbUsage.totalBytes + avatarBytes;
         }
     }
-    return getDirectorySizeBytes(directory);
+    const [diskBytes, avatarBytes] = await Promise.all([
+        getDirectorySizeBytes(directory),
+        avatarBytesPromise,
+    ]);
+    return diskBytes + avatarBytes;
 }
 

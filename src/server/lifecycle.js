@@ -38,7 +38,7 @@ import {
 } from '../util.js';
 import { runStartupUpdateCheck } from '../endpoints/system-update.js';
 import { installLogCapture } from '../log-capture.js';
-import { SERVER_PLUGINS_DIRECTORY } from '../constants.js';
+import { SERVER_PLUGINS_DIRECTORY, UPLOADS_DIRECTORY } from '../constants.js';
 import { managedLanListener } from '../lan-listener.js';
 import { startSyncService } from '../sync/sync-service.js';
 import { init as statsInit, onExit as statsOnExit } from '../stats/service.js';
@@ -56,6 +56,7 @@ import { migrateGroupChatsMetadataFormat } from '../groups/migration.js';
 import { migrateLegacyThemesForAllUsers } from '../themes/theme-migration.js';
 import { initializeAllUserMetadata } from '../endpoints/image-metadata.js';
 import { applyPendingSafeMode } from '../safe-mode.js';
+import { startRestoreUploadSessionSweeper } from '../restore-upload-sessions.js';
 import { startTrashCleanupScheduler, sweepExpiredTrashEntries } from '../trash/service.js';
 import { ServerStartup } from './http-server.js';
 
@@ -166,6 +167,7 @@ export function createServerLifecycle({
     const recoverTransientSessionsFn = deps.recoverTransientSessions ?? recoverTransientSessions;
     const sweepExpiredTrashEntriesFn = deps.sweepExpiredTrashEntries ?? sweepExpiredTrashEntries;
     const startTrashCleanupSchedulerFn = deps.startTrashCleanupScheduler ?? startTrashCleanupScheduler;
+    const startRestoreUploadSessionSweeperFn = deps.startRestoreUploadSessionSweeper ?? startRestoreUploadSessionSweeper;
     const getVersionFn = deps.getVersion ?? getVersion;
     const runStartupUpdateCheckFn = deps.runStartupUpdateCheck ?? runStartupUpdateCheck;
     const migrateGroupChatsMetadataFormatFn = deps.migrateGroupChatsMetadataFormat ?? migrateGroupChatsMetadataFormat;
@@ -211,6 +213,7 @@ export function createServerLifecycle({
     const exit = deps.exit ?? ((code) => process.exit(code));
 
     let stopTrashCleanupScheduler = null;
+    let stopRestoreUploadSessionSweeper = null;
     let cleanupPlugins = null;
     let consoleTitle = processRef.title;
     let isExiting = false;
@@ -242,6 +245,10 @@ export function createServerLifecycle({
         if (typeof stopTrashCleanupScheduler === 'function') {
             stopTrashCleanupScheduler();
             stopTrashCleanupScheduler = null;
+        }
+        if (typeof stopRestoreUploadSessionSweeper === 'function') {
+            stopRestoreUploadSessionSweeper();
+            stopRestoreUploadSessionSweeper = null;
         }
         webpackMiddleware.dispose();
         diskCacheImpl.dispose();
@@ -552,6 +559,9 @@ export function createServerLifecycle({
                     console.warn('[trash] startup sweep failed (non-fatal):', err?.message || err);
                 }
                 stopTrashCleanupScheduler = startTrashCleanupSchedulerFn(resolvedDataRoot);
+                stopRestoreUploadSessionSweeper = startRestoreUploadSessionSweeperFn(
+                    path.join(resolvedDataRoot, UPLOADS_DIRECTORY),
+                );
             })
             // Cross-mode restore scratch sweep — best-effort, runs in the background
             // so a slow disk doesn't block server start. Removes _xrestore_<id>

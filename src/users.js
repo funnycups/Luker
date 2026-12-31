@@ -85,7 +85,6 @@ export const { enforceUserQuotaMiddleware } = createQuotaMiddleware(userConfig);
 
 export {
     KEY_PREFIX,
-    QUOTA_ENFORCED_PATH_PREFIXES,
     USER_BACKUP_SELECTION_DEFAULTS,
 } from './users/config.js';
 export {
@@ -147,12 +146,23 @@ export {
 } from './users/migrations.js';
 
 export {
+    hasProxyForwardingHeaders,
+    timingSafeStringEqual,
     resolveUserFromBasicAuth,
     requireLoginMiddleware,
     requireAdminMiddleware,
 } from './users/auth-middleware.js';
 
-export { isQuotaEnforcedRequest, evictStorageUsageCache } from './users/quota-middleware.js';
+export {
+    QuotaExceededError,
+    isQuotaEnforcedRequest,
+    evictStorageUsageCache,
+    getUserQuotaStatus,
+    assertWithinUserQuota,
+    assertNetStorageGrowthWithinQuota,
+    enforcePostParseUserQuotaMiddleware,
+    quotaErrorHandler,
+} from './users/quota-middleware.js';
 
 export {
     normalizeUserBackupSelection,

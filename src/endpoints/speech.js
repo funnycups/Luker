@@ -7,6 +7,7 @@ import FormData from 'form-data';
 import mime from 'mime-types';
 import { getPipeline, isLocalInferenceUnavailable, sendLocalInferenceUnavailable } from '../transformers.js';
 import { forwardFetchResponse } from '../util.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { requireRequestSecret, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { router as fishAudioRouter } from './fish-audio.js';
 
@@ -378,7 +379,7 @@ elevenlabs.post('/voices/add', requireRequestSecret(SECRET_KEYS.ELEVENLABS), asy
     }
 });
 
-elevenlabs.post('/recognize', async (req, res) => {
+elevenlabs.post('/recognize', uploadAvatarMiddleware, async (req, res) => {
     try {
         const apiKey = resolveRequestSecret(req, SECRET_KEYS.ELEVENLABS, { required: true });
 

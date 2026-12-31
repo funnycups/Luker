@@ -1,5 +1,9 @@
+import { Buffer } from 'node:buffer';
+
 import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
+import { getConfigValue } from '../../util/config.js';
 import { applyJsonPatch } from './json-patch.js';
 
 export const PRESET_FOLDER_BY_API_ID = Object.freeze({
@@ -33,8 +37,19 @@ export class PresetRepo {
 
     async save(handle, apiId, name, doc) {
         assertWritable();
+        const key = this._key(handle, apiId, name);
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const existing = await this._engine.withTransaction(handle, (tx) => tx.getResource(key)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+            const newBytes = Buffer.byteLength(JSON.stringify(doc), 'utf8');
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
         await this._engine.withTransaction(handle, (tx) =>
-            tx.putResource(this._key(handle, apiId, name), { doc }));
+            tx.putResource(key, { doc }));
+        evictStorageUsageCache(handle);
     }
 
     // Document deletion resolves ownership before namespace cleanup, including
@@ -42,15 +57,17 @@ export class PresetRepo {
     // unit; filesystem operations have no rollback.
     async delete(handle, apiId, name) {
         assertWritable();
-        return this._engine.withTransaction(handle, async (tx) => {
+        const deleted = await this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, apiId, name);
-            const deleted = await tx.deleteResource(key);
+            const removed = await tx.deleteResource(key);
             const namespaces = await tx.listPresetStateNamespaces(key);
             for (const ns of namespaces) {
                 await tx.deletePresetState(key, ns);
             }
-            return deleted;
+            return removed;
         });
+        evictStorageUsageCache(handle);
+        return deleted;
     }
 
     async exists(handle, apiId, name) {
@@ -63,14 +80,21 @@ export class PresetRepo {
 
     async patch(handle, apiId, name, ops) {
         assertWritable();
-        return this._engine.withTransaction(handle, async (tx) => {
+        const patched = await this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, apiId, name);
             const existing = await tx.getResource(key);
             if (existing == null) throw new NotFoundError('preset', { handle, apiId, name });
             const next = applyJsonPatch(existing, ops);
+            if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+                const oldBytes = Buffer.byteLength(JSON.stringify(existing), 'utf8');
+                const newBytes = Buffer.byteLength(JSON.stringify(next), 'utf8');
+                await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+            }
             await tx.putResource(key, { doc: next });
             return next;
         });
+        evictStorageUsageCache(handle);
+        return patched;
     }
 
     async getState(handle, apiId, name, namespace) {
@@ -103,17 +127,33 @@ export class PresetRepo {
 
     async setState(handle, apiId, name, namespace, doc) {
         assertWritable();
+        const key = this._key(handle, apiId, name);
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const existing = await this._engine.withTransaction(handle, (tx) => tx.getPresetState(key, namespace)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+            const newBytes = Buffer.byteLength(JSON.stringify(doc), 'utf8');
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
         await this._engine.withTransaction(handle, (tx) =>
-            tx.putPresetState(this._key(handle, apiId, name), namespace, doc));
+            tx.putPresetState(key, namespace, doc));
+        evictStorageUsageCache(handle);
     }
 
     async patchState(handle, apiId, name, namespace, patchOps) {
         assertWritable();
-        return this._engine.withTransaction(handle, async (tx) => {
+        const result = await this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, apiId, name);
             const existing = await tx.getPresetState(key, namespace);
             const seed = existing ?? {};
             const next = applyJsonPatch(seed, patchOps);
+            if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+                const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+                const newBytes = Buffer.byteLength(JSON.stringify(next), 'utf8');
+                await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+            }
             await tx.putPresetState(key, namespace, next);
             return {
                 state: next,
@@ -121,17 +161,21 @@ export class PresetRepo {
                 applied: patchOps.length,
             };
         });
+        evictStorageUsageCache(handle);
+        return result;
     }
 
     async deleteState(handle, apiId, name, namespace) {
         assertWritable();
-        return this._engine.withTransaction(handle, (tx) =>
+        const deleted = await this._engine.withTransaction(handle, (tx) =>
             tx.deletePresetState(this._key(handle, apiId, name), namespace));
+        evictStorageUsageCache(handle);
+        return deleted;
     }
 
     async deleteAllStates(handle, apiId, name) {
         assertWritable();
-        return this._engine.withTransaction(handle, async (tx) => {
+        const deletedCount = await this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, apiId, name);
             const namespaces = await tx.listPresetStateNamespaces(key);
             let deleted = 0;
@@ -141,6 +185,8 @@ export class PresetRepo {
             }
             return deleted;
         });
+        evictStorageUsageCache(handle);
+        return deletedCount;
     }
 
     async renameStates(handle, apiId, oldName, newName) {

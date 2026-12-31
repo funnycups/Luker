@@ -1,6 +1,9 @@
-import { InvalidArgumentError } from '../errors.js';
+import { Buffer } from 'node:buffer';
+import { InvalidArgumentError, UnreadableResourceError } from '../errors.js';
 import { assertSafeRepoNameShape } from '../name-validation.js';
 import { assertWritable } from '../read-only-mode.js';
+import { getConfigValue } from '../../util/config.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
 
 function assertSafeGroupId(id) {
     const normalized = String(id ?? '').trim();
@@ -38,6 +41,15 @@ export class GroupRepo {
         assertWritable();
         const canonicalId = assertSafeRepoNameShape(id, { field: 'group.id' });
         const key = { kind: 'group', handle, id: canonicalId };
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const existing = await this._engine.withTransaction(handle, (tx) => tx.getResource(key)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+            const newBytes = Buffer.byteLength(JSON.stringify(doc ?? {}), 'utf8');
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
         await this._engine.withTransaction(handle, async (tx) => {
             // Stamp doc.date_added on first save so the value survives FS↔DB
             // migration: FS reports file birthtime and DB reports row
@@ -53,6 +65,7 @@ export class GroupRepo {
             }
             await tx.putResource(key, { doc });
         });
+        evictStorageUsageCache(handle);
     }
 
     async delete(handle, id, { deleteChats = true } = {}) {

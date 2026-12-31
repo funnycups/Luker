@@ -2,15 +2,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import archiver from 'archiver';
 import express from 'express';
 import request from 'supertest';
 
+import { UPLOADS_DIRECTORY } from '../../src/constants.js';
+import { diskCache } from '../../src/characters/cache.js';
+import { flushChatBackups } from '../../src/chats/backups.js';
 import { managedLanListener } from '../../src/lan-listener.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
-import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
+import { initStorage } from '../../src/storage/index.js';
+import { ensurePublicDirectoriesExist, enforceUserQuotaMiddleware, getUserDirectories, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
 import { createServerApp } from '../../src/server/create-app.js';
 import { createLazyRouter } from '../../src/server/lazy-router.js';
@@ -71,6 +77,7 @@ describe('server app factory and lifecycle', () => {
     });
 
     afterAll(() => {
+        diskCache.dispose();
         globalThis.DATA_ROOT = prevDataRoot;
         globalThis.COMMAND_LINE_ARGS = prevGlobalCliArgs;
         fs.rmSync(tempDataRoot, { recursive: true, force: true });
@@ -217,6 +224,8 @@ describe('server app factory and lifecycle', () => {
             stderr: { write: jest.fn() },
         };
         const stopScheduler = jest.fn(() => order.push('stopTrashCleanupScheduler'));
+        const stopRestoreSweeper = jest.fn();
+        const startRestoreSweeper = jest.fn(() => stopRestoreSweeper);
         const lanDispose = jest.fn(async () => order.push('managedLanListener.dispose'));
         const webpackDispose = jest.fn(() => order.push('webpackMiddleware.dispose'));
         const diskCacheDispose = jest.fn(() => order.push('diskCache.dispose'));
@@ -245,6 +254,7 @@ describe('server app factory and lifecycle', () => {
                 order.push('startTrashCleanupScheduler');
                 return stopScheduler;
             },
+            startRestoreUploadSessionSweeper: startRestoreSweeper,
             gcScratch: async () => ({ scanned: 0, removed: 0, kept: 0, errors: 0 }),
             getVersion: async () => ({ lukerVersion: '0.0.0-test', gitManageable: false }),
             runStartupUpdateCheck: async () => {},
@@ -338,6 +348,8 @@ describe('server app factory and lifecycle', () => {
             expect(order.indexOf('cleanupPlugins')).toBeGreaterThan(-1);
             expect(lanDispose).toHaveBeenCalledTimes(1);
             expect(stopScheduler).toHaveBeenCalledTimes(1);
+            expect(startRestoreSweeper).toHaveBeenCalledWith(path.join(tempDataRoot, UPLOADS_DIRECTORY));
+            expect(stopRestoreSweeper).toHaveBeenCalledTimes(1);
             expect(webpackDispose).toHaveBeenCalledTimes(1);
             expect(diskCacheDispose).toHaveBeenCalledTimes(1);
             expect(setTitleSpy).toHaveBeenCalledWith('luker-test-title');
@@ -540,6 +552,113 @@ describe('server app factory and lifecycle', () => {
                 .set('Authorization', `Basic ${validCreds}`)
                 .expect(204);
         } finally {
+            factory.dispose();
+        }
+    });
+
+    test('POST /api/ping bypasses the 500MB body parser on gzip-bomb payloads and non-upload routes never write multipart files to _uploads', async () => {
+        await ensurePublicDirectoriesExist();
+        await initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
+        const uploadsDir = path.join(tempDataRoot, UPLOADS_DIRECTORY);
+        fs.rmSync(uploadsDir, { recursive: true, force: true });
+
+        const factory = await createServerApp({
+            cliArgs: makeMinimalCliArgs(tempDataRoot),
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: true,
+        });
+
+        try {
+            // 20MB repeating JSON compresses to ~20KB gzip wire bytes; /api/ping must
+            // reply 204 without decompressing or invoking body-parser.
+            const compressedBomb = zlib.gzipSync(Buffer.from('{"pad":"' + 'A'.repeat(20 * 1024 * 1024) + '"}'));
+            expect(compressedBomb.length).toBeLessThan(128 * 1024);
+
+            await request(factory.app)
+                .post('/api/ping')
+                .set('Content-Type', 'application/json')
+                .set('Content-Encoding', 'gzip')
+                .send(compressedBomb)
+                .expect(204);
+
+            // Multipart file sent to pure JSON / non-upload routes must never hit disk in _uploads.
+            await request(factory.app)
+                .post('/api/ping')
+                .attach('avatar', Buffer.from('should-never-touch-disk'), 'junk.bin')
+                .expect(204);
+
+            await request(factory.app)
+                .post('/api/settings/save')
+                .attach('avatar', Buffer.from('should-never-touch-disk'), 'junk2.bin');
+
+            const uploadsAfterNonUpload = fs.existsSync(uploadsDir) ? fs.readdirSync(uploadsDir) : [];
+            expect(uploadsAfterNonUpload).toEqual([]);
+
+            // Real upload routes still parse multipart via route-level
+            // uploadAvatarMiddleware and clean up temporary upload files.
+            const seedPngPath = path.join(REPO_ROOT, 'default/content/default_Seraphina.png');
+            const seedPng = fs.readFileSync(seedPngPath);
+
+            const bgRes = await request(factory.app)
+                .post('/api/backgrounds/upload')
+                .attach('avatar', seedPng, 'scene.png')
+                .expect(200);
+            expect(bgRes.text).toBe('scene.png');
+
+            const avatarRes = await request(factory.app)
+                .post('/api/avatars/upload')
+                .attach('avatar', seedPng, 'persona.png')
+                .expect(200);
+            expect(typeof avatarRes.body.path).toBe('string');
+
+            const wiRes = await request(factory.app)
+                .post('/api/worldinfo/import')
+                .attach('avatar', Buffer.from(JSON.stringify({ entries: {} }), 'utf8'), 'RouteUploadBook.json')
+                .expect(200);
+            expect(wiRes.body.name).toBe('RouteUploadBook');
+
+            const charRes = await request(factory.app)
+                .post('/api/characters/import')
+                .field('file_type', 'png')
+                .attach('avatar', seedPng, 'Seraphina.png')
+                .expect(200);
+            expect(typeof charRes.body.file_name).toBe('string');
+
+            const chatJsonl = [
+                JSON.stringify({ user_name: 'User', character_name: 'Seraphina', create_date: '2026-01-01 00:00:00' }),
+                JSON.stringify({ name: 'User', is_user: true, mes: 'hello' }),
+            ].join('\n');
+            const chatRes = await request(factory.app)
+                .post('/api/chats/import')
+                .field('avatar_url', `${charRes.body.file_name}.png`)
+                .field('character_name', 'Seraphina')
+                .field('user_name', 'User')
+                .field('file_type', 'jsonl')
+                .attach('avatar', Buffer.from(chatJsonl, 'utf8'), 'imported.jsonl')
+                .expect(200);
+            expect(chatRes.body.res).toBe(true);
+
+            const spriteZip = await new Promise((resolve, reject) => {
+                const chunks = [];
+                const arc = archiver('zip');
+                arc.on('data', c => chunks.push(c));
+                arc.on('end', () => resolve(Buffer.concat(chunks)));
+                arc.on('error', reject);
+                arc.append(seedPng, { name: 'joy.png' });
+                arc.finalize();
+            });
+            const spriteRes = await request(factory.app)
+                .post('/api/sprites/upload-zip')
+                .field('name', 'Seraphina')
+                .attach('avatar', spriteZip, 'sprites.zip')
+                .expect(200);
+            expect(spriteRes.body).toEqual({ ok: true, count: 1 });
+
+            const uploadsAfterRealUpload = fs.existsSync(uploadsDir) ? fs.readdirSync(uploadsDir) : [];
+            expect(uploadsAfterRealUpload).toEqual([]);
+        } finally {
+            flushChatBackups(getUserDirectories('default-user').backups);
             factory.dispose();
         }
     });

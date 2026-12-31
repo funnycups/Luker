@@ -8,6 +8,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { getSpritesPath, importRisuSprites } from '../media/sprites.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { clientRelativeUrl } from '../util.js';
 import { extractImagesToDirectory } from '../util/zip.js';
@@ -88,7 +89,7 @@ router.post('/delete', async (request, response, next) => {
     }
 });
 
-router.post('/upload-zip', async (request, response, next) => {
+router.post('/upload-zip', uploadAvatarMiddleware, async (request, response, next) => {
     const file = request.file;
     const name = String(request.body.name);
     const isSubfolder = name.includes('/');
@@ -135,7 +136,7 @@ router.post('/upload-zip', async (request, response, next) => {
     }
 });
 
-router.post('/upload', async (request, response, next) => {
+router.post('/upload', uploadAvatarMiddleware, async (request, response, next) => {
     const file = request.file;
     const label = request.body.label;
     const name = String(request.body.name);

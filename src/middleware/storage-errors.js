@@ -1,4 +1,5 @@
 import { StorageReadOnlyError, ConflictError, NotFoundError } from '../storage/errors.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 
 /**
  * Express error-handling middleware that maps storage-layer typed errors to
@@ -27,11 +28,15 @@ import { StorageReadOnlyError, ConflictError, NotFoundError } from '../storage/e
 export function isForwardedStorageError(error) {
     return error instanceof StorageReadOnlyError
         || error instanceof ConflictError
-        || error instanceof NotFoundError;
+        || error instanceof NotFoundError
+        || error instanceof QuotaExceededError;
 }
 
 export function storageErrorHandler(err, _req, res, next) {
     if (res.headersSent) return next(err);
+    if (err instanceof QuotaExceededError) {
+        return res.status(413).json(err.toResponseBody());
+    }
     if (err instanceof StorageReadOnlyError) {
         return res.status(503).send({ error: 'storage_read_only', message: err.message });
     }

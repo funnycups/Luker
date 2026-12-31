@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -6,6 +7,7 @@ import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import storage from 'node-persist';
@@ -15,7 +17,30 @@ import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, evictStorageUsageCache, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection, createApiToken, listApiTokens, revokeApiToken, revokeAllApiTokensForHandle, defaultDeviceAuthManager } from '../users.js';
+import {
+    QuotaExceededError,
+    assertNetStorageGrowthWithinQuota,
+    getUserQuotaStatus,
+    getUserAvatar,
+    toKey,
+    getPasswordHash,
+    getPasswordSalt,
+    createBackupArchive,
+    ensurePublicDirectoriesExist,
+    toAvatarKey,
+    getAccountVersion,
+    endAllUserSessions,
+    evictStorageUsageCache,
+    getUserDirectories,
+    getUserBackupTargets,
+    normalizeUserBackupSelection,
+    createApiToken,
+    listApiTokens,
+    revokeApiToken,
+    revokeAllApiTokensForHandle,
+    defaultDeviceAuthManager,
+} from '../users.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
@@ -66,7 +91,9 @@ import { resolvePath, StorageInspectorError } from '../storage/inspector.js';
 import {
     RESTORE_UPLOAD_ID_PATTERN,
     RESTORE_UPLOAD_TTL_MS,
+    acquireRestoreUploadLease,
     createRestoreUploadSession,
+    getPendingRestoreUploadsForHandle,
     readRestoreUploadMeta,
     writeRestoreUploadChunk,
     finalizeRestoreUpload,
@@ -74,7 +101,7 @@ import {
     sweepStaleRestoreUploadSessions,
     getRestoreUploadArchivePath,
 } from '../restore-upload-sessions.js';
-import { getAdminSettings } from '../admin-settings.js';
+import { getAdminSettings, getDirectorySizeBytes } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
@@ -90,6 +117,39 @@ import { purgeUserTrash } from '../trash/service.js';
 
 // downstream-limit(storage): _engine_meta.json is a small backup sentinel JSON parsed in memory during probe and analyze
 const ENGINE_META_MAX_BYTES = 1 * 1024 * 1024;
+// downstream-limit(storage): user avatar data URL is embedded verbatim in unauthenticated /api/users/list responses
+const MAX_USER_AVATAR_BYTES = 512 * 1024;
+// downstream-limit(ui-layout): user display name renders in account switcher and header badges
+const MAX_USER_DISPLAY_NAME_LENGTH = 128;
+
+function computeReplacedEngineCategoryBytes(dbUsage, categories) {
+    if (!dbUsage || typeof dbUsage !== 'object' || !categories || typeof categories !== 'object') {
+        return 0;
+    }
+    let total = 0;
+    if (categories.chats) total += Number(dbUsage.chats?.totalBytes) || 0;
+    if (categories.worlds) total += Number(dbUsage.worlds?.sizeBytes) || 0;
+    if (categories.presets) {
+        total += (Number(dbUsage.presets?.apiPresets?.sizeBytes) || 0)
+            + (Number(dbUsage.presets?.instructTemplates?.sizeBytes) || 0);
+    }
+    if (categories.namedDocs) total += Number(dbUsage.presets?.uiElements?.sizeBytes) || 0;
+    if (categories.settings) total += Number(dbUsage.presets?.mainSettings?.sizeBytes) || 0;
+    if (categories.groups) total += Number(dbUsage.other?.groups?.sizeBytes) || 0;
+    if (categories.globalStates) total += Number(dbUsage.other?.globalStates?.sizeBytes) || 0;
+    if (categories.stats) total += Number(dbUsage.other?.stats?.sizeBytes) || 0;
+    return total;
+}
+
+function extractQuotaExceededError(error) {
+    if (error instanceof QuotaExceededError) {
+        return error;
+    }
+    if (error?.cause instanceof QuotaExceededError) {
+        return error.cause;
+    }
+    return null;
+}
 
 function createEngineMetaTooLargeError() {
     return Object.assign(
@@ -317,7 +377,7 @@ function createPinnedMigrationAgent(protocol, pinnedAddresses) {
     });
 }
 
-async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = [], { signal } = {}) {
+async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = [], { signal, quotaStatus = null, mode = 'merge' } = {}) {
     if (signal?.aborted) {
         throw createFetchAbortError(signal.reason);
     }
@@ -356,9 +416,39 @@ async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAdd
             throw new Error(`Failed to download migration archive (${response.status}).`);
         }
 
+        const enforceQuota = Boolean(quotaStatus?.enforced);
+        const downloadBudget = enforceQuota
+            ? (mode === 'overwrite' ? quotaStatus.quotaBytes : quotaStatus.remainingBytes)
+            : Infinity;
+        const budgetBaseUsed = enforceQuota && mode !== 'overwrite'
+            ? quotaStatus.usedBytes
+            : 0;
+        if (enforceQuota) {
+            const declaredHeader = Number(response.headers?.get?.('content-length') || '');
+            if (Number.isFinite(declaredHeader) && declaredHeader > downloadBudget) {
+                response.body?.destroy?.();
+                throw new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes);
+            }
+        }
+
+        let downloadedBytes = 0;
+        const streams = [response.body];
+        if (enforceQuota) {
+            streams.push(new Transform({
+                transform(chunk, _encoding, callback) {
+                    downloadedBytes += chunk.length;
+                    if (downloadedBytes > downloadBudget) {
+                        callback(new QuotaExceededError(budgetBaseUsed + downloadedBytes, quotaStatus.quotaBytes));
+                        return;
+                    }
+                    callback(null, chunk);
+                },
+            }));
+        }
+        streams.push(fs.createWriteStream(destinationPath, { mode: 0o600 }));
+
         await pipeline(
-            response.body,
-            fs.createWriteStream(destinationPath, { mode: 0o600 }),
+            ...streams,
             ...(signal ? [{ signal }] : []),
         );
         succeeded = true;
@@ -848,7 +938,7 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
     return { targetByNormalizedEntry, report, engineMeta };
 }
 
-async function restoreEngineDumpEntry(uploadPath, engine, handle, { categories = null, mode = 'overwrite' } = {}) {
+async function restoreEngineDumpEntry(uploadPath, engine, handle, { categories = null, mode = 'overwrite', onChunkBytes = null } = {}) {
     await new Promise((resolve, reject) => {
         yauzl.open(uploadPath, { lazyEntries: true, decodeStrings: true }, (openError, zipfile) => {
             if (openError) {
@@ -881,8 +971,24 @@ async function restoreEngineDumpEntry(uploadPath, engine, handle, { categories =
                         }
                         return;
                     }
+                    let dumpStream = readStream;
+                    if (typeof onChunkBytes === 'function') {
+                        const quotaTransform = new Transform({
+                            transform(chunk, _encoding, callback) {
+                                try {
+                                    onChunkBytes(chunk.length);
+                                    callback(null, chunk);
+                                } catch (quotaErr) {
+                                    callback(quotaErr);
+                                }
+                            },
+                        });
+                        readStream.on('error', err => quotaTransform.destroy(err));
+                        readStream.pipe(quotaTransform);
+                        dumpStream = quotaTransform;
+                    }
                     try {
-                        await engine.restoreUser(handle, readStream, { categories, mode });
+                        await engine.restoreUser(handle, dumpStream, { categories, mode });
                         if (!readStream.destroyed && !readStream.readableEnded) {
                             readStream.on('error', () => {});
                             readStream.destroy();
@@ -1000,6 +1106,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                 onProgress: reportProgress,
                 scratchCreds: options.scratchCreds || null,
                 includeGlobalExtensions: !!options.includeGlobalExtensions,
+                quotaUser: options.quotaUser || null,
             },
         );
         const shouldRefreshStats = hasEngineDump
@@ -1102,6 +1209,31 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         rejectedCount: analysis.report.rejectedEntries,
         preflight: analysis.report,
     };
+
+    const quotaStatus = options.quotaUser ? await getUserQuotaStatus(options.quotaUser) : null;
+    let extractBaseBytes = quotaStatus?.enforced ? quotaStatus.usedBytes : 0;
+    if (quotaStatus?.enforced && mode === 'overwrite') {
+        let replacedBytes = 0;
+        for (const snap of snapshots) {
+            if (!snap.snapshot) {
+                continue;
+            }
+            if (snap.type === 'file') {
+                const stat = await fsPromises.stat(snap.snapshot).catch(() => null);
+                if (stat?.isFile()) {
+                    replacedBytes += stat.size;
+                }
+            } else if (snap.type === 'directory' || snap.type === 'directory-contents') {
+                replacedBytes += await getDirectorySizeBytes(snap.snapshot);
+            }
+        }
+        if (willRestoreEngineDump) {
+            const preDbUsage = await currentEngine.getUserStorageUsage(handle);
+            replacedBytes += computeReplacedEngineCategoryBytes(preDbUsage, effectiveCategories);
+        }
+        extractBaseBytes = Math.max(0, quotaStatus.usedBytes - replacedBytes);
+    }
+    let extractedBytes = 0;
 
     const tExtract = Date.now();
     let extractMs = 0;
@@ -1235,6 +1367,12 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
 
                         if (typeof targetMapping.sanitizedContent === 'string') {
                             try {
+                                if (quotaStatus?.enforced) {
+                                    extractedBytes += Buffer.byteLength(targetMapping.sanitizedContent, 'utf8');
+                                    if (extractBaseBytes + extractedBytes > quotaStatus.quotaBytes) {
+                                        throw new QuotaExceededError(extractBaseBytes + extractedBytes, quotaStatus.quotaBytes);
+                                    }
+                                }
                                 await fsPromises.chmod(targetPath, 0o644).catch(() => {});
                                 await fsPromises.writeFile(targetPath, targetMapping.sanitizedContent, { encoding: 'utf8', mode: 0o644 });
                                 await finalizeWrittenEntry();
@@ -1257,8 +1395,32 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                             }
 
                             try {
+                                const existedBeforeExtract = quotaStatus?.enforced && mode !== 'overwrite'
+                                    ? fs.existsSync(targetPath)
+                                    : true;
                                 await fsPromises.chmod(targetPath, 0o644).catch(() => {});
-                                await pipeline(readStream, fs.createWriteStream(targetPath, { mode: 0o644 }));
+                                const extractStreams = [readStream];
+                                if (quotaStatus?.enforced) {
+                                    extractStreams.push(new Transform({
+                                        transform(chunk, _encoding, callback) {
+                                            extractedBytes += chunk.length;
+                                            if (extractBaseBytes + extractedBytes > quotaStatus.quotaBytes) {
+                                                callback(new QuotaExceededError(extractBaseBytes + extractedBytes, quotaStatus.quotaBytes));
+                                                return;
+                                            }
+                                            callback(null, chunk);
+                                        },
+                                    }));
+                                }
+                                extractStreams.push(fs.createWriteStream(targetPath, { mode: 0o644 }));
+                                try {
+                                    await pipeline(...extractStreams);
+                                } catch (pipeErr) {
+                                    if (pipeErr instanceof QuotaExceededError && !existedBeforeExtract) {
+                                        await fsPromises.rm(targetPath, { force: true }).catch(() => {});
+                                    }
+                                    throw pipeErr;
+                                }
                                 await finalizeWrittenEntry();
                             } catch (error) {
                                 if (!readStream.destroyed) {
@@ -1292,6 +1454,14 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
             await restoreEngineDumpEntry(uploadPath, currentEngine, handle, {
                 categories: effectiveCategories,
                 mode,
+                onChunkBytes: quotaStatus?.enforced
+                    ? (chunkLen) => {
+                        extractedBytes += chunkLen;
+                        if (extractBaseBytes + extractedBytes > quotaStatus.quotaBytes) {
+                            throw new QuotaExceededError(extractBaseBytes + extractedBytes, quotaStatus.quotaBytes);
+                        }
+                    }
+                    : null,
             });
         }
 
@@ -1434,10 +1604,20 @@ router.post('/change-avatar', async (request, response) => {
             return response.status(403).json({ error: 'Unauthorized' });
         }
 
+        if (typeof request.body.avatar !== 'string') {
+            console.warn('Change avatar failed: Invalid data URL');
+            return response.status(400).json({ error: 'Invalid data URL' });
+        }
+
         // Avatar is not a data URL or not an empty string
         if (!request.body.avatar.startsWith('data:image/') && request.body.avatar !== '') {
             console.warn('Change avatar failed: Invalid data URL');
             return response.status(400).json({ error: 'Invalid data URL' });
+        }
+
+        if (Buffer.byteLength(request.body.avatar, 'utf8') > MAX_USER_AVATAR_BYTES) {
+            console.warn('Change avatar failed: Avatar exceeds size limit');
+            return response.status(413).json({ error: 'Avatar exceeds maximum size of 512 KiB' });
         }
 
         /** @type {import('../users.js').User} */
@@ -1448,10 +1628,27 @@ router.post('/change-avatar', async (request, response) => {
             return response.status(404).json({ error: 'User not found' });
         }
 
+        const existingAvatar = await storage.getItem(toAvatarKey(request.body.handle));
+        const oldBytes = typeof existingAvatar === 'string' ? Buffer.byteLength(existingAvatar, 'utf8') : 0;
+        const newBytes = Buffer.byteLength(request.body.avatar, 'utf8');
+        await assertNetStorageGrowthWithinQuota(
+            {
+                handle: request.body.handle,
+                profile: user,
+                directories: getUserDirectories(request.body.handle),
+            },
+            oldBytes,
+            newBytes,
+        );
+
         await storage.setItem(toAvatarKey(request.body.handle), request.body.avatar);
+        evictStorageUsageCache(request.body.handle);
 
         return response.sendStatus(204);
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1920,6 +2117,38 @@ router.post('/restore-backup/uploads', async (request, response) => {
         if (!Number.isSafeInteger(size) || size <= 0) {
             return response.status(400).json({ error: 'Invalid backup size' });
         }
+
+        const targetQuotaSubject = handle === request.user.profile.handle
+            ? request.user
+            : { handle, directories: getUserDirectories(handle) };
+        const quotaStatus = await getUserQuotaStatus(targetQuotaSubject);
+        if (quotaStatus.enforced) {
+            if (size > quotaStatus.quotaBytes) {
+                return response.status(413).json(new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes).toResponseBody());
+            }
+
+            const pending = await getPendingRestoreUploadsForHandle({
+                dataRoot: globalThis.DATA_ROOT,
+                handle,
+            });
+            let remainingPendingDeclared = pending.totalDeclaredBytes;
+            let activeStoredBytes = 0;
+            for (const existingSession of pending.sessions) {
+                if (existingSession.active) {
+                    activeStoredBytes += existingSession.storedBytes;
+                    continue;
+                }
+                if (quotaStatus.usedBytes + remainingPendingDeclared + size <= quotaStatus.quotaBytes) {
+                    break;
+                }
+                await deleteRestoreUploadSession({ dataRoot: globalThis.DATA_ROOT, uploadId: existingSession.uploadId });
+                remainingPendingDeclared = Math.max(0, remainingPendingDeclared - existingSession.size);
+            }
+            if (activeStoredBytes + size > quotaStatus.quotaBytes) {
+                return response.status(413).json(new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes).toResponseBody());
+            }
+        }
+
         // Lazy sweep: boot already wipes _uploads; this covers long-running
         // servers with abandoned sessions.
         sweepStaleRestoreUploadSessions({ dataRoot: globalThis.DATA_ROOT, maxAgeMs: RESTORE_UPLOAD_TTL_MS })
@@ -1943,6 +2172,29 @@ router.put('/restore-backup/uploads/:uploadId/chunks/:offset', async (request, r
         if (!Number.isSafeInteger(offset) || offset < 0 || offset >= session.meta.size) {
             return response.status(400).json({ error: 'Invalid chunk offset' });
         }
+
+        const targetQuotaSubject = session.meta.handle === request.user.profile.handle
+            ? request.user
+            : { handle: session.meta.handle, directories: getUserDirectories(session.meta.handle) };
+        const quotaStatus = await getUserQuotaStatus(targetQuotaSubject);
+        let maxQuotaBytes = Infinity;
+        let quotaUsedBytes = 0;
+        let quotaLimitBytes = -1;
+        if (quotaStatus.enforced) {
+            const pending = await getPendingRestoreUploadsForHandle({
+                dataRoot: globalThis.DATA_ROOT,
+                handle: session.meta.handle,
+                currentUploadId: session.uploadId,
+                excludeChunkOffset: offset,
+            });
+            quotaUsedBytes = quotaStatus.usedBytes;
+            quotaLimitBytes = quotaStatus.quotaBytes;
+            maxQuotaBytes = quotaLimitBytes - pending.totalStoredBytes;
+            if (maxQuotaBytes <= 0) {
+                return response.status(413).json(new QuotaExceededError(quotaUsedBytes, quotaLimitBytes).toResponseBody());
+            }
+        }
+
         try {
             const { bytes } = await writeRestoreUploadChunk({
                 dataRoot: globalThis.DATA_ROOT,
@@ -1950,9 +2202,15 @@ router.put('/restore-backup/uploads/:uploadId/chunks/:offset', async (request, r
                 offset,
                 stream: request,
                 declaredSize: session.meta.size,
+                maxQuotaBytes,
+                quotaUsedBytes,
+                quotaLimitBytes,
             });
             return response.json({ ok: true, offset, bytes });
         } catch (err) {
+            if (err instanceof QuotaExceededError) {
+                return response.status(413).json(err.toResponseBody());
+            }
             if (err instanceof RangeError && err.message === 'chunk_exceeds_declared_size') {
                 return response.status(400).json({ error: 'Chunk exceeds declared upload size' });
             }
@@ -2165,27 +2423,37 @@ router.post('/restore-backup', async (request, response, next) => {
         }
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
+        const targetQuotaSubject = handle === request.user.profile.handle
+            ? request.user
+            : { handle, directories };
 
         if (streaming) {
             stream = beginRestoreProgressStream(response);
         }
 
-        const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
-            const preAvatars = listCharacterPngAvatarsSync(directories.characters);
-            const restored = await restoreUserBackupArchive(
-                uploadPath,
-                directories,
-                selection,
-                mode,
-                {
-                    includeGlobalExtensions: isAdminUser,
-                    onProgress: stream?.onProgress,
-                    scratchCreds,
-                },
-            );
-            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, selection);
-            return restored;
-        });
+        const releaseRestoreLease = acquireRestoreUploadLease(session.uploadId);
+        let restoreResult;
+        try {
+            restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+                const preAvatars = listCharacterPngAvatarsSync(directories.characters);
+                const restored = await restoreUserBackupArchive(
+                    uploadPath,
+                    directories,
+                    selection,
+                    mode,
+                    {
+                        includeGlobalExtensions: isAdminUser,
+                        onProgress: stream?.onProgress,
+                        scratchCreds,
+                        quotaUser: targetQuotaSubject,
+                    },
+                );
+                await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, selection);
+                return restored;
+            });
+        } finally {
+            releaseRestoreLease();
+        }
 
         const payload = { mode, ...restoreResult };
         if (stream) {
@@ -2202,6 +2470,10 @@ router.post('/restore-backup', async (request, response, next) => {
         if (stream) {
             stream.sendError(message);
             return;
+        }
+        const quotaError = extractQuotaExceededError(error);
+        if (quotaError) {
+            return response.status(413).json(quotaError.toResponseBody());
         }
         // Engine-kind mismatch and legacy-fs-on-db (both spec §5.2) plus
         // the legacy "Archive does not match selected restore categories"
@@ -2299,6 +2571,15 @@ router.post('/lan-migration/import', async (request, response, next) => {
         }
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
+        const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
+        const targetQuotaSubject = handle === request.user.profile.handle
+            ? request.user
+            : { handle, directories };
+        const quotaStatus = await getUserQuotaStatus(targetQuotaSubject);
+        if (quotaStatus.enforced && mode !== 'overwrite' && quotaStatus.remainingBytes <= 0) {
+            return response.status(413).json(new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes).toResponseBody());
+        }
+
         const { url: sourceUrl, addresses: pinnedAddresses } = await resolveLanMigrationSourceUrl(rawUrl);
         const uploadsPath = path.join(globalThis.DATA_ROOT, UPLOADS_DIRECTORY);
         ensureDirectory(uploadsPath);
@@ -2309,9 +2590,12 @@ router.post('/lan-migration/import', async (request, response, next) => {
             stream.onProgress({ phase: 'download' });
         }
 
-        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses, { signal: controller.signal });
+        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses, {
+            signal: controller.signal,
+            quotaStatus,
+            mode,
+        });
 
-        const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
             const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
@@ -2319,7 +2603,12 @@ router.post('/lan-migration/import', async (request, response, next) => {
                 directories,
                 selection,
                 mode,
-                { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
+                {
+                    includeGlobalExtensions: isAdminUser,
+                    onProgress: stream?.onProgress,
+                    scratchCreds,
+                    quotaUser: targetQuotaSubject,
+                },
             );
             await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, selection);
             return restored;
@@ -2347,6 +2636,10 @@ router.post('/lan-migration/import', async (request, response, next) => {
         if (stream) {
             stream.sendError(message);
             return;
+        }
+        const quotaError = extractQuotaExceededError(error);
+        if (quotaError) {
+            return response.status(413).json(quotaError.toResponseBody());
         }
         if (error instanceof CrossModeScratchCredsRequiredError) {
             return response.status(400).json({
@@ -2385,7 +2678,7 @@ router.post('/lan-migration/import', async (request, response, next) => {
     }
 });
 
-router.post('/import/data-zip', async (request, response, next) => {
+router.post('/import/data-zip', uploadAvatarMiddleware, async (request, response, next) => {
     let uploadPath = '';
 
     try {
@@ -2411,7 +2704,7 @@ router.post('/import/data-zip', async (request, response, next) => {
             const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
                 uploadPath, directories, FULL_IMPORT_SELECTION, mode,
-                { includeGlobalExtensions: false, scratchCreds },
+                { includeGlobalExtensions: false, scratchCreds, quotaUser: request.user },
             );
             await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, FULL_IMPORT_SELECTION);
             return restored;
@@ -2426,6 +2719,10 @@ router.post('/import/data-zip', async (request, response, next) => {
             return next(error);
         }
         console.error('Data ZIP import failed', error);
+        const quotaError = extractQuotaExceededError(error);
+        if (quotaError) {
+            return response.status(413).json(quotaError.toResponseBody());
+        }
         const message = error?.message || 'Data ZIP import failed';
         if (error instanceof CrossModeScratchCredsRequiredError) {
             return response.status(400).json({ error: message, crossModeScratchRequired: { kind: error.kind } });
@@ -2488,6 +2785,16 @@ router.post('/change-name', async (request, response) => {
         if (!request.body.name || !request.body.handle) {
             console.warn('Change name failed: Missing required fields');
             return response.status(400).json({ error: 'Missing required fields' });
+        }
+
+        if (typeof request.body.name !== 'string') {
+            console.warn('Change name failed: Invalid display name');
+            return response.status(400).json({ error: 'Invalid display name' });
+        }
+
+        if (request.body.name.length > MAX_USER_DISPLAY_NAME_LENGTH) {
+            console.warn('Change name failed: Display name exceeds length limit');
+            return response.status(400).json({ error: `Display name must be at most ${MAX_USER_DISPLAY_NAME_LENGTH} characters` });
         }
 
         if (request.body.handle !== request.user.profile.handle && !request.user.profile.admin) {

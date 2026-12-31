@@ -12,6 +12,7 @@ import { getNamedDocRepo, getStorageEngine } from '../storage/index.js';
 import { assertSafeRepoName, assertSafeRepoNameShape } from '../storage/name-validation.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import { runTransientStateWrite, TransientSessionError } from '../transient-sessions.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 
 const GLOBAL_STATE_BUCKET = 'globalStates';
 
@@ -232,6 +233,9 @@ router.post('/set', async function (request, response, next) {
         if (error instanceof TransientSessionError) {
             return response.status(error.status).send({ error: error.message, code: error.code });
         }
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -276,6 +280,9 @@ router.post('/patch', async function (request, response, next) {
     } catch (error) {
         if (error instanceof TransientSessionError) {
             return response.status(error.status).send({ error: error.message, code: error.code });
+        }
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
         }
         if (error instanceof StorageReadOnlyError) {
             return next(error);

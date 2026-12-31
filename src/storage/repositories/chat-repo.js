@@ -1,14 +1,27 @@
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import _ from 'lodash';
 import { ConflictError, NotFoundError, PatchTestFailedError, UnreadableResourceError } from '../errors.js';
 import { normalizeChatTimestampMs } from '../engines/chat-record.js';
 import { assertWritable } from '../read-only-mode.js';
+import { getConfigValue } from '../../util/config.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
 import { applyJsonPatch } from './json-patch.js';
 import {
     extractChatMessageGenId,
     planChatDocumentPatch,
     rebaseBodyPatchOpsForSuffix,
 } from '../engines/doc-partition.js';
+
+function measureChatBytes(header, body) {
+    let total = Buffer.byteLength(JSON.stringify(header ?? {}), 'utf8') + 1;
+    if (Array.isArray(body)) {
+        for (const msg of body) {
+            total += Buffer.byteLength(JSON.stringify(msg), 'utf8') + 1;
+        }
+    }
+    return total;
+}
 
 function defaultApplyPatch(doc, ops, { mutate = false } = {}) {
     return applyJsonPatch(doc, ops, { mutate });
@@ -41,8 +54,17 @@ export class ChatRepo {
     async save(handle, charDir, name, header, messages, expectedIntegrity, { isGroup = false, groupId } = {}) {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const prevRecord = await this._engine.withTransaction(handle, (tx) => tx.getResource(key)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = prevRecord ? measureChatBytes(prevRecord.header, prevRecord.body) : 0;
+            const newBytes = measureChatBytes(header, messages);
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
         const now = this._now();
-        return this._engine.withTransaction(handle, async (tx) => {
+        const res = await this._engine.withTransaction(handle, async (tx) => {
             let existing;
             if (expectedIntegrity == null) {
                 try {
@@ -70,6 +92,8 @@ export class ChatRepo {
             });
             return { integrity: stableIntegrity };
         });
+        evictStorageUsageCache(handle);
+        return res;
     }
 
     // Direct write that preserves the caller-supplied integrity / timestamps.

@@ -6,7 +6,6 @@ import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import archiver from 'archiver';
-import multer from 'multer';
 import request from 'supertest';
 
 import {
@@ -329,11 +328,7 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
                 mount: (app, { dirs }) => {
                     uploadsDir = path.join(path.dirname(dirs.root), 'data-zip-uploads');
                     fs.mkdirSync(uploadsDir, { recursive: true });
-                    app.use('/api/users/import/data-zip', multer({
-                        storage: multer.diskStorage({
-                            destination: (_req, _file, cb) => cb(null, uploadsDir),
-                        }),
-                    }).single('avatar'));
+                    app.set('uploadsPath', uploadsDir);
                     app.use('/api/users', usersPrivateRouter);
                 },
             });

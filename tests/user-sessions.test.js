@@ -446,3 +446,534 @@ describe('sessions', () => {
         }
     });
 });
+
+describe('multi-user quota gate, disk accounting, and profile bounds', () => {
+    test('enforces change-avatar 512 KiB cap (413), change-name 128 char cap (400), and counts .sync and avatar bytes in getUserTotalStorageBytes', async () => {
+        const { getUserTotalStorageBytes } = await import('../src/admin-settings.js');
+        const device = new Device();
+        expect((await device.login()).status).toBe(200);
+
+        const oversizedAvatar = `data:image/png;base64,${'A'.repeat(512 * 1024)}`;
+        const bigAvatarRes = await device.request('/api/users/change-avatar', {
+            method: 'POST',
+            body: { handle: 'alice', avatar: oversizedAvatar },
+        });
+        expect(bigAvatarRes.status).toBe(413);
+
+        const validAvatar = `data:image/png;base64,${'B'.repeat(256)}`;
+        const okAvatarRes = await device.request('/api/users/change-avatar', {
+            method: 'POST',
+            body: { handle: 'alice', avatar: validAvatar },
+        });
+        expect(okAvatarRes.status).toBe(204);
+
+        const longNameRes = await device.request('/api/users/change-name', {
+            method: 'POST',
+            body: { handle: 'alice', name: 'N'.repeat(129) },
+        });
+        expect(longNameRes.status).toBe(400);
+
+        const validNameRes = await device.request('/api/users/change-name', {
+            method: 'POST',
+            body: { handle: 'alice', name: 'N'.repeat(128) },
+        });
+        expect(validNameRes.status).toBe(204);
+
+        const dirs = users.getUserDirectories('alice');
+        const syncDir = path.join(dirs.root, '.sync');
+        fs.mkdirSync(syncDir, { recursive: true });
+        const syncFile = path.join(syncDir, 'shadow.bin');
+        fs.writeFileSync(syncFile, Buffer.alloc(1024, 0x55));
+
+        try {
+            const total = await getUserTotalStorageBytes('alice', dirs.root);
+            expect(total).toBeGreaterThanOrEqual(1024 + Buffer.byteLength(validAvatar, 'utf8'));
+        } finally {
+            fs.rmSync(syncDir, { recursive: true, force: true });
+            await device.request('/api/users/change-avatar', {
+                method: 'POST',
+                body: { handle: 'alice', avatar: '' },
+            });
+            await device.request('/api/users/change-name', {
+                method: 'POST',
+                body: { handle: 'alice', name: 'Alice' },
+            });
+        }
+    });
+
+    test('enforces quota across uppercase paths, chunked bodies, gzip inflation, rapid back-to-back writes, chats merge/split, restore chunks, and LAN download while keeping read/delete/logout usable', async () => {
+        const http = await import('node:http');
+        const zlib = await import('node:zlib');
+        const archiver = (await import('archiver')).default;
+        const { createServerApp } = await import('../src/server/create-app.js');
+        const { diskCache } = await import('../src/characters/cache.js');
+        const { flushChatBackups } = await import('../src/chats/backups.js');
+        const { getChatRepo } = await import('../src/storage/index.js');
+        const { createLanMigrationOffer, LAN_MIGRATION_PATH_PREFIX } = await import('../src/lan-migration.js');
+        const { createLanMigrationTransferRouter } = await import('../src/endpoints/users-public.js');
+
+        const quotaHandle = 'quota-victim';
+        const quotaDirs = users.getUserDirectories(quotaHandle);
+        for (const dirPath of Object.values(quotaDirs)) {
+            fs.mkdirSync(dirPath, { recursive: true });
+        }
+        const salt = users.getPasswordSalt();
+        await storage.setItem(users.toKey(quotaHandle), {
+            handle: quotaHandle,
+            name: 'Quota Victim',
+            created: Date.now(),
+            password: users.getPasswordHash(PASSWORD, salt),
+            salt,
+            enabled: true,
+            admin: false,
+            storageQuotaBytes: 4096,
+        });
+
+        const factory = await createServerApp({
+            cliArgs: {
+                dataRoot: rootDir,
+                listen: false,
+                basicAuthMode: false,
+                whitelistMode: false,
+                disableCsrf: true,
+                enableCorsProxy: false,
+                dnsPreferIPv6: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+                requestProxyUrl: '',
+                requestProxyBypass: [],
+                systemProxyUrl: '',
+                systemProxyBypass: [],
+                browserLaunchEnabled: false,
+                heartbeatInterval: 0,
+            },
+            dataRoot: rootDir,
+            configureLanListener: false,
+            mountPrivateEndpoints: true,
+        });
+
+        const quotaServer = http.createServer(factory.app);
+        await new Promise(resolve => quotaServer.listen(0, '127.0.0.1', resolve));
+        const quotaPort = quotaServer.address().port;
+
+        // Also spin up a local LAN migration peer serving a zip larger than remaining quota.
+        const peerApp = express();
+        peerApp.use('/api/users', createLanMigrationTransferRouter());
+        const peerServer = http.createServer(peerApp);
+        await new Promise(resolve => peerServer.listen(0, '127.0.0.1', resolve));
+        const peerPort = peerServer.address().port;
+
+        function rawRequest({ method = 'POST', reqPath, headers = {}, body = null, chunked = false }) {
+            return new Promise((resolve, reject) => {
+                const reqHeaders = { ...headers };
+                if (chunked) {
+                    reqHeaders['Transfer-Encoding'] = 'chunked';
+                } else if (body !== null && reqHeaders['Content-Length'] === undefined) {
+                    reqHeaders['Content-Length'] = Buffer.byteLength(body);
+                }
+                const req = http.request({
+                    host: '127.0.0.1',
+                    port: quotaPort,
+                    method,
+                    path: reqPath,
+                    headers: reqHeaders,
+                }, (res) => {
+                    const chunks = [];
+                    res.on('data', c => chunks.push(c));
+                    res.on('end', () => resolve({
+                        status: res.statusCode,
+                        headers: res.headers,
+                        bodyText: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                req.on('error', reject);
+                if (body !== null) {
+                    if (chunked) {
+                        const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+                        const mid = Math.max(1, Math.floor(buf.length / 2));
+                        req.write(buf.subarray(0, mid));
+                        req.write(buf.subarray(mid));
+                    } else {
+                        req.write(body);
+                    }
+                }
+                req.end();
+            });
+        }
+
+        try {
+            // Log in as quota-victim
+            const loginRes = await rawRequest({
+                method: 'POST',
+                reqPath: '/api/users/login',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, password: PASSWORD }),
+            });
+            expect(loginRes.status).toBe(200);
+            const cookieHeader = (loginRes.headers['set-cookie'] || [])
+                .map(c => c.split(';')[0])
+                .join('; ');
+            const authHeaders = { Cookie: cookieHeader };
+
+            // 1. Back-to-back writes within 5s: first succeeds, cache is immediately evicted, second is blocked 413
+            const firstChunkB64 = Buffer.alloc(2400, 0x41).toString('base64');
+            const firstUpload = await rawRequest({
+                reqPath: '/api/files/upload',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'part1.txt', data: firstChunkB64 }),
+            });
+            expect(firstUpload.status).toBe(200);
+
+            const secondUpload = await rawRequest({
+                reqPath: '/api/files/upload',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'part2.txt', data: firstChunkB64 }),
+            });
+            expect(secondUpload.status).toBe(413);
+
+            // 2. Uppercase path bypass attempt -> 413
+            const upperCaseRes = await rawRequest({
+                reqPath: '/API/FILES/UPLOAD',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'upper.txt', data: firstChunkB64 }),
+            });
+            expect(upperCaseRes.status).toBe(413);
+
+            // 3. Transfer-Encoding: chunked (no Content-Length) exceeding remaining quota -> 413
+            const chunkedRes = await rawRequest({
+                reqPath: '/api/files/upload',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'chunked.txt', data: Buffer.alloc(3000, 0x42).toString('base64') }),
+                chunked: true,
+            });
+            expect(chunkedRes.status).toBe(413);
+
+            // 4. Small gzip wire body inflating past remaining quota -> 413
+            const inflatedJson = JSON.stringify({ name: 'gzipped.txt', data: 'Z'.repeat(32_000) });
+            const gzipWire = zlib.gzipSync(Buffer.from(inflatedJson, 'utf8'));
+            expect(gzipWire.length).toBeLessThan(200);
+            const gzipRes = await rawRequest({
+                reqPath: '/api/files/upload',
+                headers: {
+                    ...authHeaders,
+                    'Content-Type': 'application/json',
+                    'Content-Encoding': 'gzip',
+                },
+                body: gzipWire,
+            });
+            expect(gzipRes.status).toBe(413);
+
+            // 5. chats/merge & chats/split amplification check -> 413 on disk layer even with tiny JSON body
+            const chatRepo = getChatRepo();
+            await chatRepo.save(
+                quotaHandle,
+                'Luna',
+                'bigSrc',
+                { user_name: 'U', character_name: 'Luna', create_date: '2026-01-01 00:00:00', chat_metadata: {} },
+                [
+                    { name: 'U', mes: 'M'.repeat(400) },
+                    { name: 'Luna', mes: 'N'.repeat(400) },
+                ],
+                null,
+            );
+            users.evictStorageUsageCache(quotaHandle);
+
+            const mergeRes = await rawRequest({
+                reqPath: '/api/chats/merge',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    avatar_url: 'Luna.png',
+                    segments: [{ source: 'bigSrc' }, { source: 'bigSrc' }, { source: 'bigSrc' }],
+                    target_name: 'amplified-merge',
+                }),
+            });
+            expect(mergeRes.status).toBe(413);
+            expect(await chatRepo.exists(quotaHandle, 'Luna', 'amplified-merge')).toBe(false);
+
+            const splitRes = await rawRequest({
+                reqPath: '/api/chats/split',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    avatar_url: 'Luna.png',
+                    source_file_name: 'bigSrc',
+                    split_points: [1],
+                    target_names: ['sp1', 'sp2'],
+                }),
+            });
+            // Usage is ~2400B (part1.txt) + ~950B (bigSrc) = ~3350B; splitting produces ~1150B > 4096B quota.
+            expect(splitRes.status).toBe(413);
+            expect(await chatRepo.exists(quotaHandle, 'Luna', 'sp1')).toBe(false);
+
+            // 6. Restore upload session declared size > remaining quota -> 413;
+            //    concurrent sessions exceeding quota clean up oldest; chunk over quota -> 413
+            const tooBigInit = await rawRequest({
+                reqPath: '/api/users/restore-backup/uploads',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, fileName: 'huge.zip', size: 10_000 }),
+            });
+            expect(tooBigInit.status).toBe(413);
+
+            const init1 = await rawRequest({
+                reqPath: '/api/users/restore-backup/uploads',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, fileName: 'small1.zip', size: 500 }),
+            });
+            expect(init1.status).toBe(200);
+            const uploadId1 = JSON.parse(init1.bodyText).uploadId;
+
+            const init2 = await rawRequest({
+                reqPath: '/api/users/restore-backup/uploads',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, fileName: 'small2.zip', size: 500 }),
+            });
+            expect(init2.status).toBe(200);
+            const uploadId2 = JSON.parse(init2.bodyText).uploadId;
+            // Session 1 was pruned so combined pending declared size stays within remaining quota
+            const prunedCheck = await rawRequest({
+                method: 'PUT',
+                reqPath: `/api/users/restore-backup/uploads/${uploadId1}/chunks/0`,
+                headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+                body: Buffer.alloc(10, 0x78),
+            });
+            expect(prunedCheck.status).toBe(404);
+            await rawRequest({
+                method: 'DELETE',
+                reqPath: `/api/users/restore-backup/uploads/${uploadId2}`,
+                headers: authHeaders,
+            });
+
+            // 7. Push user over quota directly, then verify card-app, extensions/install, change-avatar,
+            //    chunked restore, and LAN migration import all return 413, while reads/deletes/logout still succeed
+            fs.writeFileSync(path.join(quotaDirs.files, 'overflow.bin'), Buffer.alloc(2000, 0x43));
+            users.evictStorageUsageCache(quotaHandle);
+
+            const cardAppRes = await rawRequest({
+                method: 'PUT',
+                reqPath: '/api/card-app/demo/index.html',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content: '<h1>hi</h1>' }),
+            });
+            expect(cardAppRes.status).toBe(413);
+
+            const extInstallRes = await rawRequest({
+                reqPath: '/api/extensions/install',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: 'https://example.invalid/repo.git' }),
+            });
+            expect(extInstallRes.status).toBe(413);
+
+            const avatarOverQuotaRes = await rawRequest({
+                reqPath: '/api/users/change-avatar',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, avatar: 'data:image/png;base64,AAAA' }),
+            });
+            expect(avatarOverQuotaRes.status).toBe(413);
+
+            // Clearing a stored custom avatar while over quota must succeed (self-recovery)
+            await storage.setItem(users.toAvatarKey(quotaHandle), 'data:image/png;base64,BBBBBBBBBBBBBBBB');
+            users.evictStorageUsageCache(quotaHandle);
+            const clearAvatarRes = await rawRequest({
+                reqPath: '/api/users/change-avatar',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: quotaHandle, avatar: '' }),
+            });
+            expect(clearAvatarRes.status).toBe(204);
+            expect(await storage.getItem(users.toAvatarKey(quotaHandle))).toBe('');
+
+            // Shrinking an existing document via overwrite save while over quota succeeds, whereas growing fails with 413
+            const settingsPath = path.join(quotaDirs.root, 'settings.json');
+            fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'L'.repeat(900) }), 'utf8');
+            users.evictStorageUsageCache(quotaHandle);
+            const shrinkSettingsRes = await rawRequest({
+                reqPath: '/api/settings/save',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ theme: 'S'.repeat(100) }),
+            });
+            expect(shrinkSettingsRes.status).toBe(200);
+
+            const growSettingsRes = await rawRequest({
+                reqPath: '/api/settings/save',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ theme: 'G'.repeat(2000) }),
+            });
+            expect(growSettingsRes.status).toBe(413);
+            fs.rmSync(settingsPath, { force: true });
+            users.evictStorageUsageCache(quotaHandle);
+
+            const shrinkBookPath = path.join(quotaDirs.worlds, 'ShrinkableBook.json');
+            fs.writeFileSync(
+                shrinkBookPath,
+                JSON.stringify({ entries: { '0': { uid: 0, key: ['lore'], content: 'L'.repeat(900) } } }),
+                'utf8',
+            );
+            users.evictStorageUsageCache(quotaHandle);
+            const shrinkWorldRes = await rawRequest({
+                reqPath: '/api/worldinfo/edit',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: 'ShrinkableBook',
+                    data: { entries: { '0': { uid: 0, key: ['lore'], content: 'S'.repeat(100) } } },
+                }),
+            });
+            expect(shrinkWorldRes.status).toBe(200);
+
+            const growWorldRes = await rawRequest({
+                reqPath: '/api/worldinfo/edit',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: 'ShrinkableBook',
+                    data: { entries: { '0': { uid: 0, key: ['lore'], content: 'G'.repeat(2000) } } },
+                }),
+            });
+            expect(growWorldRes.status).toBe(413);
+            fs.rmSync(shrinkBookPath, { force: true });
+            users.evictStorageUsageCache(quotaHandle);
+
+            // Chunked multipart non-file form field exceeding quota is rejected with 413
+            const chunkedFieldBoundary = '----LukerQuotaFieldBoundary';
+            const chunkedBigFields = Buffer.from(
+                `--${chunkedFieldBoundary}\r\nContent-Disposition: form-data; name="ch_name"\r\n\r\n${'X'.repeat(8000)}\r\n--${chunkedFieldBoundary}--\r\n`,
+                'utf8',
+            );
+            const chunkedFieldRes = await rawRequest({
+                reqPath: '/api/characters/create',
+                headers: { ...authHeaders, 'Content-Type': `multipart/form-data; boundary=${chunkedFieldBoundary}` },
+                body: chunkedBigFields,
+                chunked: true,
+            });
+            expect(chunkedFieldRes.status).toBe(413);
+
+            // Non-admin private LAN migration is blocked with 403 when sync.allowPrivateAddressesForUsers is false,
+            // while an authorized admin import into the quota-bound target user streams from peerServer and hits 413 on quota overflow
+            const adminDirs = users.getUserDirectories('rootadmin');
+            fs.mkdirSync(adminDirs.files, { recursive: true });
+            fs.writeFileSync(path.join(adminDirs.files, 'big-source.bin'), Buffer.alloc(16_000, 0x44));
+            const offerForNonAdmin = createLanMigrationOffer({
+                handle: 'rootadmin',
+                selection: { assets: true },
+                includeGlobalExtensions: false,
+            });
+            const nonAdminLanRes = await rawRequest({
+                reqPath: '/api/users/lan-migration/import',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    handle: quotaHandle,
+                    url: `http://127.0.0.1:${peerPort}${LAN_MIGRATION_PATH_PREFIX}${offerForNonAdmin.token}`,
+                    selection: { assets: true },
+                }),
+            });
+            expect(nonAdminLanRes.status).toBe(403);
+
+            const adminLoginRes = await rawRequest({
+                method: 'POST',
+                reqPath: '/api/users/login',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: 'rootadmin', password: PASSWORD }),
+            });
+            expect(adminLoginRes.status).toBe(200);
+            const adminAuthHeaders = {
+                Cookie: (adminLoginRes.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; '),
+            };
+            fs.rmSync(path.join(quotaDirs.files, 'overflow.bin'), { force: true });
+            users.evictStorageUsageCache(quotaHandle);
+            const offer = createLanMigrationOffer({
+                handle: 'rootadmin',
+                selection: { assets: true },
+                includeGlobalExtensions: false,
+            });
+            const lanRes = await rawRequest({
+                reqPath: '/api/users/lan-migration/import',
+                headers: { ...adminAuthHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    handle: quotaHandle,
+                    url: `http://127.0.0.1:${peerPort}${LAN_MIGRATION_PATH_PREFIX}${offer.token}`,
+                    selection: { assets: true },
+                }),
+            });
+            expect(lanRes.status).toBe(413);
+            const zipBuf = await new Promise((resolve, reject) => {
+                const chunks = [];
+                const arc = archiver('zip', { zlib: { level: 9 } });
+                arc.on('data', c => chunks.push(c));
+                arc.on('end', () => resolve(Buffer.concat(chunks)));
+                arc.on('error', reject);
+                arc.append(Buffer.alloc(32_000, 0x58), { name: 'user/files/expanded-bomb.bin' });
+                arc.finalize();
+            });
+            expect(zipBuf.length).toBeLessThan(600);
+            const boundary = '----LukerQuotaZipBoundary';
+            const multipartZip = Buffer.concat([
+                Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="mode"\r\n\r\nmerge\r\n--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="bomb.zip"\r\nContent-Type: application/zip\r\n\r\n`),
+                zipBuf,
+                Buffer.from(`\r\n--${boundary}--\r\n`),
+            ]);
+            const zipImportRes = await rawRequest({
+                reqPath: '/api/users/import/data-zip',
+                headers: { ...authHeaders, 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+                body: multipartZip,
+            });
+            expect(zipImportRes.status).toBe(413);
+            expect(fs.existsSync(path.join(quotaDirs.files, 'expanded-bomb.bin'))).toBe(false);
+
+            // Chunked multipart upload exceeding remaining quota is rejected with 413 by uploadAvatarMiddleware
+            const bigChunkedMultipart = Buffer.concat([
+                Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="big.png"\r\nContent-Type: image/png\r\n\r\n`),
+                Buffer.alloc(10_000, 0x7a),
+                Buffer.from(`\r\n--${boundary}--\r\n`),
+            ]);
+            const chunkedBgRes = await rawRequest({
+                reqPath: '/api/backgrounds/upload',
+                headers: { ...authHeaders, 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+                body: bigChunkedMultipart,
+                chunked: true,
+            });
+            expect(chunkedBgRes.status).toBe(413);
+            expect(fs.existsSync(path.join(quotaDirs.backgrounds, 'big.png'))).toBe(false);
+
+            // Over-quota user can still list files, inspect storage, delete files, and log out!
+            fs.writeFileSync(path.join(quotaDirs.files, 'overflow.bin'), Buffer.alloc(2000, 0x43));
+            users.evictStorageUsageCache(quotaHandle);
+
+            const listRes = await rawRequest({
+                reqPath: '/api/files/list',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            });
+            expect(listRes.status).toBe(200);
+
+            const inspectRes = await rawRequest({
+                reqPath: '/api/users/storage/inspect',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: [] }),
+            });
+            expect(inspectRes.status).toBe(200);
+
+            const deleteRes = await rawRequest({
+                reqPath: '/api/files/delete',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: 'user/files/overflow.bin' }),
+            });
+            expect(deleteRes.status).toBe(200);
+
+            const logoutRes = await rawRequest({
+                reqPath: '/api/users/logout',
+                headers: { ...authHeaders, 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            });
+            expect(logoutRes.status).toBe(204);
+        } finally {
+            peerServer.closeAllConnections?.();
+            quotaServer.closeAllConnections?.();
+            await new Promise(resolve => peerServer.close(resolve));
+            await new Promise(resolve => quotaServer.close(resolve));
+            flushChatBackups(quotaDirs.backups);
+            diskCache.dispose();
+            factory.dispose();
+            await storage.removeItem(users.toKey(quotaHandle)).catch(() => {});
+            await storage.removeItem(users.toAvatarKey(quotaHandle)).catch(() => {});
+            fs.rmSync(quotaDirs.root, { recursive: true, force: true });
+            const adminBig = path.join(users.getUserDirectories('rootadmin').files, 'big-source.bin');
+            fs.rmSync(adminBig, { force: true });
+        }
+    }, 60_000);
+});

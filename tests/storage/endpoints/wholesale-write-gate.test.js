@@ -3,7 +3,6 @@ import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import archiver from 'archiver';
-import multer from 'multer';
 import request from 'supertest';
 import storage from 'node-persist';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
@@ -66,13 +65,8 @@ describe('wholesale routes sync write gate isolation and exclusive locking', () 
             mount: (app, { dirs }) => {
                 uploadsDir = path.join(dirs.root, 'uploads');
                 fs.mkdirSync(uploadsDir, { recursive: true });
-                const upload = multer({
-                    storage: multer.diskStorage({
-                        destination: (_req, _file, cb) => cb(null, uploadsDir),
-                    }),
-                }).single('avatar');
+                app.set('uploadsPath', uploadsDir);
                 app.use(syncWriteGateMiddleware());
-                app.use('/api/users/import/data-zip', upload);
                 app.use('/api/users', usersPrivateRouter);
                 app.use('/api/data-maid', dataMaidRouter);
                 app.post('/api/chats/save', (req, res) => {

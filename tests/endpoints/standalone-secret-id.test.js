@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
-import multer from 'multer';
 import request from 'supertest';
 
 const realFetchModule = await import('node-fetch');
@@ -14,6 +13,8 @@ const realGlobalFetch = globalThis.fetch;
 
 /** @type {string} */
 let upstreamBaseUrl = '';
+/** @type {Array<{ url: string, agent: unknown }>} */
+let observedFetchCalls = [];
 
 const REWRITTEN_ORIGINS = [
     'https://aihorde.net',
@@ -25,10 +26,12 @@ const REWRITTEN_ORIGINS = [
     'https://api.minimax.io',
     'https://api.elevenlabs.io',
     'https://gen.pollinations.ai',
+    'https://bing.com',
 ];
 
 function rewriteOrBlockFetch(fetchImpl, url, options) {
     const rawUrl = String(url);
+    observedFetchCalls.push({ url: rawUrl, agent: options?.agent });
     for (const origin of REWRITTEN_ORIGINS) {
         if (rawUrl.startsWith(origin)) {
             const parsed = new URL(rawUrl);
@@ -46,13 +49,6 @@ jest.unstable_mockModule('node-fetch', () => ({
     default: (url, options) => rewriteOrBlockFetch(realNodeFetch, url, options),
 }));
 
-jest.unstable_mockModule('../../src/transformers.js', () => ({
-    getPipeline: jest.fn(),
-    isLocalInferenceUnavailable: jest.fn(() => false),
-    sendLocalInferenceUnavailable: jest.fn(),
-}));
-
-const { default: multerMonkeyPatch } = await import('../../src/middleware/multerMonkeyPatch.js');
 const { router: minimaxRouter } = await import('../../src/endpoints/minimax.js');
 const { router: speechRouter } = await import('../../src/endpoints/speech.js');
 const { router: azureRouter } = await import('../../src/endpoints/azure.js');
@@ -64,6 +60,7 @@ const { router: koboldRouter } = await import('../../src/endpoints/backends/kobo
 const { SECRET_KEYS, SecretManager } = await import('../../src/secrets/manager.js');
 const { TEXTGEN_TYPES } = await import('../../src/constants.js');
 const { initStorage } = await import('../../src/storage/index.js');
+const { default: initPrivateRequestFilter, getUntrustedRequestAgent } = await import('../../src/private-request-filter.js');
 
 function listen(server) {
     return new Promise((resolve, reject) => {
@@ -98,21 +95,14 @@ describe('Standalone endpoints strict secret_id resolution', () => {
 
     function makeApp() {
         const app = express();
+        app.set('uploadsPath', uploadsDir);
         app.use(express.json());
-        app.use(multer({
-            storage: multer.diskStorage({
-                destination: (_req, _file, cb) => {
-                    fs.mkdirSync(uploadsDir, { recursive: true });
-                    cb(null, uploadsDir);
-                },
-            }),
-            limits: { fieldSize: 500 * 1024 * 1024 },
-        }).single('avatar'));
-        app.use(multerMonkeyPatch);
-        app.use((req, _res, next) => {
-            if (req.file?.path) {
-                seenUploadedPaths.push(req.file.path);
-            }
+        app.use((req, res, next) => {
+            res.once('finish', () => {
+                if (req.file?.path) {
+                    seenUploadedPaths.push(req.file.path);
+                }
+            });
             next();
         });
         app.use((req, _res, next) => {
@@ -238,9 +228,32 @@ describe('Standalone endpoints strict secret_id resolution', () => {
                 return;
             }
 
+            if (url === '/translator') {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(`<html><div id="rich_tta" data-iid="translator.5024"></div><script>var _G={IG:"BING_TEST_IG"}; var params_AbusePreventionHelper = [${Date.now()},"bing-test-token",3600000];</script></html>`);
+                return;
+            }
+
+            if (url.startsWith('/ttranslatev3')) {
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify([{ translations: [{ text: '你好世界', to: 'zh-Hans' }] }]));
+                return;
+            }
+
             if (url.startsWith('/v1/t2a_v2')) {
+                const parsedBody = body ? JSON.parse(body) : {};
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ base_resp: { status_code: 0 }, data: { audio: 'aabbcc' } }));
+                if (parsedBody.text === 'return-audio-url') {
+                    res.end(JSON.stringify({ base_resp: { status_code: 0 }, data: { url: `${upstreamBaseUrl}/minimax-audio.mp3` } }));
+                } else {
+                    res.end(JSON.stringify({ base_resp: { status_code: 0 }, data: { audio: 'aabbcc' } }));
+                }
+                return;
+            }
+
+            if (url.startsWith('/minimax-audio.mp3')) {
+                res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+                res.end(Buffer.from('ID3-minimax-audio'));
                 return;
             }
 
@@ -316,6 +329,7 @@ describe('Standalone endpoints strict secret_id resolution', () => {
 
     beforeEach(() => {
         upstreamHits = [];
+        observedFetchCalls = [];
         seenUploadedPaths = [];
         clearSecrets();
         fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({}, null, 2), 'utf8');
@@ -595,6 +609,17 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(okRes.status).toBe(200);
             expect(okRes.text).toBe(expectedText);
             expect(upstreamHits).toHaveLength(1);
+        });
+
+        test('POST /api/translate/bing streams bootstrap and translation responses via node-fetch', async () => {
+            const okRes = await request(makeApp())
+                .post('/api/translate/bing')
+                .send({ text: 'hello world', lang: 'zh-CN' });
+
+            expect(okRes.status).toBe(200);
+            expect(okRes.text).toBe('你好世界');
+            expect(upstreamHits.some(hit => hit.url === '/translator')).toBe(true);
+            expect(upstreamHits.some(hit => hit.url.startsWith('/ttranslatev3'))).toBe(true);
         });
     });
 

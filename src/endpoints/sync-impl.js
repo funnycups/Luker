@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { Transform } from 'node:stream';
 import express from 'express';
 import git from 'isomorphic-git';
 
@@ -40,6 +41,7 @@ import {
 } from '../sync/session.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { QuotaExceededError, evictStorageUsageCache, getUserQuotaStatus } from '../users/quota-middleware.js';
 import { getConfigValue } from '../util.js';
 import { assertSafeBackendId, readRegistry, setLanAutoLabelIfBlank, setLanSecret, setLanPeerBaseUrl, setLanPeerDeviceLabel, resolveDeviceLabel, upsertLanBackend } from '../sync/state.js';
 import { normalizeDeviceLabel } from '../sync/device-label.js';
@@ -575,9 +577,34 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             if (!ALLOWED_OBJECT_TYPES.includes(type)) {
                 return response.status(400).json({ error: 'Invalid X-Object-Type' });
             }
-            const { userRoot, peerId } = request.syncSession;
+            const { handle, userRoot, peerId } = request.syncSession;
             try {
                 assertWritable();
+                const quotaStatus = handle && userRoot
+                    ? await getUserQuotaStatus({ handle, directories: { root: userRoot } })
+                    : { enforced: false, usedBytes: 0, quotaBytes: -1, remainingBytes: Infinity };
+                if (quotaStatus.enforced && quotaStatus.remainingBytes <= 0) {
+                    return response.status(413).json(new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes).toResponseBody());
+                }
+
+                let wireStream = request;
+                if (quotaStatus.enforced) {
+                    let received = 0;
+                    const quotaTransform = new Transform({
+                        transform(chunk, _encoding, callback) {
+                            received += chunk.length;
+                            if (received > quotaStatus.remainingBytes) {
+                                callback(new QuotaExceededError(quotaStatus.usedBytes + received, quotaStatus.quotaBytes));
+                                return;
+                            }
+                            callback(null, chunk);
+                        },
+                    });
+                    request.on('error', err => quotaTransform.destroy(err));
+                    request.pipe(quotaTransform);
+                    wireStream = quotaTransform;
+                }
+
                 const shadow = await shadowFor(request.syncSession);
                 // A removal queued on the shadow lock deletes the shadow, so
                 // each section that writes into it checks the backend again.
@@ -586,14 +613,18 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
                     gitdir: shadow.gitDir,
                     oid,
                     type,
-                    stream: request,
+                    stream: wireStream,
                     withLock: fn => syncService.withShadowLock(userRoot, peerId, async () => {
                         await shadowFor(request.syncSession);
                         return fn();
                     }),
                 });
+                if (handle) {
+                    evictStorageUsageCache(handle);
+                }
                 response.json({ oid });
             } catch (e) {
+                if (e instanceof QuotaExceededError) return response.status(413).json(e.toResponseBody());
                 if (e instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: e.message });
                 if (e.code === 'PEER_FORGOTTEN') return sendPeerForgotten(response);
                 console.error('[sync] object write failed', e);

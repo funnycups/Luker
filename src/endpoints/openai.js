@@ -26,6 +26,7 @@ import {
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenaiImage } from '../luker-dispatch/providers/sd/openai-image.js';
 import { resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 
 export const router = express.Router();
 
@@ -943,31 +944,31 @@ function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
     };
 }
 
-router.post('/transcribe-audio', createTranscribeHandler({
+router.post('/transcribe-audio', uploadAvatarMiddleware, createTranscribeHandler({
     secretKey: SECRET_KEYS.OPENAI,
     apiUrl: 'https://api.openai.com/v1/audio/transcriptions',
     providerName: 'OpenAI',
 }));
 
-router.post('/groq/transcribe-audio', createTranscribeHandler({
+router.post('/groq/transcribe-audio', uploadAvatarMiddleware, createTranscribeHandler({
     secretKey: SECRET_KEYS.GROQ,
     apiUrl: 'https://api.groq.com/openai/v1/audio/transcriptions',
     providerName: 'Groq',
 }));
 
-router.post('/mistral/transcribe-audio', createTranscribeHandler({
+router.post('/mistral/transcribe-audio', uploadAvatarMiddleware, createTranscribeHandler({
     secretKey: SECRET_KEYS.MISTRALAI,
     apiUrl: 'https://api.mistral.ai/v1/audio/transcriptions',
     providerName: 'MistralAI',
 }));
 
-router.post('/zai/transcribe-audio', createTranscribeHandler({
+router.post('/zai/transcribe-audio', uploadAvatarMiddleware, createTranscribeHandler({
     secretKey: SECRET_KEYS.ZAI,
     apiUrl: 'https://api.z.ai/api/paas/v4/audio/transcriptions',
     providerName: 'Z.AI',
 }));
 
-router.post('/chutes/transcribe-audio', async (request, response) => {
+router.post('/chutes/transcribe-audio', uploadAvatarMiddleware, async (request, response) => {
     try {
         const key = resolveRequestSecret(request, SECRET_KEYS.CHUTES, { required: true });
 

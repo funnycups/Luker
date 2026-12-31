@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import multer from 'multer';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -48,8 +47,8 @@ describe('Dynamic subdomain hostname validation', () => {
 
     function makeApp() {
         const app = express();
+        app.set('uploadsPath', uploadsDir);
         app.use(express.json());
-        app.use(multer({ dest: uploadsDir }).single('avatar'));
         app.use((req, _res, next) => {
             req.user = { profile: { handle: 'sub-user' }, directories: dirs };
             next();

@@ -9,6 +9,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { getImages, getUniqueName, isPathUnderParent, resolvePathWithinParent, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { processAvatarBuffer } from '../characters/avatar.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
@@ -132,7 +133,7 @@ router.post('/delete', getFileNameValidationFunction('avatar'), function (reques
     }
 });
 
-router.post('/upload', getFileNameValidationFunction('overwrite_name'), async (request, response, next) => {
+router.post('/upload', uploadAvatarMiddleware, getFileNameValidationFunction('overwrite_name'), async (request, response, next) => {
     const pathToUpload = request.file?.destination && request.file?.filename
         ? path.join(request.file.destination, request.file.filename)
         : null;

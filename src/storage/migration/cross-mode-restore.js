@@ -65,6 +65,8 @@ import {
     CrossModeScratchConnectionError,
     CrossModeConversionFailedError,
 } from './cross-mode-errors.js';
+import { getDirectorySizeBytes } from '../../admin-settings.js';
+import { QuotaExceededError, evictStorageUsageCache, getUserQuotaStatus } from '../../users/quota-middleware.js';
 
 /**
  * @typedef {object} CrossModeRestoreOpts
@@ -153,6 +155,8 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         fs.mkdirSync(dirs.root, { recursive: true });
     }
 
+    const preQuotaStatus = opts.quotaUser ? await getUserQuotaStatus(opts.quotaUser, { useCache: false }) : null;
+    const quotaEnforced = Boolean(preQuotaStatus?.enforced);
     const snapshotEngine = (shouldMigrateEngine || currentEngine.kind === 'sqlite') ? currentEngine : null;
     const hasFsTreeWork = hasSelectedFsTreeTargets(selection, { includeGlobalExtensions: !!opts.includeGlobalExtensions });
 
@@ -178,9 +182,9 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
             });
         }
 
-        // 2. Snapshot live destination unconditionally in overwrite mode so
-        //    both DB-backed and FS-only restores can roll back on failure.
-        if (mode === 'overwrite' && (shouldMigrateEngine || hasFsTreeWork)) {
+        // 2. Snapshot live destination unconditionally in overwrite mode (and
+        //    under quota enforcement so over-quota merges roll back atomically).
+        if ((mode === 'overwrite' || quotaEnforced) && (shouldMigrateEngine || hasFsTreeWork)) {
             try {
                 snapshotPath = await snapshotUser({
                     handle,
@@ -251,6 +255,29 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
             externalSnapshots,
         });
 
+        if (quotaEnforced) {
+            const resolvedUserRoot = path.resolve(dirs.root);
+            let pendingSnapshotBytesInRoot = 0;
+            for (const snap of externalSnapshots) {
+                const snapPath = snap?.snapshot ? path.resolve(snap.snapshot) : '';
+                if (!snapPath || (snapPath !== resolvedUserRoot && !snapPath.startsWith(resolvedUserRoot + path.sep))) {
+                    continue;
+                }
+                if (snap.type === 'file') {
+                    const stat = await fsPromises.stat(snapPath).catch(() => null);
+                    if (stat?.isFile()) pendingSnapshotBytesInRoot += stat.size;
+                } else if (snap.type === 'directory' || snap.type === 'directory-contents') {
+                    pendingSnapshotBytesInRoot += await getDirectorySizeBytes(snapPath);
+                }
+            }
+            evictStorageUsageCache(handle);
+            const postQuota = await getUserQuotaStatus(opts.quotaUser, { useCache: false });
+            const effectiveUsedBytes = Math.max(0, postQuota.usedBytes - pendingSnapshotBytesInRoot);
+            if (postQuota.enforced && effectiveUsedBytes > postQuota.quotaBytes) {
+                throw new QuotaExceededError(effectiveUsedBytes, postQuota.quotaBytes);
+            }
+        }
+
         // 5. Success: drop the snapshot and tear down the transient.
         if (externalSnapshots.length > 0) {
             await discardRestoreSnapshots(externalSnapshots);
@@ -319,7 +346,8 @@ export async function recoverCrossModeFailure(error, { destinationStarted, snaps
     const typed = error instanceof CrossModeConversionFailedError
         || error instanceof CrossModeScratchCredsRequiredError
         || error instanceof CrossModeScratchConnectionError
-        || error instanceof RestoreDumpInvalidError;
+        || error instanceof RestoreDumpInvalidError
+        || error instanceof QuotaExceededError;
     let rollback = destinationStarted ? 'merge-no-snapshot' : 'not-started';
     let rollbackError = null;
     try {

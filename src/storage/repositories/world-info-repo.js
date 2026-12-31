@@ -1,7 +1,10 @@
+import { Buffer } from 'node:buffer';
 import _ from 'lodash';
 
 import { UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
+import { getConfigValue } from '../../util/config.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
 import { applyJsonPatch } from './json-patch.js';
 import { createWorldIdentityResolver, isCompositeWorldMutationActive, withWorldDeletion } from '../world-reference-coordination.js';
 import {
@@ -28,7 +31,19 @@ export class WorldInfoRepo {
         if (!_.isObjectLike(doc) || Array.isArray(doc) || !_.isObjectLike(doc.entries) || Array.isArray(doc.entries)) {
             throw new Error('WorldInfoRepo.save: doc must be an object with an entries object');
         }
-        return this._engine.withTransaction(handle, (tx) => tx.putResource(this._key(handle, name), { doc }));
+        const key = this._key(handle, name);
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const existing = await this._engine.withTransaction(handle, (tx) => tx.getResource(key)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+            const newBytes = Buffer.byteLength(JSON.stringify(doc), 'utf8');
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
+        const res = await this._engine.withTransaction(handle, (tx) => tx.putResource(key, { doc }));
+        evictStorageUsageCache(handle);
+        return res;
     }
 
     async getVersion(handle, name) {

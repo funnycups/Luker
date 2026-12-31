@@ -6,6 +6,8 @@ import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
 import validateAvatarUrlMiddleware from '../middleware/validateFileName.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import {
     acknowledgePersistedTasksById,
 } from '../luker-dispatch/chat-persistence.js';
@@ -81,6 +83,7 @@ function ownerFromRequest(request) {
     return {
         handle: request.user.profile.handle,
         directories: request.user.directories,
+        profile: request.user.profile,
     };
 }
 
@@ -276,6 +279,9 @@ function handleChatWriteError(response, error, {
     if (error instanceof InvalidArgumentError) {
         return response.status(400).send({ error: error.message });
     }
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }
@@ -293,6 +299,9 @@ function handleChatGetError(response, error) {
 }
 
 function handleMergeSplitError(response, error, routeLabel) {
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (Array.isArray(error?.partialWrites) && error.partialWrites.length > 0) {
         console.error(`${routeLabel} partial failure`, error);
         return response.status(500).send({
@@ -342,6 +351,9 @@ function handleStateError(response, error, logLabel, {
     if (error instanceof UnreadableResourceError) {
         return response.status(422).send({ code: 'invalid_resource', error: error.message || 'Chat state document is not valid JSON.' });
     }
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }
@@ -350,6 +362,9 @@ function handleStateError(response, error, logLabel, {
 }
 
 function handleAtomicLifecycleError(response, error, logLabel) {
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }
@@ -1214,7 +1229,7 @@ router.get('/export/download/:ticket', async function (request, response) {
     }
 });
 
-router.post('/group/import', async function (request, response) {
+router.post('/group/import', uploadAvatarMiddleware, async function (request, response) {
     try {
         const filedata = request.file;
         if (!filedata) {
@@ -1241,7 +1256,7 @@ router.post('/group/import', async function (request, response) {
     }
 });
 
-router.post('/import', validateAvatarUrlMiddleware, async function (request, response) {
+router.post('/import', uploadAvatarMiddleware, validateAvatarUrlMiddleware, async function (request, response) {
     if (!request.body || !request.file || !request.body.avatar_url) {
         return response.sendStatus(400);
     }

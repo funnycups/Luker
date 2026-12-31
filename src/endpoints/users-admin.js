@@ -48,6 +48,7 @@ import {
     StorageInspectorError,
 } from '../storage/inspector.js';
 import { DEFAULT_USER, PUBLIC_DIRECTORIES } from '../constants.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import { getInitialSeenVersionFields } from '../whats-new.js';
 import { clearCapturedLogs, getCapturedLogs } from '../log-capture.js';
 import {
@@ -806,7 +807,7 @@ router.post('/backups/prune', requireAdminMiddleware, async (request, response, 
     }
 });
 
-router.post('/import/config', requireAdminMiddleware, async (request, response, next) => {
+router.post('/import/config', requireAdminMiddleware, uploadAvatarMiddleware, async (request, response, next) => {
     let uploadPath = '';
 
     try {
@@ -860,7 +861,7 @@ router.post('/import/config', requireAdminMiddleware, async (request, response, 
     }
 });
 
-router.post('/import/global-extensions', requireAdminMiddleware, async (request, response, next) => {
+router.post('/import/global-extensions', requireAdminMiddleware, uploadAvatarMiddleware, async (request, response, next) => {
     let uploadPath = '';
 
     try {

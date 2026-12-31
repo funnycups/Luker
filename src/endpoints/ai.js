@@ -12,6 +12,7 @@ import {
     StorageReadOnlyError,
 } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import { packageJson } from '../util/version-detect.js';
 
 function ownerFromRequest(req) {
@@ -84,6 +85,10 @@ function sendAiError(err, res) {
     if (hasPosixCode(err, 'EACCES') || hasPosixCode(err, 'EROFS')) {
         const code = hasPosixCode(err, 'EACCES') ? 'eacces' : 'erofs';
         res.status(403).json({ error: code, message: err.message });
+        return;
+    }
+    if (err instanceof QuotaExceededError) {
+        res.status(413).json(err.toResponseBody());
         return;
     }
     if (hasPosixCode(err, 'ENOSPC')) {

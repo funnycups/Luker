@@ -5,7 +5,6 @@ import { randomBytes } from 'node:crypto';
 
 import archiver from 'archiver';
 import Database from 'better-sqlite3';
-import multer from 'multer';
 import request from 'supertest';
 import yauzl from 'yauzl';
 
@@ -216,12 +215,7 @@ describe.each(ENDPOINT_HARNESSES)('same-mode selective & merge DB backup/restore
             mount: (app) => {
                 uploadsDir = path.join(os.tmpdir(), `luker-sel-uploads-${randomBytes(6).toString('hex')}`);
                 fs.mkdirSync(uploadsDir, { recursive: true });
-                const upload = multer({
-                    storage: multer.diskStorage({
-                        destination: (_req, _file, cb) => cb(null, uploadsDir),
-                    }),
-                }).single('avatar');
-                app.use('/api/users/import/data-zip', upload);
+                app.set('uploadsPath', uploadsDir);
                 app.use('/api/users', usersPrivateRouter);
             },
         });
@@ -518,12 +512,7 @@ describe.each(ENDPOINT_HARNESSES)('pure-FS archive overwrite guard & stats prese
             mount: (app) => {
                 uploadsDir = path.join(os.tmpdir(), `luker-pfs-uploads-${randomBytes(6).toString('hex')}`);
                 fs.mkdirSync(uploadsDir, { recursive: true });
-                const upload = multer({
-                    storage: multer.diskStorage({
-                        destination: (_req, _file, cb) => cb(null, uploadsDir),
-                    }),
-                }).single('avatar');
-                app.use('/api/users/import/data-zip', upload);
+                app.set('uploadsPath', uploadsDir);
                 app.use('/api/users', usersPrivateRouter);
             },
         });

@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-import multer from 'multer';
 import request from 'supertest';
 import yauzl from 'yauzl';
 import archiver from 'archiver';
@@ -80,12 +79,7 @@ async function probeAllRepos(handle) {
 
 function mountMulterShim(app, uploadsDir) {
     fs.mkdirSync(uploadsDir, { recursive: true });
-    const upload = multer({
-        storage: multer.diskStorage({
-            destination: (_req, _file, cb) => cb(null, uploadsDir),
-        }),
-    }).single('avatar');
-    app.use('/api/users/import/data-zip', upload);
+    app.set('uploadsPath', uploadsDir);
 }
 
 async function postBackup(harness, { handle = harness.handle, selection = ALL_SELECTION } = {}) {

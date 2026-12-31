@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import multer from 'multer';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
@@ -234,22 +233,34 @@ describe.each(ENDPOINT_HARNESSES)('character endpoints coordination, ConflictErr
             mount: (app, { dirs }) => {
                 uploadsDir = path.join(dirs.root, 'char-uploads');
                 fs.mkdirSync(uploadsDir, { recursive: true });
-                const upload = multer({
-                    storage: multer.diskStorage({
-                        destination: (_req, _file, cb) => cb(null, uploadsDir),
-                    }),
-                }).single('avatar');
-                app.use('/api/characters/create', upload);
-                app.use('/api/characters/edit', upload);
-                app.use('/api/characters/edit-avatar', upload);
-                app.use('/api/characters/import', upload);
-                app.use('/api/characters', (_req, _res, next) => {
-                    next();
+                app.set('uploadsPath', uploadsDir);
+                const fireRouteEntered = () => {
                     if (onRouteEntered) {
                         const cb = onRouteEntered;
                         onRouteEntered = null;
                         cb();
                     }
+                };
+                app.use('/api/characters', (req, _res, next) => {
+                    const isMultipart = String(req.headers['content-type'] || '').toLowerCase().startsWith('multipart/form-data');
+                    if (isMultipart) {
+                        let uploadedFile;
+                        Object.defineProperty(req, 'file', {
+                            configurable: true,
+                            enumerable: true,
+                            get: () => uploadedFile,
+                            set: (val) => {
+                                uploadedFile = val;
+                                if (val) {
+                                    queueMicrotask(fireRouteEntered);
+                                }
+                            },
+                        });
+                        next();
+                        return;
+                    }
+                    next();
+                    fireRouteEntered();
                 }, charactersRouter);
             },
         });

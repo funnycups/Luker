@@ -6,6 +6,7 @@ import { guardAbortedFetch } from '../../util/node-fetch.js';
 const fetch = guardAbortedFetch(rawFetch);
 
 import { setAdditionalHeaders, setAdditionalHeadersByType } from '../../additional-headers.js';
+import { uploadAvatarMiddleware } from '../../middleware/multerMonkeyPatch.js';
 import { parseRequestedSecretId, SecretResolutionError } from '../secrets.js';
 import { TEXTGEN_TYPES } from '../../constants.js';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
@@ -104,7 +105,7 @@ function unlinkIfExists(filePath) {
     }
 }
 
-router.post('/transcribe-audio', async function (request, response) {
+router.post('/transcribe-audio', uploadAvatarMiddleware, async function (request, response) {
     try {
         const server = request.body.server;
 

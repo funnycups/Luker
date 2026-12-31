@@ -346,6 +346,9 @@ export async function makeEndpointHarness({ scope = currentScopeForResources(), 
         await openEngine();
 
         const app = express();
+        const defaultUploadsDir = path.join(dataRoot, '_uploads');
+        fs.mkdirSync(defaultUploadsDir, { recursive: true });
+        app.set('uploadsPath', defaultUploadsDir);
         app.use((req, res, next) => {
             // Reopen gates new admissions while already-admitted HTTP work drains.
             readiness.then(() => {

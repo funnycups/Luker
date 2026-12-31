@@ -16,7 +16,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 import archiver from 'archiver';
-import multer from 'multer';
 import request from 'supertest';
 
 import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
@@ -26,14 +25,8 @@ import { PUBLIC_DIRECTORIES, setGlobalExtensionsDirectory } from '../../src/cons
 const ZIP_ENTRY = 'extensions/third-party/repo/assets/data.bin';
 
 function mountUploadMiddleware(app, uploadsDir) {
-    // Mirrors server-main.js: multer.diskStorage + `.single('avatar')` is the
-    // production upload middleware for admin import routes.
     fs.mkdirSync(uploadsDir, { recursive: true });
-    app.use('/api/users/import/global-extensions', multer({
-        storage: multer.diskStorage({
-            destination: (_req, _file, cb) => cb(null, uploadsDir),
-        }),
-    }).single('avatar'));
+    app.set('uploadsPath', uploadsDir);
 }
 
 function buildExtensionsZip(zipPath, entries = [{ name: ZIP_ENTRY, content: 'NEW-BYTES' }]) {

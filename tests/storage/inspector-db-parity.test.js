@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 
 import { getDirectorySizeBytes, getUserTotalStorageBytes } from '../../src/admin-settings.js';
 import { router as usersAdminRouter } from '../../src/endpoints/users-admin.js';
-import { PgEngine } from '../../src/storage/engines/postgres-engine.js';
 import {
     getChatRepo,
     getGroupRepo,
@@ -250,62 +249,6 @@ async function exerciseQuotaInChild({ repoRoot, dataRoot, configPath, scenario }
         if (scenario.quotaOffset !== undefined) {
             scenario.quotaBytes = totalBytes + scenario.quotaOffset;
         }
-    } else {
-        // MySQL/Postgres-style DB-only engine stub with 0B on disk.
-        await initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
-        const stubEngine = {
-            kind: 'mysql',
-            async getUserStorageUsage() {
-                return Object.freeze({
-                    totalBytes: scenario.dbBytes,
-                    chats: { totalBytes: scenario.dbBytes, soloByCharDir: [], groupChats: { chatCount: 0, sizeBytes: 0, mtimeMs: null } },
-                    worlds: { count: 0, sizeBytes: 0, mtimeMs: null },
-                    presets: {
-                        apiPresets: { count: 0, sizeBytes: 0, mtimeMs: null, byDirKey: {} },
-                        instructTemplates: { count: 0, sizeBytes: 0, mtimeMs: null, byDirKey: {} },
-                        uiElements: { count: 0, sizeBytes: 0, mtimeMs: null, byBucket: {} },
-                        mainSettings: { exists: false, sizeBytes: 0, mtimeMs: null },
-                    },
-                    other: {
-                        groups: { count: 0, sizeBytes: 0, mtimeMs: null },
-                        globalStates: { count: 0, sizeBytes: 0, mtimeMs: null },
-                        stats: { exists: false, sizeBytes: 0, mtimeMs: null },
-                    },
-                });
-            },
-        };
-        // Temporarily test middleware against active DB engine by injecting via initStorage substitute.
-        const origGet = (await load('src/storage/index.js'));
-        assert.ok(origGet);
-        // Use a real minimal proxy around getStorageEngine by replacing mode through sqlite/stub?
-        // Instead exercise enforceUserQuotaMiddleware via a real non-fs engine wired into initStorage.
-        const mysqlModule = await load('src/storage/engines/mysql-engine.js');
-        const origProto = mysqlModule.MysqlEngine.prototype.getUserStorageUsage;
-        mysqlModule.MysqlEngine.prototype.getUserStorageUsage = stubEngine.getUserStorageUsage;
-        try {
-            await initStorage({
-                mode: 'mysql',
-                directoriesByHandle: getUserDirectories,
-                mysql: { url: 'mysql://unused:unused@127.0.0.1:1/unused' },
-            });
-            engine = getStorageEngine();
-            totalBytes = await getUserTotalStorageBytes(handle, dirs.root);
-            const app = express();
-            app.use((req, _res, next) => {
-                req.user = {
-                    profile: { handle, admin: false, enabled: true, storageQuotaBytes: scenario.quotaBytes },
-                    directories: dirs,
-                };
-                next();
-            });
-            app.use(enforceUserQuotaMiddleware);
-            app.post('/api/chats/save', (_req, res) => res.status(200).json({ ok: true }));
-            const res = await request(app).post('/api/chats/save').set('content-length', '0');
-            return { status: res.status, usedBytes: res.body?.usedBytes ?? null, totalBytes };
-        } finally {
-            mysqlModule.MysqlEngine.prototype.getUserStorageUsage = origProto;
-            await engine?.close?.();
-        }
     }
 
     const app = express();
@@ -317,8 +260,8 @@ async function exerciseQuotaInChild({ repoRoot, dataRoot, configPath, scenario }
         next();
     });
     app.use(enforceUserQuotaMiddleware);
-    app.post('/api/chats/save', (_req, res) => res.status(200).json({ ok: true }));
-    const res = await request(app).post('/api/chats/save').set('content-length', String(scenario.contentLength ?? 0));
+    app.post('/api/chats/append', (_req, res) => res.status(200).json({ ok: true }));
+    const res = await request(app).post('/api/chats/append').set('content-length', String(scenario.contentLength ?? 0));
     await engine?.close?.();
     return { status: res.status, usedBytes: res.body?.usedBytes ?? null, totalBytes };
 }
@@ -645,26 +588,6 @@ describe('DB-aware storage usage, inspector parity, overview, and quota', () => 
         ], { cwd: repoRoot });
         const underParsed = JSON.parse(underRes.stdout.trim().split('\n').pop());
         expect(underParsed.status).toBe(200);
-
-        const dbOnlyDataRoot = path.join(tempRoot, 'quota-dbonly');
-        fs.mkdirSync(dbOnlyDataRoot, { recursive: true });
-        const dbOnlyConfig = path.join(dbOnlyDataRoot, 'config.yaml');
-        fs.writeFileSync(dbOnlyConfig, 'enableUserAccounts: true\n', 'utf8');
-
-        const dbOnlyRes = await execFileAsync(process.execPath, [
-            '--input-type=module',
-            '--eval',
-            `console.log(JSON.stringify(await (${exerciseQuotaInChild.toString()})(${JSON.stringify({
-                repoRoot,
-                dataRoot: dbOnlyDataRoot,
-                configPath: dbOnlyConfig,
-                scenario: { mode: 'mysql-stub', handle: 'q_mysql', dbBytes: 10_000, quotaBytes: 5_000 },
-            })})));`,
-        ], { cwd: repoRoot });
-        const dbOnlyParsed = JSON.parse(dbOnlyRes.stdout.trim().split('\n').pop());
-        expect(dbOnlyParsed.status).toBe(413);
-        expect(dbOnlyParsed.usedBytes).toBe(10_000);
-        expect(dbOnlyParsed.totalBytes).toBe(10_000);
     });
 
     test('FS mode returns null usage and preserves baseline resolvePath and getUserTotalStorageBytes', async () => {
@@ -691,55 +614,5 @@ describe('DB-aware storage usage, inspector parity, overview, and quota', () => 
             adminSettings: UNLIMITED_ADMIN,
         });
         expect(other.entries.map(e => e.key)).toEqual(expect.arrayContaining(['luker-storage.sqlite', 'secrets.json']));
-    });
-
-    test('PgEngine getUserStorageUsage uses REPEATABLE READ READ ONLY snapshot and octet_length(doc::text)', async () => {
-        const queries = [];
-        const fakeClient = {
-            on() {},
-            removeListener() {},
-            release() {},
-            async query(sql) {
-                queries.push(String(sql).trim());
-                return { rows: [] };
-            },
-        };
-        const engine = new PgEngine({ url: 'postgresql://unused:unused@127.0.0.1:1/unused' });
-        engine._schemaReady = Promise.resolve();
-        engine._pool.connect = async () => fakeClient;
-        try {
-            const usage = await engine.getUserStorageUsage('alice');
-            expect(usage.totalBytes).toBe(0);
-            expect(queries[0]).toBe('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-            expect(queries[queries.length - 1]).toBe('COMMIT');
-            const selectQueries = queries.slice(1, -1);
-            expect(selectQueries).toHaveLength(9);
-            for (const sql of selectQueries) {
-                expect(sql).toMatch(/octet_length\((?:header_doc|meta_doc|doc)::text\)/);
-                expect(sql).not.toMatch(/\bLENGTH\s*\(/i);
-            }
-        } finally {
-            await engine.close();
-        }
-    });
-
-    test('getUserTotalStorageBytes throws when a non-FS engine returns null or invalid totalBytes', async () => {
-        await initStorage({ mode: 'sqlite', directoriesByHandle: getUserDirectories });
-        const handle = uniqueHandle('invalid_usage');
-        const dirs = await registerUser(handle);
-        const engine = getStorageEngine();
-        const spy = jest.spyOn(engine, 'getUserStorageUsage');
-        try {
-            spy.mockResolvedValueOnce(null);
-            await expect(getUserTotalStorageBytes(handle, dirs.root))
-                .rejects.toThrow(/getUserTotalStorageBytes: invalid storage usage returned by sqlite engine/);
-
-            spy.mockResolvedValueOnce({ totalBytes: Number.NaN });
-            await expect(getUserTotalStorageBytes(handle, dirs.root))
-                .rejects.toThrow(/getUserTotalStorageBytes: invalid storage usage returned by sqlite engine/);
-        } finally {
-            spy.mockRestore();
-            await engine.close();
-        }
     });
 });

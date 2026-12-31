@@ -26,6 +26,7 @@ import {
 import { ConflictError, StorageReadOnlyError, UnreadableResourceError } from '../storage/errors.js';
 import { isPlainRecord } from '../storage/json-utils.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import { createImportUrlHandler } from './preset-url-import.js';
 
 export const router = express.Router();
@@ -38,6 +39,9 @@ function ownerFromRequest(request) {
 }
 
 function sendPresetLifecycleError(response, error, logLabel) {
+    if (error instanceof QuotaExceededError) {
+        return response.status(413).json(error.toResponseBody());
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }

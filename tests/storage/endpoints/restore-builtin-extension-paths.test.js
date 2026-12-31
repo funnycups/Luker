@@ -22,7 +22,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 
-import multer from 'multer';
 import request from 'supertest';
 import archiver from 'archiver';
 
@@ -32,12 +31,7 @@ import { PUBLIC_DIRECTORIES, setGlobalExtensionsDirectory } from '../../../src/c
 
 function mountMulterShim(app, uploadsDir) {
     fs.mkdirSync(uploadsDir, { recursive: true });
-    const upload = multer({
-        storage: multer.diskStorage({
-            destination: (_req, _file, cb) => cb(null, uploadsDir),
-        }),
-    }).single('avatar');
-    app.use('/api/users/import/data-zip', upload);
+    app.set('uploadsPath', uploadsDir);
 }
 
 function writeZip(zipPath, entries) {

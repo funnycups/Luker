@@ -17,6 +17,7 @@ import {
 } from '../http-resource-cache.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { SettingsNotFoundError, SettingsValidationError } from '../settings/errors.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import {
     buildSettingsResponse as buildSettingsResponseForOwner,
     flushSettingsBackups,
@@ -305,6 +306,9 @@ router.post('/patch', async function (request, response) {
         if (error instanceof SettingsValidationError) {
             return response.status(400).send({ error: error.message });
         }
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return response.status(503).send({ error: 'storage_read_only', message: error.message });
         }
@@ -335,6 +339,9 @@ router.post('/save', async function (request, response) {
         const result = await saveSettings(ownerFromRequest(request), request.body, { syncGate: false });
         response.send(result);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return response.status(503).send({ error: 'storage_read_only', message: err.message });
         }

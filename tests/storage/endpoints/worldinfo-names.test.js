@@ -2,7 +2,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import multer from 'multer';
 import request from 'supertest';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
@@ -19,12 +18,7 @@ describe.each(ENDPOINT_HARNESSES)('Trailing-dot repo names across HTTP endpoints
             mount: (app, { dirs }) => {
                 uploadsDir = path.join(dirs.root, 'wi-uploads');
                 fs.mkdirSync(uploadsDir, { recursive: true });
-                const upload = multer({
-                    storage: multer.diskStorage({
-                        destination: (_req, _file, cb) => cb(null, uploadsDir),
-                    }),
-                }).single('avatar');
-                app.use('/api/worldinfo/import', upload);
+                app.set('uploadsPath', uploadsDir);
                 app.use('/api/worldinfo', worldInfoRouter);
                 app.use('/api/presets', presetsRouter);
             },

@@ -7,6 +7,7 @@ import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
 import { CHARACTER_GROUP_IDS } from '../character-resource-view.js';
+import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
 import {
     getCharacterFieldRepresentation,
     getCharacterFieldsDirectoryRepresentation,
@@ -66,6 +67,7 @@ import {
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
+import { QuotaExceededError } from '../users/quota-middleware.js';
 import { tryParse } from '../util.js';
 
 export { getCharacterChatsFolder };
@@ -177,7 +179,7 @@ function requireSanitizedStateTarget(request, response, { requireNamespace = tru
     return { avatarUrl, namespace };
 }
 
-router.post('/create', getFileNameValidationFunction('file_name'), async function (request, response, next) {
+router.post('/create', uploadAvatarMiddleware, getFileNameValidationFunction('file_name'), async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) return response.sendStatus(400);
@@ -190,6 +192,9 @@ router.post('/create', getFileNameValidationFunction('file_name'), async functio
         });
         return response.send(avatarName);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -222,6 +227,9 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
         });
         return response.send(result);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -282,6 +290,9 @@ router.post('/rename-atomic', async function (request, response, next) {
         });
         return response.send(result);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -313,6 +324,9 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
         });
         return response.send(result);
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -336,7 +350,7 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
     }
 });
 
-router.post('/edit', validateAvatarUrlMiddleware, async function (request, response, next) {
+router.post('/edit', uploadAvatarMiddleware, validateAvatarUrlMiddleware, async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) {
@@ -360,6 +374,9 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
         }
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -385,7 +402,7 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
     }
 });
 
-router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request, response, next) {
+router.post('/edit-avatar', uploadAvatarMiddleware, validateAvatarUrlMiddleware, async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.file) {
@@ -405,6 +422,9 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
         cacheBuster.bust(request, response);
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -450,6 +470,9 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, async function (requ
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -484,6 +507,9 @@ router.post('/merge-attributes', getFileNameValidationFunction('avatar'), async 
         response.setHeader('X-Character-Version', result.version);
         return response.sendStatus(200);
     } catch (exception) {
+        if (exception instanceof QuotaExceededError) {
+            return response.status(413).json(exception.toResponseBody());
+        }
         if (exception instanceof StorageReadOnlyError) {
             return next(exception);
         }
@@ -518,6 +544,9 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         });
         return response.sendStatus(200);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -572,6 +601,9 @@ router.post('/delete-batch', async function (request, response, next) {
         });
         return response.send(result);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -900,6 +932,9 @@ router.post('/state/set', validateAvatarUrlMiddleware, async function (request, 
         });
         return response.send({ ok: true });
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -937,6 +972,9 @@ router.post('/state/patch', validateAvatarUrlMiddleware, async function (request
             created: result.created,
         });
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -968,6 +1006,9 @@ router.post('/state/delete', validateAvatarUrlMiddleware, async function (reques
         });
         return response.send({ ok: true, deleted });
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -996,7 +1037,7 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
     }
 });
 
-router.post('/import', async function (request, response, next) {
+router.post('/import', uploadAvatarMiddleware, async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body || !request.file) return response.sendStatus(400);
@@ -1011,6 +1052,9 @@ router.post('/import', async function (request, response, next) {
         });
         return response.send({ file_name: fileName });
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -1051,6 +1095,9 @@ router.post('/duplicate', validateAvatarUrlMiddleware, async function (request, 
         });
         return response.send(result);
     } catch (error) {
+        if (error instanceof QuotaExceededError) {
+            return response.status(413).json(error.toResponseBody());
+        }
         if (error instanceof StorageReadOnlyError) {
             return next(error);
         }
@@ -1106,6 +1153,9 @@ router.post('/batch-favorite', async function (request, response, next) {
             ...result,
         });
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }
@@ -1138,6 +1188,9 @@ router.post('/batch-duplicate', async function (request, response, next) {
         });
         return response.send(result);
     } catch (err) {
+        if (err instanceof QuotaExceededError) {
+            return response.status(413).json(err.toResponseBody());
+        }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
         }

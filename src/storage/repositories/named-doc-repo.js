@@ -1,6 +1,9 @@
+import { Buffer } from 'node:buffer';
 import { InvalidArgumentError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertSafeRepoNameShape } from '../name-validation.js';
 import { assertWritable } from '../read-only-mode.js';
+import { getConfigValue } from '../../util/config.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
 import { applyJsonPatch } from './json-patch.js';
 
 export const BUCKET_TO_DIR = Object.freeze({
@@ -31,8 +34,18 @@ export class NamedDocRepo {
         }
         assertSafeRepoNameShape(name, { field: 'named-doc.name' });
         const key = this._key(handle, bucket, name);
+        if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+            const existing = await this._engine.withTransaction(handle, (tx) => tx.getResource(key)).catch((err) => {
+                if (err instanceof UnreadableResourceError) return null;
+                throw err;
+            });
+            const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+            const newBytes = Buffer.byteLength(JSON.stringify(doc ?? {}), 'utf8');
+            await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+        }
         await this._engine.withTransaction(handle, (tx) =>
             tx.putResource(key, { doc }));
+        evictStorageUsageCache(handle);
     }
 
     // Migration needs to enumerate + read named-docs cross-engine. Earlier

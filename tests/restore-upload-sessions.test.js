@@ -9,15 +9,20 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 
 import {
     RESTORE_UPLOAD_ID_PATTERN,
+    acquireRestoreUploadLease,
     createRestoreUploadSession,
+    getPendingRestoreUploadsForHandle,
     readRestoreUploadMeta,
     writeRestoreUploadChunk,
     finalizeRestoreUpload,
     deleteRestoreUploadSession,
     sweepStaleRestoreUploadSessions,
+    startRestoreUploadSessionSweeper,
     getRestoreUploadSessionDir,
     getRestoreUploadArchivePath,
 } from '../src/restore-upload-sessions.js';
+import { UPLOADS_DIRECTORY } from '../src/constants.js';
+import { QuotaExceededError } from '../src/users/quota-middleware.js';
 
 describe('restore upload sessions', () => {
     let dataRoot;
@@ -30,8 +35,8 @@ describe('restore upload sessions', () => {
         fs.rmSync(dataRoot, { recursive: true, force: true });
     });
 
-    async function init(size, { handle = 'u', fileName = 'backup.zip' } = {}) {
-        const { uploadId } = await createRestoreUploadSession({ dataRoot, handle, fileName, size });
+    async function init(size, { handle = 'u', fileName = 'backup.zip', createdAt = undefined } = {}) {
+        const { uploadId } = await createRestoreUploadSession({ dataRoot, handle, fileName, size, createdAt });
         return uploadId;
     }
 
@@ -163,7 +168,7 @@ describe('restore upload sessions', () => {
             const warnings = [];
             process.on('warning', (warning) => warnings.push(warning.name + ': ' + warning.message));
             const result = await finalizeRestoreUpload({ dataRoot, uploadId, meta: { size } });
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await new Promise((resolve) => setImmediate(resolve));
 
             const expected = Buffer.concat(Array.from({ length: chunkCount }, () => part));
             const actual = fs.readFileSync(getRestoreUploadArchivePath(dataRoot, uploadId));
@@ -226,5 +231,90 @@ describe('restore upload sessions', () => {
         expect(counts.removed).toBe(1);
         expect(await readRestoreUploadMeta(dataRoot, stale)).toBeNull();
         expect(await readRestoreUploadMeta(dataRoot, fresh)).not.toBeNull();
+    });
+
+    test('writeRestoreUploadChunk aborts stream and deletes .part when maxQuotaBytes is exceeded', async () => {
+        current = await init(100);
+        await expect(writeRestoreUploadChunk({
+            dataRoot,
+            uploadId: current,
+            offset: 0,
+            stream: Readable.from([Buffer.alloc(20, 0x61)]),
+            declaredSize: 100,
+            maxQuotaBytes: 10,
+            quotaUsedBytes: 90,
+            quotaLimitBytes: 100,
+        })).rejects.toBeInstanceOf(QuotaExceededError);
+
+        const chunksDir = path.join(getRestoreUploadSessionDir(dataRoot, current), 'chunks');
+        expect(fs.readdirSync(chunksDir)).toEqual([]);
+    });
+
+    test('getPendingRestoreUploadsForHandle aggregates declared and stored bytes oldest-first and marks active leases', async () => {
+        const s1 = await init(20, { handle: 'alice', createdAt: '2026-01-01T00:00:00.000Z' });
+        await writeRestoreUploadChunk({
+            dataRoot,
+            uploadId: s1,
+            offset: 0,
+            stream: Readable.from([Buffer.from('12345')]),
+            declaredSize: 20,
+        });
+        const s2 = await init(30, { handle: 'alice', createdAt: '2026-01-01T00:00:01.000Z' });
+        await init(50, { handle: 'bob', createdAt: '2026-01-01T00:00:02.000Z' });
+
+        const release = acquireRestoreUploadLease(s1);
+        try {
+            const pending = await getPendingRestoreUploadsForHandle({ dataRoot, handle: 'alice' });
+            expect(pending.totalDeclaredBytes).toBe(50);
+            expect(pending.totalStoredBytes).toBe(5);
+            expect(pending.sessions.map(s => ({ id: s.uploadId, active: s.active }))).toEqual([
+                { id: s1, active: true },
+                { id: s2, active: false },
+            ]);
+
+            // Stale sweeper skips sessions holding an active lease
+            const s1Dir = getRestoreUploadSessionDir(dataRoot, s1);
+            const old = new Date(Date.now() - 48 * 3600 * 1000);
+            fs.utimesSync(s1Dir, old, old);
+            fs.utimesSync(path.join(s1Dir, 'chunks'), old, old);
+            const activeSweep = await sweepStaleRestoreUploadSessions({ dataRoot, maxAgeMs: 24 * 3600 * 1000 });
+            expect(activeSweep.removed).toBe(0);
+            expect(await readRestoreUploadMeta(dataRoot, s1)).not.toBeNull();
+        } finally {
+            release();
+        }
+
+        const excludingRetry = await getPendingRestoreUploadsForHandle({
+            dataRoot,
+            handle: 'alice',
+            currentUploadId: s1,
+            excludeChunkOffset: 0,
+        });
+        expect(excludingRetry.totalStoredBytes).toBe(0);
+    });
+
+    test('startRestoreUploadSessionSweeper periodically cleans expired sessions and stops cleanly', async () => {
+        const stale = await init(4);
+        const staleDir = getRestoreUploadSessionDir(dataRoot, stale);
+        const old = new Date(Date.now() - 48 * 3600 * 1000);
+        fs.utimesSync(staleDir, old, old);
+        fs.utimesSync(path.join(staleDir, 'chunks'), old, old);
+
+        let resolveFirstSweep;
+        const firstSweep = new Promise((resolve) => {
+            resolveFirstSweep = resolve;
+        });
+        const stop = startRestoreUploadSessionSweeper(path.join(dataRoot, UPLOADS_DIRECTORY), {
+            intervalMs: 10,
+            maxAgeMs: 24 * 3600 * 1000,
+            onSweep: (result) => resolveFirstSweep(result),
+        });
+        try {
+            const result = await firstSweep;
+            expect(result.removed).toBe(1);
+            expect(await readRestoreUploadMeta(dataRoot, stale)).toBeNull();
+        } finally {
+            stop();
+        }
     });
 });

@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
-import multer from 'multer';
 import request from 'supertest';
 
 const realFetchModule = await import('node-fetch');
@@ -43,7 +42,6 @@ const { router: openaiRouter, setVideoPollIntervalMs } = await import('../../src
 const { router: anthropicRouter } = await import('../../src/endpoints/anthropic.js');
 const { SECRET_KEYS, SecretManager } = await import('../../src/endpoints/secrets.js');
 const { initStorage } = await import('../../src/storage/index.js');
-const { default: multerMonkeyPatch } = await import('../../src/middleware/multerMonkeyPatch.js');
 
 function listen(server) {
     return new Promise((resolve, reject) => {
@@ -80,21 +78,22 @@ describe('Companion, model-listing, caption, video, and transcribe secret_id res
 
     function makeApp() {
         const app = express();
+        fs.mkdirSync(uploadsDir, { recursive: true });
+        app.set('uploadsPath', uploadsDir);
         app.use(express.json());
-        app.use(multer({
-            storage: multer.diskStorage({
-                destination: (_req, _file, cb) => {
-                    fs.mkdirSync(uploadsDir, { recursive: true });
-                    cb(null, uploadsDir);
-                },
-            }),
-            limits: { fieldSize: 500 * 1024 * 1024 },
-        }).single('avatar'));
-        app.use(multerMonkeyPatch);
         app.use((req, _res, next) => {
-            if (req.file?.path) {
-                seenUploadedPaths.push(req.file.path);
-            }
+            let uploadedFile;
+            Object.defineProperty(req, 'file', {
+                configurable: true,
+                enumerable: true,
+                get: () => uploadedFile,
+                set: (val) => {
+                    uploadedFile = val;
+                    if (val?.path) {
+                        seenUploadedPaths.push(val.path);
+                    }
+                },
+            });
             next();
         });
         app.use((req, _res, next) => {

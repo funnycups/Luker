@@ -1,5 +1,8 @@
+import { Buffer } from 'node:buffer';
 import { NotFoundError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
+import { getConfigValue } from '../../util/config.js';
+import { assertNetStorageGrowthWithinQuota, evictStorageUsageCache } from '../quota-hook.js';
 import { decodeJsonPointer } from '../json-pointer.js';
 import { applyJsonPatch } from './json-patch.js';
 import { getAuxiliaryWorldReferences, withWorldReferenceWrite } from '../world-reference-coordination.js';
@@ -41,7 +44,15 @@ export class SettingsRepo {
         assertWritable();
         await withWorldReferenceWrite(this._engine, handle, async assertReferences => {
             await assertReferences(getAuxiliaryWorldReferences(doc));
-            return this._engine.withTransaction(handle, (tx) => tx.putResource(this._key(handle), { doc }));
+            if (getConfigValue('enableUserAccounts', false, 'boolean')) {
+                const existing = await this._engine.withTransaction(handle, (tx) => tx.getResource(this._key(handle)));
+                const oldBytes = existing != null ? Buffer.byteLength(JSON.stringify(existing), 'utf8') : 0;
+                const newBytes = Buffer.byteLength(JSON.stringify(doc ?? {}), 'utf8');
+                await assertNetStorageGrowthWithinQuota(handle, oldBytes, newBytes);
+            }
+            const res = await this._engine.withTransaction(handle, (tx) => tx.putResource(this._key(handle), { doc }));
+            evictStorageUsageCache(handle);
+            return res;
         });
     }
 

@@ -42,7 +42,6 @@ describe('character import', () => {
         ({ read: readCard, write: writeCard } = await import('../src/character-card-parser.js'));
 
         const { default: express } = await import('express');
-        const { default: multer } = await import('multer');
         const { router } = await import('../src/endpoints/characters.js');
         const directories = {
             root: tempDir,
@@ -54,7 +53,7 @@ describe('character import', () => {
             directoriesByHandle: () => directories,
         });
         const app = express();
-        app.use(multer({ dest: path.join(tempDir, 'uploads') }).single('avatar'));
+        app.set('uploadsPath', path.join(tempDir, 'uploads'));
         app.use((req, _res, next) => {
             req.user = {
                 profile: { handle: 'test-user' },
