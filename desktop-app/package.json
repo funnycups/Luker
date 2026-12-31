@@ -42,6 +42,7 @@
       "media-permission.js",
       "native-health.js",
       "startup-config.js",
+      "update-download.js",
       "window-behaviour.js",
       "preload.js",
       "loading.html",

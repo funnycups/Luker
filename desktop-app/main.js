@@ -43,6 +43,12 @@ import {
     updateConfigPort,
 } from './startup-config.js';
 import {
+    buildPartialDownloadPath,
+    resolveAllowedTestUpdateOrigin,
+    resolveUpdateFileName,
+    validateInitialUpdateUrl,
+} from './update-download.js';
+import {
     hidesOnClose,
     usesTray,
     trayIconFilename,
@@ -171,26 +177,6 @@ const UPDATE_PROGRESS_CHANNEL = 'luker:update-progress';
 
 const updatesDirectory = path.join(userData, 'updates');
 
-// The renderer can only name the asset; the main process fetches it over the
-// network and writes it under the data root. Streamed through a counting
-// transform so the renderer sees `{ received, total }` while it downloads.
-async function downloadUpdate(url, destination, onProgress) {
-    const response = await net.fetch(url);
-    if (!response.ok) {
-        throw new Error(`The update download failed (HTTP ${response.status}).`);
-    }
-    const total = Number(response.headers.get('content-length')) || 0;
-    let received = 0;
-    const counter = new Transform({
-        transform(chunk, _encoding, callback) {
-            received += chunk.length;
-            onProgress(received, total);
-            callback(null, chunk);
-        },
-    });
-    await pipeline(Readable.fromWeb(response.body), counter, fs.createWriteStream(destination));
-}
-
 // The renderer cannot read the filesystem, so the shell resolves how it was
 // installed once at startup and hands that answer over on request.
 const installFlavour = detectInstallFlavour({
@@ -260,27 +246,31 @@ ipcMain.handle('luker:consume-pending-renderer-exit', (event) => {
 ipcMain.handle('luker:install-update', async (event, payload) => {
     assertAppFrame(event, 'The update download');
 
-    const rawUrl = String(payload?.url || '');
-    const updateUrl = new URL(rawUrl);
-    if (updateUrl.protocol !== 'http:' && updateUrl.protocol !== 'https:') {
-        throw new Error(`Refusing to download an update from a non-HTTP URL: ${rawUrl}`);
-    }
-
-    const name = path.basename(String(payload?.name || ''));
-    if (!name || name === '.' || name === '..') {
-        throw new Error(`The update download has no usable file name: ${String(payload?.name || '')}`);
-    }
+    const allowedTestOrigin = resolveAllowedTestUpdateOrigin(process.env);
+    const updateUrl = validateInitialUpdateUrl(payload?.url, { allowedTestOrigin });
+    const name = resolveUpdateFileName(updateUrl, payload?.name);
 
     fs.mkdirSync(updatesDirectory, { recursive: true });
     const finalPath = path.join(updatesDirectory, name);
-    const partialPath = `${finalPath}.part`;
+    const partialPath = buildPartialDownloadPath(finalPath);
 
     try {
-        await downloadUpdate(updateUrl.href, partialPath, (received, total) => {
-            if (!event.sender.isDestroyed()) {
-                event.sender.send(UPDATE_PROGRESS_CHANNEL, { received, total });
-            }
+        const response = await net.fetch(updateUrl.href);
+        if (!response.ok || !response.body) {
+            throw new Error(`The update download failed (HTTP ${response.status}).`);
+        }
+        const total = Number(response.headers.get('content-length')) || 0;
+        let received = 0;
+        const counter = new Transform({
+            transform(chunk, _encoding, callback) {
+                received += chunk.length;
+                if (!event.sender.isDestroyed()) {
+                    event.sender.send(UPDATE_PROGRESS_CHANNEL, { received, total });
+                }
+                callback(null, chunk);
+            },
         });
+        await pipeline(Readable.fromWeb(response.body), counter, fs.createWriteStream(partialPath));
         fs.renameSync(partialPath, finalPath);
     } catch (error) {
         fs.rmSync(partialPath, { force: true });
