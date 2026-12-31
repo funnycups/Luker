@@ -1,27 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach } from '@jest/globals';
 import { isOpenAIConnectionPresetField, settingsToUpdate } from '../../public/scripts/lib/openai-preset-fields.js';
 import { CC_COMMANDS, normalizeConnectionProfile } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import { createProfileResolver } from '../../public/scripts/extensions/connection-manager/profile-resolver-core.js';
 import * as registry from '../../public/scripts/lib/connection-field-registry.js';
 
 const extensionSettings = { connectionManager: { profiles: [] } };
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    CONNECT_API_MAP: {},
-}));
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: extensionSettings,
-}));
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    proxies: [],
-}));
-jest.unstable_mockModule('../../public/scripts/custom-providers.js', () => ({
-    getProfileCustomConnection: () => null,
-}));
-
-const { resolveChatCompletionRequestProfile } = await import(
-    '../../public/scripts/extensions/connection-manager/profile-resolver.js'
-);
+const { resolveChatCompletionRequestProfile } = createProfileResolver({
+    getConnectionManagerSettings: () => extensionSettings.connectionManager,
+    getConnectApiMap: () => ({}),
+    getProxies: () => [],
+});
 
 const ISOLATED_PROVIDER_PROFILE_KEYS = [
     'vertexai-auth-mode',

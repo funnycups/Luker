@@ -1,238 +1,32 @@
 import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from '../../popup.js';
 import { t } from '../../i18n.js';
+import {
+    REDOS_PROMPT_ACTIONS,
+    REGEX_AI_FIX_SCRIPT_EVENT,
+    REGEX_ALLOW_SLOW_SCRIPT_EVENT,
+    REGEX_HARD_THRESHOLD_MS,
+    REGEX_OPEN_SCRIPT_EVENT,
+    createRedosReporter,
+} from './redos-reporter-core.js';
 
-/**
- * Threshold in milliseconds for declaring a single regex execution catastrophic.
- * Anything longer than this on one script is treated as ReDoS-suspect and the script
- * is paused for the rest of the session.
- */
-export const REGEX_HARD_THRESHOLD_MS = 500;
+export {
+    REDOS_PROMPT_ACTIONS,
+    REGEX_AI_FIX_SCRIPT_EVENT,
+    REGEX_ALLOW_SLOW_SCRIPT_EVENT,
+    REGEX_HARD_THRESHOLD_MS,
+    REGEX_OPEN_SCRIPT_EVENT,
+    createRedosReporter,
+};
 
-/**
- * Maximum length of the pattern preview shown in the popup, in characters.
- */
+// downstream-limit(ui-layout): bounds inline popup preview height before expanding AI diagnosis drawer
 const PATTERN_PREVIEW_MAX = 200;
 
-/** @type {Set<string>} Script ids paused for the rest of this session. */
-const pausedScripts = new Set();
-
-/** @type {Set<string>} Script ids whose popup has already been shown this session. */
-const popupShownScripts = new Set();
-
-/**
- * Session cache of script ids the user has explicitly opted into running slowly.
- * The authoritative decision is persisted on the script itself (`allowSlow`); this
- * set keeps the decision effective immediately, before the persistence round-trip
- * completes, and covers runtime scripts that have no persisted storage.
- *
- * @type {Set<string>}
- */
-const userAllowedSlowScripts = new Set();
-
-/**
- * @typedef {object} RegexScriptStats
- * @property {number} hits
- * @property {number} totalMs
- * @property {number} peakMs
- * @property {string} name
- * @property {string} pattern
- * @property {string} lastSample
- */
-
-/** @type {Map<string, RegexScriptStats>} */
-const stats = new Map();
-
-/** @type {string[]} Queue of script ids waiting for popup display. */
-const popupQueue = [];
-let popupQueueProcessing = false;
-
-/**
- * Event dispatched when the user clicks "Edit" inside the slow-script popup.
- * The regex extension's `index.js` listens for this on `window` and navigates
- * to the regex editor for the given script id.
- */
-export const REGEX_OPEN_SCRIPT_EVENT = 'luker:regex:open-script';
-
-/**
- * Event dispatched when the user clicks "Allow anyway" inside the slow-script popup.
- * The regex extension's `index.js` listens for this on `window`, persists the
- * decision on the regex script itself, and re-renders the chat so the script
- * applies to the current message immediately.
- */
-export const REGEX_ALLOW_SLOW_SCRIPT_EVENT = 'luker:regex:allow-slow-script';
-
-/**
- * 在慢正则弹窗点击「AI 诊断修复」时派发的事件；携带原弹窗挂载容器与样本，支持在原弹窗内就地展开。
- */
-export const REGEX_AI_FIX_SCRIPT_EVENT = 'luker:regex:ai-fix-script';
-
-/**
- * @param {string|null|undefined} scriptId
- * @returns {boolean}
- */
-export function isRegexScriptPaused(scriptId) {
-    if (!scriptId) return false;
-    return pausedScripts.has(String(scriptId));
-}
-
-/**
- * @param {string|null|undefined} scriptId
- * @returns {void}
- */
-export function pauseRegexScript(scriptId) {
-    if (!scriptId) return;
-    pausedScripts.add(String(scriptId));
-}
-
-/**
- * @param {string|null|undefined} scriptId
- * @returns {boolean} true if the script was paused before
- */
-export function unpauseRegexScript(scriptId) {
-    if (!scriptId) return false;
-    return pausedScripts.delete(String(scriptId));
-}
-
-/**
- * Clears all session state for the given script id: pause, popup-shown flag,
- * user-accepted-slow cache, and stats. Call this when a script is edited and
- * saved, since the stored pattern may have changed and the previous evaluation
- * no longer applies. The persisted `allowSlow` decision lives on the script
- * itself and is intentionally not touched here; it is cleared only when the
- * script is deleted.
- *
- * @param {string|null|undefined} scriptId
- * @returns {void}
- */
-export function resetRegexScriptState(scriptId) {
-    if (!scriptId) return;
-    const id = String(scriptId);
-    pausedScripts.delete(id);
-    popupShownScripts.delete(id);
-    userAllowedSlowScripts.delete(id);
-    stats.delete(id);
-}
-
-/**
- * Clears session detection state for every script. Called when performance
- * detection is turned off so scripts paused by an earlier execution can run
- * again and pending warnings do not surface.
- *
- * @returns {void}
- */
-export function resetAllRegexScriptState() {
-    pausedScripts.clear();
-    popupShownScripts.clear();
-    stats.clear();
-    popupQueue.length = 0;
-}
-
-/**
- * @param {string|null|undefined} scriptId
- * @returns {RegexScriptStats|undefined}
- */
-export function getRegexScriptStats(scriptId) {
-    if (!scriptId) return undefined;
-    return stats.get(String(scriptId));
-}
-
-/**
- * Returns cloned summary statistics for every recorded regex script, omitting
- * raw message samples so performance reports stay compact.
- *
- * @returns {Array<{ id: string, name: string, hits: number, totalMs: number, peakMs: number, pattern: string }>}
- */
-export function getAllRegexScriptStats() {
-    return Array.from(stats.entries()).map(([id, entry]) => ({
-        id,
-        name: entry.name,
-        hits: entry.hits,
-        totalMs: entry.totalMs,
-        peakMs: entry.peakMs,
-        pattern: entry.pattern,
-    }));
-}
-
-/**
- * Records a single regex execution. If the elapsed time crosses the hard threshold,
- * the script is auto-paused and the user is notified via popup (once per session).
- *
- * @param {{id?:string, scriptName?:string, findRegex?:string, allowSlow?:boolean}|null|undefined} script
- * @param {number} elapsedMs
- * @param {string} [sampleText=''] Retained by reference only when execution reaches REGEX_HARD_THRESHOLD_MS
- * @returns {void}
- */
-export function recordRegexExecution(script, elapsedMs, sampleText = '') {
-    if (!script || !script.id) return;
-    const id = String(script.id);
-    let entry = stats.get(id);
-    if (!entry) {
-        entry = { hits: 0, totalMs: 0, peakMs: 0, name: '', pattern: '', lastSample: '' };
-        stats.set(id, entry);
-    }
-    entry.hits += 1;
-    entry.totalMs += elapsedMs;
-    if (elapsedMs > entry.peakMs) entry.peakMs = elapsedMs;
-    if (script.scriptName) entry.name = String(script.scriptName);
-    if (script.findRegex) entry.pattern = String(script.findRegex);
-    if (elapsedMs >= REGEX_HARD_THRESHOLD_MS && typeof sampleText === 'string' && sampleText.length > 0) {
-        entry.lastSample = sampleText;
-    }
-
-    if (elapsedMs >= REGEX_HARD_THRESHOLD_MS && !pausedScripts.has(id)) {
-        if (script.allowSlow || userAllowedSlowScripts.has(id)) {
-            // The user has explicitly accepted that this script is slow. Track
-            // stats but do not auto-pause and do not surface a popup.
-            return;
-        }
-        pausedScripts.add(id);
-        console.warn('[Regex] Pausing script due to slow execution', {
-            id,
-            name: entry.name,
-            elapsedMs: Math.round(elapsedMs),
-            peakMs: Math.round(entry.peakMs),
-            totalMs: Math.round(entry.totalMs),
-            hits: entry.hits,
-        });
-        if (!popupShownScripts.has(id)) {
-            popupShownScripts.add(id);
-            queuePopup(id);
-        }
-    }
-}
-
 /**
  * @param {string} scriptId
+ * @param {import('./redos-reporter-core.js').RegexScriptStats} entry
+ * @returns {Promise<'dismiss'|'allow'|'edit'>}
  */
-function queuePopup(scriptId) {
-    popupQueue.push(scriptId);
-    if (popupQueueProcessing) return;
-    popupQueueProcessing = true;
-    setTimeout(processPopupQueue, 0);
-}
-
-async function processPopupQueue() {
-    try {
-        while (popupQueue.length > 0) {
-            const id = popupQueue.shift();
-            try {
-                await showRegexSlowPopup(id);
-            } catch (error) {
-                console.warn('[Regex] Failed to show slow-script popup', { id, error });
-            }
-        }
-    } finally {
-        popupQueueProcessing = false;
-    }
-}
-
-/**
- * @param {string} scriptId
- */
-async function showRegexSlowPopup(scriptId) {
-    const entry = stats.get(scriptId);
-    if (!entry) return;
-
+async function showRegexSlowPopup(scriptId, entry) {
     const peakMs = Math.round(entry.peakMs);
     const totalMs = Math.round(entry.totalMs);
     const truncatedPattern = truncatePattern(entry.pattern, PATTERN_PREVIEW_MAX);
@@ -266,7 +60,6 @@ async function showRegexSlowPopup(scriptId) {
         if (popup.dlg) {
             popup.dlg.classList.add('regex-ai-fix-dialog--expanded', 'regex-ai-fix-dialog--unified-footer');
         }
-        // 展开后隐藏重复的触发按钮与「编辑」按钮（统一吸底栏内提供送入编辑器与主动作）
         const triggerBtn = popup.buttonControls?.querySelector('.regex-redos-ai-trigger-btn');
         if (triggerBtn instanceof HTMLElement) {
             triggerBtn.classList.add('displayNone');
@@ -275,12 +68,10 @@ async function showRegexSlowPopup(scriptId) {
         if (editBtn instanceof HTMLElement) {
             editBtn.classList.add('displayNone');
         }
-        // 弱化「始终允许」并打标便于吸底栏统一排序
         const allowSlowBtn = popup.buttonControls?.querySelector(`[data-result="${POPUP_RESULT.CUSTOM1}"]`);
         if (allowSlowBtn instanceof HTMLElement) {
             allowSlowBtn.classList.add('regex-ai-fix__allow-slow-btn');
         }
-        // 将原生「知道了」降级为中性「关闭」，取消蓝色/红色默认主按钮高亮，避免与「应用并重载」抢焦点
         const okBtn = popup.okButton || popup.buttonControls?.querySelector('.popup-button-ok');
         if (okBtn instanceof HTMLElement) {
             okBtn.classList.remove('menu_button_default');
@@ -387,52 +178,20 @@ async function showRegexSlowPopup(scriptId) {
     });
 
     if (result === POPUP_RESULT.CUSTOM1) {
-        // The user explicitly accepted the slow execution. Cache the decision for
-        // this session and ask the regex extension to persist it on the script
-        // itself and re-render the chat so it applies right away.
-        userAllowedSlowScripts.add(scriptId);
-        unpauseRegexScript(scriptId);
-        console.info('[Regex] Script re-enabled by user (will not auto-pause again)', { id: scriptId, name: displayName });
-        setTimeout(() => {
-            try {
-                window.dispatchEvent(new CustomEvent(REGEX_ALLOW_SLOW_SCRIPT_EVENT, {
-                    detail: { id: scriptId },
-                }));
-            } catch (error) {
-                console.warn('[Regex] Failed to dispatch allow-slow event', { id: scriptId, error });
-            }
-        }, 0);
-    } else if (result === POPUP_RESULT.CUSTOM2) {
-        // Defer to next tick so the current popup fully closes before the editor opens
-        setTimeout(() => {
-            try {
-                window.dispatchEvent(new CustomEvent(REGEX_OPEN_SCRIPT_EVENT, {
-                    detail: { id: scriptId },
-                }));
-            } catch (error) {
-                console.warn('[Regex] Failed to dispatch open-script event', { id: scriptId, error });
-            }
-        }, 0);
+        return REDOS_PROMPT_ACTIONS.ALLOW;
     }
+    if (result === POPUP_RESULT.CUSTOM2) {
+        return REDOS_PROMPT_ACTIONS.EDIT;
+    }
+    return REDOS_PROMPT_ACTIONS.DISMISS;
 }
 
-/**
- * @param {string} pat
- * @param {number} max
- * @returns {string}
- */
 function truncatePattern(pat, max) {
     if (!pat) return '';
     if (pat.length <= max) return pat;
     return pat.slice(0, max);
 }
 
-/**
- * Builds the popup body using DOM APIs (textContent only) to avoid any HTML injection.
- *
- * @param {{name:string, peakMs:number, totalMs:number, hits:number, truncatedPattern:string, wasTruncated:boolean}} params
- * @returns {{ container: HTMLElement, aiSlot: HTMLElement }}
- */
 function buildPopupContent({ name, peakMs, totalMs, hits, truncatedPattern, wasTruncated }) {
     const container = document.createElement('div');
     container.classList.add('regex-redos-warn');
@@ -496,3 +255,28 @@ function buildPopupContent({ name, peakMs, totalMs, hits, truncatedPattern, wasT
 
     return { container, aiSlot };
 }
+
+const defaultReporter = createRedosReporter({
+    showSlowScriptPrompt: showRegexSlowPopup,
+    onAllowSlowScript: (detail) => {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent(REGEX_ALLOW_SLOW_SCRIPT_EVENT, { detail }));
+        }
+    },
+    onOpenScript: (detail) => {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent(REGEX_OPEN_SCRIPT_EVENT, { detail }));
+        }
+    },
+});
+
+export const {
+    isRegexScriptPaused,
+    pauseRegexScript,
+    unpauseRegexScript,
+    resetRegexScriptState,
+    resetAllRegexScriptState,
+    getRegexScriptStats,
+    getAllRegexScriptStats,
+    recordRegexExecution,
+} = defaultReporter;

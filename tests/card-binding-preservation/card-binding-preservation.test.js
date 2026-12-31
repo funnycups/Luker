@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { jest } from '@jest/globals';
+import { beforeEach, expect, jest, test } from '@jest/globals';
+import {
+    buildConflictCustomInputs,
+    buildConflictRowsHtml,
+    createCardBindingPreservationEngine,
+} from '../../public/scripts/character/card-binding-preservation-core.js';
 
 const mockReadBound = jest.fn();
 const mockWriteBound = jest.fn(async () => {});
@@ -9,57 +14,15 @@ const mockReadPersonas = jest.fn();
 const mockWritePersonas = jest.fn(async () => {});
 const mockMaybeApply = jest.fn(async () => {});
 
-let lastPopup = null;
-const mockPopupShow = jest.fn(async () => 1);
-
-jest.unstable_mockModule('/scripts/character/presets.js', () => ({
-    readCharacterBoundStateRaw: mockReadBound,
-    writeCharacterBoundStateById: mockWriteBound,
-}));
-jest.unstable_mockModule('/scripts/personas.js', () => ({
-    getDedicatedPersonaEntriesFromCharacter: mockReadPersonas,
-    setCharacterDedicatedPersonaEntries: mockWritePersonas,
-}));
-jest.unstable_mockModule('/scripts/openai.js', () => ({
-    maybeApplyCharacterBoundPreset: mockMaybeApply,
-}));
-jest.unstable_mockModule('/scripts/st-context.js', () => ({
-    getContext: () => mockContext,
-}));
-jest.unstable_mockModule('/scripts/i18n.js', () => ({
-    t: (strings, ...values) => strings.reduce(
-        (acc, part, index) => acc + part + (values[index] !== undefined ? String(values[index]) : ''),
-        '',
-    ),
-}));
-jest.unstable_mockModule('/scripts/popup.js', () => ({
-    POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: null },
-    POPUP_TYPE: { CONFIRM: 2 },
-    Popup: class {
-        constructor(content, type, value, options) {
-            lastPopup = this;
-            this.content = content;
-            this.options = options || {};
-            this.inputResults = new Map(
-                (this.options.customInputs || []).map(input => [input.id, input.defaultState === true]),
-            );
-        }
-        async show() {
-            return mockPopupShow(this);
-        }
-    },
-    PopupUtils: { BuildTextWithHeader: (header, text) => `${header}\n${text ?? ''}` },
-}));
-
+let lastDialog = null;
+const mockPromptConflictChoices = jest.fn();
 const mockContext = { characters: [{ avatar: 'old.png', data: { extensions: {} } }] };
 
-const {
-    registerCardBindingSlot,
-    listCardBindingSlots,
-    computeCardBindingPreservation,
-    applyCardBindingPreservation,
-    handlePostReplaceBindings,
-} = await import('/scripts/character/card-binding-preservation.js');
+let registerCardBindingSlot;
+let listCardBindingSlots;
+let computeCardBindingPreservation;
+let applyCardBindingPreservation;
+let handlePostReplaceBindings;
 
 const makeSlot = (id, overrides = {}) => ({
     id,
@@ -77,8 +40,33 @@ beforeEach(() => {
     mockReadPersonas.mockReset().mockReturnValue([]);
     mockWritePersonas.mockReset().mockResolvedValue(undefined);
     mockMaybeApply.mockReset().mockResolvedValue(undefined);
-    mockPopupShow.mockReset().mockResolvedValue(1);
-    lastPopup = null;
+    lastDialog = null;
+    mockPromptConflictChoices.mockReset().mockImplementation(async (conflicts) => {
+        const customInputs = buildConflictCustomInputs(conflicts);
+        const inputResults = new Map(customInputs.map(input => [input.id, input.defaultState === true]));
+        lastDialog = {
+            html: buildConflictRowsHtml(conflicts),
+            customInputs,
+            inputResults,
+        };
+        return conflicts.filter(conflict => Boolean(inputResults.get(`card-binding-keep-${conflict.slotId}`)));
+    });
+
+    ({
+        registerCardBindingSlot,
+        listCardBindingSlots,
+        computeCardBindingPreservation,
+        applyCardBindingPreservation,
+        handlePostReplaceBindings,
+    } = createCardBindingPreservationEngine({
+        getContext: () => mockContext,
+        promptConflictChoices: mockPromptConflictChoices,
+        readCharacterBoundStateRaw: mockReadBound,
+        writeCharacterBoundStateById: mockWriteBound,
+        getDedicatedPersonaEntriesFromCharacter: mockReadPersonas,
+        setCharacterDedicatedPersonaEntries: mockWritePersonas,
+        maybeApplyCharacterBoundPreset: mockMaybeApply,
+    }));
 });
 
 test('core registers the bound-presets and dedicated-personas slots', () => {
@@ -166,10 +154,12 @@ test('compute ignores bindings only the new card has', () => {
 });
 
 test('compute survives a throwing slot read', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     registerCardBindingSlot(makeSlot('t-throw', { read: () => { throw new Error('boom'); } }));
     registerCardBindingSlot(makeSlot('t-after-throw', { read: ch => ch?.mine, isPresent: Boolean }));
     const result = computeCardBindingPreservation({ mine: { a: 1 } }, {});
     expect(result.silent.filter(entry => entry.slotId === 't-after-throw')).toHaveLength(1);
+    warn.mockRestore();
 });
 
 test('compute skips a slot whose isPresent throws and still processes healthy slots', () => {
@@ -245,7 +235,7 @@ test('handle silently writes missed bindings without a dialog and refreshes the 
     });
     expect(mockWriteBound).toHaveBeenCalledWith(0, expect.objectContaining({ defaultPresetName: 'Kept' }));
     expect(mockMaybeApply).toHaveBeenCalledTimes(1);
-    expect(lastPopup).toBeNull();
+    expect(lastDialog).toBeNull();
     expect(result).toEqual({ wrotePresets: true });
 });
 
@@ -256,10 +246,17 @@ test('handle asks per category on conflicts and honors unchecked rows', async ()
     mockReadPersonas.mockImplementation(ch => ch?.isOld
         ? [{ avatar: 'local.png', name: 'Local' }]
         : [{ avatar: 'incoming.png', name: 'Incoming' }]);
-    mockPopupShow.mockImplementation(async (popup) => {
-        popup.inputResults.set('card-binding-keep-bound-presets', false);
-        popup.inputResults.set('card-binding-keep-dedicated-personas', true);
-        return 1;
+    mockPromptConflictChoices.mockImplementation(async (conflicts) => {
+        const customInputs = buildConflictCustomInputs(conflicts);
+        const inputResults = new Map(customInputs.map(input => [input.id, input.defaultState === true]));
+        inputResults.set('card-binding-keep-bound-presets', false);
+        inputResults.set('card-binding-keep-dedicated-personas', true);
+        lastDialog = {
+            html: buildConflictRowsHtml(conflicts),
+            customInputs,
+            inputResults,
+        };
+        return conflicts.filter(conflict => Boolean(inputResults.get(`card-binding-keep-${conflict.slotId}`)));
     });
     await handlePostReplaceBindings({
         context: mockContext,
@@ -267,7 +264,7 @@ test('handle asks per category on conflicts and honors unchecked rows', async ()
         previousCharacter: { isOld: true },
         newCharacter: { isOld: false },
     });
-    expect(lastPopup).not.toBeNull();
+    expect(lastDialog).not.toBeNull();
     expect(mockWriteBound).not.toHaveBeenCalled();
     expect(mockWritePersonas).toHaveBeenCalledTimes(1);
     expect(mockWritePersonas).toHaveBeenCalledWith(

@@ -1,15 +1,8 @@
-/**
- * @jest-environment jsdom
- */
 import { expect, test } from '@jest/globals';
 import {
     messageFingerprint, getLastAssistantMessage, buildJobKey, createIllustrationPipeline,
 } from '../public/scripts/extensions/stable-diffusion/illustration/pipeline.js';
 import { getFailedIllustrationRecords } from '../public/scripts/extensions/stable-diffusion/illustration/records.js';
-
-// The jsdom environment used by this suite predates the platform clone helper
-// the illustration modules call; the values cloned here are plain data.
-globalThis.structuredClone ??= value => JSON.parse(JSON.stringify(value));
 
 const SETTINGS = {
     enabled: true,

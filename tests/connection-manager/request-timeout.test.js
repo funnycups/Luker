@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, test, expect } from '@jest/globals';
+import { test, expect } from '@jest/globals';
+import {
+    clampRequestTimeout,
+    createRequestTimeoutResolver,
+    getProfileRequestTimeoutMs,
+} from '../../public/scripts/extensions/connection-manager/request-timeout-core.js';
 
 const settings = { connectionManager: { profiles: [] } };
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({ extension_settings: settings }));
-
-const { clampRequestTimeout, getProfileRequestTimeoutMs, getRequestTimeoutMs } =
-    await import('../../public/scripts/extensions/connection-manager/request-timeout.js');
+const getRequestTimeoutMs = createRequestTimeoutResolver(() => settings.connectionManager);
 
 test('clampRequestTimeout accepts positive seconds and disables everything else', () => {
     expect(clampRequestTimeout(2)).toBe(2);

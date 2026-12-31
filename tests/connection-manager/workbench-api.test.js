@@ -1,36 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { CC_PROFILE_DEFAULTS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import { createProfileResolver } from '../../public/scripts/extensions/connection-manager/profile-resolver-core.js';
+import { createConnectionManagerWorkbenchApi, serializePublicProfile } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
 import { validateCustomSnapshot } from '../../public/scripts/custom-connection.js';
 import { getProfileCustomConnection } from '../../public/scripts/custom-providers.js';
 import { loadResourceBootstrap, resetResourceReads } from '../../public/scripts/resource-read.js';
 
 const mockExtensionSettings = { connectionManager: { profiles: [] } };
-jest.unstable_mockModule('../../public/script.js', () => ({
-    CONNECT_API_MAP: {
+const { resolveChatCompletionRequestProfile } = createProfileResolver({
+    getConnectionManagerSettings: () => mockExtensionSettings.connectionManager,
+    getConnectApiMap: () => ({
         openai: { selected: 'openai', type: 'openai' },
         custom: { selected: 'openai', type: 'custom' },
         deepseek: { selected: 'openai', type: 'deepseek' },
-    },
-}));
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: mockExtensionSettings,
-}));
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    chat_completion_sources: {
-        CUSTOM: 'custom',
-        DEEPSEEK: 'deepseek',
-        OPENAI: 'openai',
-    },
-    proxies: [],
-}));
-
-const { createConnectionManagerWorkbenchApi, serializePublicProfile } = await import(
-    '../../public/scripts/extensions/connection-manager/workbench-api.js'
-);
-const { resolveChatCompletionRequestProfile } = await import(
-    '../../public/scripts/extensions/connection-manager/profile-resolver.js'
-);
+    }),
+    getProxies: () => [],
+    getProfileCustomConnection,
+});
 
 function createHarness(overrides = {}) {
     const state = {

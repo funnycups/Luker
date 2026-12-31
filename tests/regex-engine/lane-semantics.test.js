@@ -22,15 +22,9 @@
  *     (!isMarkdown && !isPrompt && !isPluginInput && !isPluginOutput).
  */
 
-import { describe, test, expect, beforeAll, jest } from '@jest/globals';
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    characters: {},
-    saveSettingsDebounced: () => {},
-    substituteParams: (s) => s,
-    substituteParamsExtended: (s) => s,
-    this_chid: null,
-}));
+import { describe, test, expect, jest } from '@jest/globals';
+import { createRegexEngine } from '../../public/scripts/extensions/regex/engine-core.js';
+import { regexFromString } from '../../public/scripts/lib/regex-from-string.js';
 
 const extensionSettings = {
     disabledExtensions: [],
@@ -191,46 +185,29 @@ const extensionSettings = {
     ],
 };
 
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: extensionSettings,
-    writeExtensionField: () => {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({ t: (s) => s }));
-jest.unstable_mockModule('../../public/scripts/preset-manager.js', () => ({ getPresetManager: () => null }));
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-    regexFromString: (input) => {
-        if (typeof input !== 'string') return null;
-        const m = input.match(/\/(.+)\/([gimsuy]*)/s);
-        return m ? new RegExp(m[1], m[2]) : new RegExp(input);
-    },
-}));
-jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    callGenericPopup: () => Promise.resolve(false),
-    POPUP_RESULT: { AFFIRMATIVE: 1 },
-    POPUP_TYPE: { CONFIRM: 1 },
-}));
 const recordRegexExecution = jest.fn();
 
-jest.unstable_mockModule('../../public/scripts/extensions/regex/redos-reporter.js', () => ({
+const {
+    getRegexedString,
+    getPluginLanes,
+    omitLegacyPluginScope,
+    normalizePluginScriptRecord,
+    registerRegexProvider,
+    unregisterRegexProvider,
+    registerManagedRegexProvider,
+} = createRegexEngine({
+    getCharacters: () => ({}),
+    getThisChid: () => null,
+    getExtensionSettings: () => extensionSettings,
+    saveSettingsDebounced: () => {},
+    substituteParams: (s) => s,
+    substituteParamsExtended: (s) => s,
+    writeExtensionField: () => {},
+    getPresetManager: () => null,
+    regexFromString,
     isRegexScriptPaused: () => false,
     recordRegexExecution,
     resetRegexScriptState: () => {},
-    resetAllRegexScriptState: () => {},
-}));
-
-let getRegexedString, getPluginLanes, omitLegacyPluginScope, normalizePluginScriptRecord, registerRegexProvider, unregisterRegexProvider, registerManagedRegexProvider;
-
-beforeAll(async () => {
-    ({
-        getRegexedString,
-        getPluginLanes,
-        omitLegacyPluginScope,
-        normalizePluginScriptRecord,
-        registerRegexProvider,
-        unregisterRegexProvider,
-        registerManagedRegexProvider,
-    } = await import('../../public/scripts/extensions/regex/engine.js'));
 });
 
 // placement 1 = USER_INPUT

@@ -1,9 +1,11 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
+import { readResourceText, resetResourceReads } from '../../public/scripts/resource-read.js';
+import { resetAllRuntimeStores, setIsSendPress, setStreamingProcessor } from '../../public/scripts/state/index.js';
+import { createSyncSourceWithDeps } from '../../public/scripts/sync/source-controller.js';
+import { createSyncStatusController } from '../../public/scripts/sync/status-controller.js';
 
 const scriptMocks = {
     characters: [],
@@ -28,37 +30,34 @@ const groupMocks = {
     selected_group: null,
 };
 
-jest.unstable_mockModule('../../public/script.js', () => scriptMocks);
-jest.unstable_mockModule('../../public/scripts/group-chats.js', () => groupMocks);
-
-let createSyncSource;
-let checkSyncStatusNow;
-let createPreviewCache;
-let invalidateAndRehydrateAfterSyncWrite;
-let readStatus;
-let resetLiveReconcileSeqTracking;
-let submitConflictChoices;
-let readResourceText;
-let resetResourceReads;
-let loadCharacterResource;
-let resetAllRuntimeStores;
-let setIsSendPress;
-let setStreamingProcessor;
-
-beforeAll(async () => {
-    ({ createSyncSource } = await import('../../public/scripts/data-window-sync.js'));
-    ({
-        checkSyncStatusNow,
-        createPreviewCache,
-        invalidateAndRehydrateAfterSyncWrite,
-        readStatus,
-        resetLiveReconcileSeqTracking,
-        submitConflictChoices,
-    } = await import('../../public/scripts/sync-status.js'));
-    ({ readResourceText, resetResourceReads } = await import('../../public/scripts/resource-read.js'));
-    ({ loadCharacterResource } = await import('../../public/scripts/character/resource-read.js'));
-    ({ resetAllRuntimeStores, setIsSendPress, setStreamingProcessor } = await import('../../public/scripts/state/index.js'));
+const statusController = createSyncStatusController({
+    getRequestHeaders: scriptMocks.getRequestHeaders,
+    getSettings: scriptMocks.getSettings,
+    syncAfterBatchLorebooksMutated: scriptMocks.syncAfterBatchLorebooksMutated,
+    getCharacters: scriptMocks.getCharacters,
+    getCharactersList: () => scriptMocks.characters,
+    confirmChatSwitchGuard: scriptMocks.confirmChatSwitchGuard,
+    selectCharacterById: scriptMocks.selectCharacterById,
+    openCharacterChat: scriptMocks.openCharacterChat,
+    getThisChid: () => scriptMocks.this_chid,
+    reloadCurrentChat: scriptMocks.reloadCurrentChat,
+    invalidateChatStateCache: scriptMocks.invalidateChatStateCache,
+    invalidatePresetStateCache: scriptMocks.invalidatePresetStateCache,
+    getGroups: groupMocks.getGroups,
+    getGroupsList: () => groupMocks.groups,
+    getSelectedGroup: () => groupMocks.selected_group,
+    openGroupById: groupMocks.openGroupById,
+    openGroupChat: groupMocks.openGroupChat,
 });
+
+const {
+    checkSyncStatusNow,
+    createPreviewCache,
+    invalidateAndRehydrateAfterSyncWrite,
+    readStatus,
+    resetLiveReconcileSeqTracking,
+    submitConflictChoices,
+} = statusController;
 
 function jsonResponse(body, { status = 200 } = {}) {
     return {
@@ -99,7 +98,10 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         const state = {
             backends: [{ id: 'peer-1', kind: 'lan', label: 'Peer 1', categories }],
         };
-        return createSyncSource(state, () => {});
+        return createSyncSourceWithDeps(state, () => {}, {
+            getRequestHeaders: scriptMocks.getRequestHeaders,
+            statusController,
+        });
     }
 
     function createPendingReadFetch(extraHandler) {
@@ -151,6 +153,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
     }
 
     test('syncNow invalidates ETag reads and rehydrates settings, characters, and active chat on fast-forward merge', async () => {
+        expect(globalThis.document).toBeUndefined();
         const { fetchImpl, apiReadStarted, charReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/backends/peer-1/sync') {
                 return jsonResponse({
@@ -351,14 +354,12 @@ describe('sync workspace write cache invalidation and rehydration', () => {
             throw new Error(`Unexpected fetch: ${url}`);
         });
 
-        // Initial baseline at seq=5 must NOT trigger startup rehydration.
         await readStatus();
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
         expect(scriptMocks.getCharacters).not.toHaveBeenCalled();
         expect(groupMocks.getGroups).not.toHaveBeenCalled();
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
 
-        // Single increment (+1) for settings only rehydrates settings.
         currentStatus = {
             ...currentStatus,
             liveReconcileSeq: 6,
@@ -370,7 +371,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         expect(groupMocks.getGroups).not.toHaveBeenCalled();
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
 
-        // Multi-step jump (+2) conservatively rehydrates all domains.
         scriptMocks.getSettings.mockClear();
         currentStatus = {
             ...currentStatus,
@@ -383,7 +383,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         expect(groupMocks.getGroups).toHaveBeenCalledTimes(1);
         expect(scriptMocks.reloadCurrentChat).toHaveBeenCalledTimes(1);
 
-        // Server restart lowering seq below baseline re-baselines without rehydrating.
         scriptMocks.getSettings.mockClear();
         scriptMocks.getCharacters.mockClear();
         groupMocks.getGroups.mockClear();
@@ -438,11 +437,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
             throw new Error(`Unexpected fetch: ${route}`);
         });
 
-        // Establish initial baseline at seq=2.
         await readStatus();
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
 
-        // Manual syncNow moves serverSeq to 3 and runs trailing checkSyncStatusNow().
         const source = makeSource(['settings', 'characters', 'chats']);
         await source.syncNow('peer-1');
 
@@ -481,19 +478,16 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         };
         await checkSyncStatusNow();
 
-        // Immediate chat-state and preset-state cache invalidation runs, while full rehydration waits for generation to settle.
         expect(scriptMocks.invalidateChatStateCache).toHaveBeenCalledTimes(1);
         expect(scriptMocks.invalidatePresetStateCache).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
         expect(scriptMocks.syncAfterBatchLorebooksMutated).not.toHaveBeenCalled();
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
 
-        // Clearing is_send_press alone while streamingProcessor is still active keeps rehydration deferred.
         setIsSendPress(false);
         await Promise.resolve();
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
 
-        // Once streamingProcessor settles too, accumulated domains rehydrate automatically.
         setStreamingProcessor(null);
         await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -503,7 +497,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         expect(groupMocks.getGroups).toHaveBeenCalledTimes(1);
         expect(scriptMocks.reloadCurrentChat).toHaveBeenCalledTimes(1);
 
-        // Subsequent poll at the same seq does not rehydrate a second time.
         scriptMocks.getSettings.mockClear();
         scriptMocks.syncAfterBatchLorebooksMutated.mockClear();
         scriptMocks.getCharacters.mockClear();
@@ -656,7 +649,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await expect(pendingWiGet).resolves.toMatchObject({ text: JSON.stringify({ entries: { fresh: true } }) });
         await expect(pendingWiList).resolves.toMatchObject({ text: JSON.stringify({ names: ['FantasyLore'] }) });
 
-        // Unrelated domains stay alive on their original attempt and resolve cleanly.
         expect(attempts(openaiPresetUrl)).toHaveLength(1);
         expect(attempts(chatStateUrl)).toHaveLength(1);
         expect(attempts(settingsUrl)).toHaveLength(1);
@@ -667,7 +659,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await expect(pendingChatState).resolves.toMatchObject({ text: JSON.stringify({ value: {} }) });
         await expect(pendingSettings).resolves.toMatchObject({ text: JSON.stringify({ settings: {} }) });
 
-        // Character resource read was not aborted by worlds-only sync.
         expect(attempts(charFieldsUrl)[0]?.aborted).toBe(false);
         resetResourceReads();
         await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
@@ -717,7 +708,6 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await expect(pendingOpenAiEnv).resolves.toMatchObject({ text: JSON.stringify({ core: { api: 'openai-fresh' } }) });
         await expect(pendingOpenAiList).resolves.toMatchObject({ text: JSON.stringify({ names: ['Default'] }) });
 
-        // Non-openai presets and unrelated domains remain intact on their original attempt.
         expect(attempts(novelEnvUrl)).toHaveLength(1);
         expect(attempts(instructEnvUrl)).toHaveLength(1);
         expect(attempts(wiGetUrl)).toHaveLength(1);

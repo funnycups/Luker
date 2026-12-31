@@ -156,18 +156,130 @@ export function buildIllustrationStripRegexScript({ placement } = {}) {
     };
 }
 
-function removeIllustrationNodeCleanly(node) {
-    const prev = node.previousSibling;
-    const next = node.nextSibling;
-    if (
-        prev?.nodeType === 3
-        && next?.nodeType === 3
-        && /[ \t]$/.test(prev.nodeValue || '')
-        && /^[ \t]/.test(next.nodeValue || '')
-    ) {
-        next.nodeValue = (next.nodeValue || '').slice(1);
+const HTML_ENTITY_DECODES = Object.freeze({
+    '&amp;': '&',
+    '&lt;': '<',
+    '&gt;': '>',
+    '&quot;': '"',
+    '&#39;': '\'',
+    '&apos;': '\'',
+});
+
+function decodeHtmlAttribute(value) {
+    return String(value ?? '').replace(/&(?:amp|lt|gt|quot|#39|apos);/gi, (match) => {
+        const key = match.toLowerCase();
+        return HTML_ENTITY_DECODES[key] ?? match;
+    });
+}
+
+function findTagCloseOffset(source, openOffset) {
+    let quote = '';
+    for (let index = openOffset + 1; index < source.length; index += 1) {
+        const ch = source[index];
+        if (quote) {
+            if (ch === quote) {
+                quote = '';
+            }
+            continue;
+        }
+        if (ch === '"' || ch === '\'') {
+            quote = ch;
+            continue;
+        }
+        if (ch === '>') {
+            return index;
+        }
     }
-    node.remove();
+    return -1;
+}
+
+function extractIllustrationIdAttribute(openTagText) {
+    const attrPattern = /(?:^|[\s/])data-illustration-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+    const match = attrPattern.exec(openTagText);
+    if (!match) {
+        return null;
+    }
+    const rawValue = match[1] ?? match[2] ?? match[3] ?? '';
+    return decodeHtmlAttribute(rawValue);
+}
+
+function isSelfClosingOpenTag(openTagText) {
+    return /\/\s*>$/.test(openTagText);
+}
+
+function findMatchingSpanCloseEnd(source, afterOpenOffset) {
+    let depth = 1;
+    let cursor = afterOpenOffset;
+    while (cursor < source.length) {
+        const lt = source.indexOf('<', cursor);
+        if (lt === -1) {
+            return -1;
+        }
+        const closeMatch = /^<\/span\s*>/i.exec(source.slice(lt));
+        if (closeMatch) {
+            depth -= 1;
+            const endOffset = lt + closeMatch[0].length;
+            if (depth === 0) {
+                return endOffset;
+            }
+            cursor = endOffset;
+            continue;
+        }
+        if (/^<span(?=[\s/>])/i.test(source.slice(lt))) {
+            const gt = findTagCloseOffset(source, lt);
+            if (gt === -1) {
+                return -1;
+            }
+            const innerTag = source.slice(lt, gt + 1);
+            if (!isSelfClosingOpenTag(innerTag)) {
+                depth += 1;
+            }
+            cursor = gt + 1;
+            continue;
+        }
+        cursor = lt + 1;
+    }
+    return -1;
+}
+
+function scanIllustrationTagRanges(source) {
+    const ranges = [];
+    let cursor = 0;
+    while (cursor < source.length) {
+        const lt = source.indexOf('<', cursor);
+        if (lt === -1) {
+            break;
+        }
+        const nameMatch = /^<(img|span)(?=[\s/>])/i.exec(source.slice(lt));
+        if (!nameMatch) {
+            cursor = lt + 1;
+            continue;
+        }
+        const gt = findTagCloseOffset(source, lt);
+        if (gt === -1) {
+            break;
+        }
+        const openTagText = source.slice(lt, gt + 1);
+        const tagName = nameMatch[1].toLowerCase();
+        const illustrationId = extractIllustrationIdAttribute(openTagText);
+        if (illustrationId === null) {
+            cursor = gt + 1;
+            continue;
+        }
+        if (tagName === 'img' || isSelfClosingOpenTag(openTagText)) {
+            ranges.push({ start: lt, end: gt + 1, id: illustrationId });
+            cursor = gt + 1;
+            continue;
+        }
+        const spanEnd = findMatchingSpanCloseEnd(source, gt + 1);
+        if (spanEnd === -1) {
+            cursor = gt + 1;
+            continue;
+        }
+        ranges.push({ start: lt, end: spanEnd, id: illustrationId });
+        cursor = spanEnd;
+    }
+    return ranges;
 }
 
 /**
@@ -189,20 +301,31 @@ export function stripIllustrationMarkup(text) {
  */
 export function stripUnlockedIllustrationMarkup(text, lockedIds = new Set()) {
     const source = String(text ?? '');
-    if (!source.includes(ILLUSTRATION_ATTRIBUTE)) {
+    if (!source.toLowerCase().includes(ILLUSTRATION_ATTRIBUTE)) {
         return source;
     }
     const keepSet = lockedIds instanceof Set ? lockedIds : new Set(lockedIds || []);
-    const template = document.createElement('template');
-    template.innerHTML = source;
-    for (const node of template.content.querySelectorAll(`[${ILLUSTRATION_ATTRIBUTE}]`)) {
-        const id = node.getAttribute(ILLUSTRATION_ATTRIBUTE) || '';
-        if (keepSet.has(id)) {
-            continue;
-        }
-        removeIllustrationNodeCleanly(node);
+    const ranges = scanIllustrationTagRanges(source).filter(range => !keepSet.has(range.id));
+    if (ranges.length === 0) {
+        return source;
     }
-    return template.innerHTML;
+
+    let output = '';
+    let cursor = 0;
+    let endsAfterTextSpace = false;
+    for (const range of ranges) {
+        const beforeSlice = source.slice(cursor, range.start);
+        if (beforeSlice.length > 0) {
+            output += beforeSlice;
+            endsAfterTextSpace = !beforeSlice.endsWith('>') && /[ \t]$/.test(beforeSlice);
+        }
+        cursor = range.end;
+        if (endsAfterTextSpace && /^[ \t]/.test(source.slice(cursor, cursor + 1))) {
+            cursor += 1;
+        }
+    }
+    output += source.slice(cursor);
+    return output;
 }
 
 /**
@@ -215,28 +338,23 @@ export function stripUnlockedIllustrationMarkup(text, lockedIds = new Set()) {
 export function replaceIllustrationMarkup(text, id, html) {
     const source = String(text ?? '');
     const target = String(id || '');
-    if (!source.includes(ILLUSTRATION_ATTRIBUTE) || !target) {
+    if (!source.toLowerCase().includes(ILLUSTRATION_ATTRIBUTE) || !target) {
         return source;
     }
-    const template = document.createElement('template');
-    template.innerHTML = source;
-    const node = template.content.querySelector(`[${ILLUSTRATION_ATTRIBUTE}="${escapeCssAttribute(target)}"]`);
-    if (!node) {
+    const range = scanIllustrationTagRanges(source).find(entry => entry.id === target);
+    if (!range) {
         return source;
     }
     const htmlText = String(html ?? '');
     if (!htmlText) {
-        removeIllustrationNodeCleanly(node);
-    } else {
-        const replacement = document.createElement('template');
-        replacement.innerHTML = htmlText;
-        node.replaceWith(replacement.content);
+        const hasLeadingTextSpace = range.start > 0
+            && source[range.start - 1] !== '>'
+            && /[ \t]/.test(source[range.start - 1]);
+        const hasTrailingSpace = range.end < source.length && /[ \t]/.test(source[range.end]);
+        const afterStart = hasLeadingTextSpace && hasTrailingSpace ? range.end + 1 : range.end;
+        return source.slice(0, range.start) + source.slice(afterStart);
     }
-    return template.innerHTML;
-}
-
-function escapeCssAttribute(value) {
-    return String(value).replace(/["\\]/g, character => `\\${character}`);
+    return source.slice(0, range.start) + htmlText + source.slice(range.end);
 }
 
 /**

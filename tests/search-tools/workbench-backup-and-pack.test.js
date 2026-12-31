@@ -1,18 +1,16 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import { validateSettingsDef } from '../../public/scripts/lens-shared/settings-schema/core.js';
 import { validateWorkbenchHooks } from '../../public/scripts/extensions/workbench/model/settings-registry.js';
-import { createSearchToolsSettingsUi } from '../../public/scripts/extensions/search-tools/settings-ui.js';
+import { createSearchToolsSettingsDef } from '../../public/scripts/extensions/search-tools/settings-ui.js';
 import {
     SEARCH_PROVIDERS,
     getSearchProviderDefinition,
     normalizeFieldValue,
     normalizeProviderConfig,
 } from '../../public/scripts/extensions/search-tools/providers.js';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
 const POSITIONS = Object.freeze({
     before: 0,
@@ -31,8 +29,6 @@ const ROLES = Object.freeze({
 });
 
 function mountSearchHarness(initial = {}) {
-    document.body.innerHTML = '<div id="extensions_settings2"></div>';
-    let registeredDef = null;
     const openPresetPackModal = jest.fn();
     const settings = {
         enabled: false,
@@ -76,7 +72,6 @@ function mountSearchHarness(initial = {}) {
             return {
                 apiVersion: 1,
                 registerSettings(def) {
-                    registeredDef = def;
                     return { id: def.id, unregister() {}, refresh() {} };
                 },
                 openPresetPackModal,
@@ -84,9 +79,9 @@ function mountSearchHarness(initial = {}) {
             };
         },
     };
-    globalThis.Luker = { getContext: () => ctx };
+    const installed = installBrowserModuleContext(() => ctx);
 
-    const ui = createSearchToolsSettingsUi({
+    const def = createSearchToolsSettingsDef({
         DEFAULT_SETTINGS: { ...settings },
         MODULE_NAME: 'search_tools',
         UI_BLOCK_ID: 'search_tools_settings',
@@ -123,29 +118,22 @@ function mountSearchHarness(initial = {}) {
         showRunPanel: jest.fn(),
         world_info_position: POSITIONS,
     });
-    ui.ensureUi();
 
     return {
-        def: registeredDef,
+        def,
         settings,
         ctx,
         openPresetPackModal,
         syncSharedLorebookForCurrentChat,
         cleanup() {
-            ui.destroy();
-            delete globalThis.Luker;
-            document.body.innerHTML = '';
+            installed.restore();
         },
     };
 }
 
-afterEach(() => {
-    delete globalThis.Luker;
-    document.body.innerHTML = '';
-});
-
 describe('Search Tools hooks.backup and hooks.presetPack', () => {
     test('1. passes validateSettingsDef and validateWorkbenchHooks with backup, presetPack, and Preset pack link', () => {
+        expect(globalThis.document).toBeUndefined();
         const h = mountSearchHarness();
         try {
             expect(validateSettingsDef(h.def).errors).toEqual([]);

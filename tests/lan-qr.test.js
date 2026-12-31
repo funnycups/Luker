@@ -1,17 +1,7 @@
-import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import qrcode from 'qrcode-generator';
 import jsQR from 'jsqr';
-
-jest.unstable_mockModule('../public/script.js', () => ({
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-}));
-
-let buildPairLink;
-let parsePairLink;
-
-beforeAll(async () => {
-    ({ buildPairLink, parsePairLink } = await import('../public/scripts/lan-sync.js'));
-});
+import { buildPairLink, parsePairLink } from '../public/scripts/sync/client-helpers.js';
 
 function rasterizeQrSvg(svg, scale = 4) {
     const viewBoxMatch = /viewBox="0 0 (\d+) (\d+)"/.exec(svg);

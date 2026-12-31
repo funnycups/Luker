@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
@@ -19,7 +16,7 @@ import {
     moduleNeedsFunctionCalling,
     revertChanges,
 } from '../../public/scripts/extensions/workbench/model/modules.js';
-import { createSearchToolsSettingsUi } from '../../public/scripts/extensions/search-tools/settings-ui.js';
+import { createSearchToolsSettingsDef } from '../../public/scripts/extensions/search-tools/settings-ui.js';
 import {
     SEARCH_PROVIDERS,
     getSearchProviderDefinition,
@@ -28,6 +25,7 @@ import {
 } from '../../public/scripts/extensions/search-tools/providers.js';
 import { createSearchToolsQuickTiers, wasSearchConfiguredAtStartup } from '../../public/scripts/extensions/search-tools/quick-tiers.js';
 import { i18n as realSearchI18n, i18nFormat as realSearchI18nFormat } from '../../public/scripts/extensions/search-tools/i18n.js';
+import { installBrowserModuleContext } from '../util/browser-module-context.js';
 
 const POSITIONS = Object.freeze({
     before: 0,
@@ -86,9 +84,6 @@ function setupSearchToolsHarness({
     workbenchOpen = jest.fn(async () => ({ opened: true })),
     hasWorkbench = true,
 } = {}) {
-    document.body.innerHTML = '<div id="extensions_settings2"></div>';
-    let capturedDef = null;
-
     const liveContext = {
         extensionSettings: { search_tools: settings },
         secrets: { state: secretsState },
@@ -102,7 +97,6 @@ function setupSearchToolsHarness({
             return {
                 apiVersion: 1,
                 registerSettings(def) {
-                    capturedDef = def;
                     return { id: def.id, unregister() {}, refresh() {}, open: async () => null };
                 },
                 ...(hasWorkbench ? { open: workbenchOpen } : {}),
@@ -115,10 +109,9 @@ function setupSearchToolsHarness({
         },
     };
 
-    const prevLuker = globalThis.Luker;
-    globalThis.Luker = { getContext: () => liveContext };
+    const installed = installBrowserModuleContext(() => liveContext);
 
-    const ui = createSearchToolsSettingsUi({
+    const def = createSearchToolsSettingsDef({
         DEFAULT_SETTINGS: makeBaseSettings(),
         MODULE_NAME: 'search_tools',
         STATUS_ID: 'search_tools_status',
@@ -160,16 +153,14 @@ function setupSearchToolsHarness({
         syncSharedLorebookForLoadedChat: async () => {},
         world_info_position: POSITIONS,
     });
-    ui.ensureUi();
 
     const makeRegistry = () => ({
-        getSettingsDefs: ({ withQuickTiers = false } = {}) => (!withQuickTiers || capturedDef?.quickTiers ? [capturedDef] : []),
-        getSettingsDef: (id) => (id === capturedDef?.id ? capturedDef : null),
+        getSettingsDefs: ({ withQuickTiers = false } = {}) => (!withQuickTiers || def?.quickTiers ? [def] : []),
+        getSettingsDef: (id) => (id === def?.id ? def : null),
     });
 
     return {
-        ui,
-        def: capturedDef,
+        def,
         settings,
         liveContext,
         saveSettings,
@@ -179,9 +170,7 @@ function setupSearchToolsHarness({
         setSaveSettings(fn) { saveSettings = fn; },
         setSyncSharedLorebook(fn) { syncSharedLorebookForCurrentChat = fn; },
         cleanup() {
-            ui.destroy?.();
-            globalThis.Luker = prevLuker;
-            document.body.innerHTML = '';
+            installed.restore();
         },
     };
 }
@@ -195,7 +184,8 @@ describe('search-tools quickTiers adapter', () => {
         jest.restoreAllMocks();
     });
 
-    test('passes validateSettingsDef & validateWorkbenchHooks with 3 real-provider tiers and zero DOM queries during tier operations', async () => {
+    test('passes validateSettingsDef & validateWorkbenchHooks with 3 real-provider tiers and zero DOM dependency in pure Node', async () => {
+        expect(globalThis.document).toBeUndefined();
         expect(typeof createSearchToolsQuickTiers).toBe('function');
         expect(typeof wasSearchConfiguredAtStartup).toBe('function');
 
@@ -211,17 +201,10 @@ describe('search-tools quickTiers adapter', () => {
         expect(choices).not.toContain('auto-current');
         expect(choices).not.toContain('wikipedia');
 
-        document.body.innerHTML = '';
-        const qsSpy = jest.spyOn(document, 'querySelector');
-        const qsaSpy = jest.spyOn(document, 'querySelectorAll');
-        const byIdSpy = jest.spyOn(document, 'getElementById');
         expect(detectQuickTier(def)).toBe('off');
         expect(describeQuickTiers(def).tierId).toBe('off');
         await applyQuickTier(def, 'free-auto');
         expect(detectQuickTier(def)).toBe('free-auto');
-        expect(qsSpy).not.toHaveBeenCalled();
-        expect(qsaSpy).not.toHaveBeenCalled();
-        expect(byIdSpy).not.toHaveBeenCalled();
     });
 
     test('all 3 tiers round-trip cleanly across every transition pair, off disables preRequestEnabled, and hooks.wasConfiguredAtStartup checks enabled || preRequestEnabled', async () => {

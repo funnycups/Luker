@@ -16,17 +16,38 @@ function makeAbortError(signal) {
     return err;
 }
 
-function buildToastContent(label, qLen, seconds) {
-    const div = document.createElement('div');
-    div.className = 'request-throttler-toast';
-    const msg = document.createElement('span');
-    msg.className = 'request-throttler-message';
-    msg.textContent = t`Profile ${label} · queued ${qLen} · next in ${seconds}s`;
-    div.appendChild(msg);
-    return { root: div, messageEl: msg };
-}
+const defaultBrowserNotifier = {
+    open({ message, title }) {
+        if (typeof document === 'undefined' || typeof globalThis.toastr?.info !== 'function') {
+            return null;
+        }
+        const div = document.createElement('div');
+        div.className = 'request-throttler-toast';
+        const msg = document.createElement('span');
+        msg.className = 'request-throttler-message';
+        msg.textContent = message;
+        div.appendChild(msg);
+        const root = typeof globalThis.$ === 'function' ? globalThis.$(div) : div;
+        const toast = globalThis.toastr.info(root, title, {
+            timeOut: 0,
+            extendedTimeOut: 0,
+            tapToDismiss: false,
+            closeButton: false,
+            escapeHtml: false,
+            preventDuplicates: false,
+        });
+        return {
+            update(nextMessage) {
+                msg.textContent = nextMessage;
+            },
+            close() {
+                if (toast) globalThis.toastr?.clear?.(toast, { force: true });
+            },
+        };
+    },
+};
 
-export function createRequestThrottler() {
+export function createRequestThrottler({ notifier = defaultBrowserNotifier } = {}) {
     const windows = new Map();
     const queues = new Map();
     const pumpTimers = new Map();
@@ -69,7 +90,7 @@ export function createRequestThrottler() {
         if (!entry) return;
         activeToasts.delete(key);
         clearInterval(entry.intervalId);
-        if (entry.toast) toastr.clear(entry.toast, { force: true });
+        entry.handle?.close?.();
     }
 
     function refreshToast(key) {
@@ -79,33 +100,24 @@ export function createRequestThrottler() {
         const head = q[0];
         const seconds = Math.max(0, Math.ceil(timeUntilSlot(key, head.rpm, Date.now()) / 1000));
         const label = head.label || key;
+        const message = t`Profile ${label} · queued ${q.length} · next in ${seconds}s`;
 
         const existing = activeToasts.get(key);
         if (existing) {
-            existing.messageEl.textContent =
-                t`Profile ${label} · queued ${q.length} · next in ${seconds}s`;
+            existing.handle?.update?.(message);
             return;
         }
 
-        const { root, messageEl } = buildToastContent(label, q.length, seconds);
-        const toast = toastr.info($(root), t`API rate limit`, {
-            timeOut: 0,
-            extendedTimeOut: 0,
-            tapToDismiss: false,
-            closeButton: false,
-            escapeHtml: false,
-            preventDuplicates: false,
-        });
+        const handle = notifier?.open?.({ message, title: t`API rate limit` }) ?? null;
         const intervalId = setInterval(() => {
             const q2 = queues.get(key);
             if (!q2 || q2.length === 0) { hideToast(key); return; }
             const head2 = q2[0];
             const secs = Math.max(0, Math.ceil(timeUntilSlot(key, head2.rpm, Date.now()) / 1000));
             const lbl = head2.label || key;
-            messageEl.textContent =
-                t`Profile ${lbl} · queued ${q2.length} · next in ${secs}s`;
+            handle?.update?.(t`Profile ${lbl} · queued ${q2.length} · next in ${secs}s`);
         }, 500);
-        activeToasts.set(key, { toast, messageEl, intervalId });
+        activeToasts.set(key, { handle, intervalId });
     }
 
     function schedulePump(key) {

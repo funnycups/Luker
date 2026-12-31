@@ -4,24 +4,6 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import request from 'supertest';
 
-jest.unstable_mockModule('../public/script.js', () => ({
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-}));
-jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
-    t: (strings, ...values) => strings.reduce((acc, str, idx) => acc + str + (values[idx] ?? ''), ''),
-}));
-jest.unstable_mockModule('../public/scripts/popup.js', () => ({
-    callGenericPopup: jest.fn(),
-    POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0, CUSTOM1: 2, CUSTOM2: 3 },
-    POPUP_TYPE: { TEXT: 1, DISPLAY: 4 },
-}));
-jest.unstable_mockModule('../public/scripts/templates.js', () => ({
-    renderTemplateAsync: jest.fn(),
-}));
-jest.unstable_mockModule('../public/scripts/utils.js', () => ({
-    humanFileSize: (size) => `${size} B`,
-}));
-
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from './storage/harness/endpoint-harness.js';
 import { router as mediaRouter } from '../src/endpoints/media-cleanup.js';
 import { appendMediaAttribution } from '../src/endpoints/media-attribution.js';
@@ -29,8 +11,11 @@ import { write as writeCardChunk } from '../src/character-card-parser.js';
 import { diskCache } from '../src/characters/cache.js';
 import { getChatRepo, getWorldInfoRepo } from '../src/storage/index.js';
 import { ChatRepo } from '../src/storage/repositories/chat-repo.js';
+import { createMediaDeletionClient } from '../public/scripts/media-deletion-client.js';
 
-const { fetchMediaDeletionCandidates } = await import('../public/scripts/media-deletion-dialog.js');
+const { fetchMediaDeletionCandidates } = createMediaDeletionClient({
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+});
 
 const SEED_BUFFER = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',

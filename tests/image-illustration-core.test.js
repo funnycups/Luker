@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import { describe, expect, jest, test } from '@jest/globals';
 import { emitMessageChanged } from '../public/scripts/extensions/stable-diffusion/illustration/message-events.js';
 import {

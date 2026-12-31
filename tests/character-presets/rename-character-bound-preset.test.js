@@ -1,27 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { jest } from '@jest/globals';
+import { beforeEach, expect, jest, test } from '@jest/globals';
+import { createCharacterPresetsApi } from '../../public/scripts/character/presets-core.js';
 
-const mockStrip = jest.fn(x => x);
 const mockGetContext = jest.fn();
 const mockWriteExtensionField = jest.fn(async () => {});
-
-jest.unstable_mockModule('/scripts/openai.js', () => ({
-    stripOpenAIConnectionFieldsFromPreset: mockStrip,
-}));
-jest.unstable_mockModule('/scripts/st-context.js', () => ({
-    getContext: mockGetContext,
-}));
 
 const {
     renameCharacterBoundPreset,
     readCharacterBoundState,
     writeCharacterBoundStateById,
     scheduleMigrationFlush,
-} = await import(
-    '/scripts/character/presets.js'
-);
+} = createCharacterPresetsApi({
+    getContext: mockGetContext,
+});
 
 function makeCharacter(presets, defaultPresetName = null) {
     return {
@@ -49,7 +42,6 @@ beforeEach(() => {
         c.data.extensions[ns] = value;
         return true;
     });
-    mockStrip.mockClear();
 });
 
 test('case 1 — normal rename: X → Y, card slot 名改成 Y, body 保留原对象引用', async () => {
@@ -200,7 +192,7 @@ test('scheduleMigrationFlush skips persisting when already migrated and logs ins
     });
 
     scheduleMigrationFlush(character);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setImmediate(resolve));
     expect(committed).toBe(false);
 
     // Legacy string triggers migration; failure logs via console.error rather than unhandled rejection
@@ -216,7 +208,7 @@ test('scheduleMigrationFlush skips persisting when already migrated and logs ins
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
         scheduleMigrationFlush(legacyChar);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setImmediate(resolve));
         expect(errorSpy).toHaveBeenCalled();
     } finally {
         errorSpy.mockRestore();

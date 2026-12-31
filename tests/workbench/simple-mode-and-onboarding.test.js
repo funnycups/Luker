@@ -1,10 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { fileURLToPath } from 'node:url';
-import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -18,21 +15,7 @@ import { detectQuickTier } from '../../public/scripts/lens-shared/settings-schem
 installDomReadyJQuery();
 
 const EXT = fileURLToPath(new URL('../../public/scripts/extensions/', import.meta.url));
-const POPUP_MOD = fileURLToPath(new URL('../../public/scripts/popup.js', import.meta.url));
 const WORKBENCH_MOD = fileURLToPath(new URL('../../public/scripts/extensions/workbench/', import.meta.url));
-
-jest.unstable_mockModule(`${EXT}orchestrator/lens/index.js`, () => ({
-    createOrchWorkspace: () => ({ id: 'orch', title: 'Orchestration', mount: () => ({ destroy() {} }) }),
-}));
-jest.unstable_mockModule(`${EXT}connection-manager/profile-resolver.js`, () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-jest.unstable_mockModule(POPUP_MOD, () => ({
-    Popup: class {},
-    callGenericPopup: async () => null,
-    POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null, CUSTOM1: 1001, CUSTOM2: 1002 },
-    POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 },
-}));
 
 const extensionRegistry = createExtensionRegistry();
 const eventListeners = new Map();
@@ -213,8 +196,8 @@ const orchPresetLibMod = await import(`${EXT}orchestrator/preset-library.js`);
 const orchSkillMod = await import(`${EXT}orchestrator/skill-resolution.js`);
 const { ORCHESTRATOR_SETTINGS_DEF } = await import(`${EXT}orchestrator/settings-def.js`);
 const searchProvidersMod = await import(`${EXT}search-tools/providers.js`);
-const { createSearchToolsSettingsUi } = await import(`${EXT}search-tools/settings-ui.js`);
-const { initSettingsUi: initSdSettingsUi } = await import(`${EXT}stable-diffusion/illustration/settings-ui.js`);
+const { createSearchToolsSettingsDef } = await import(`${EXT}search-tools/settings-ui.js`);
+const { createIllustrationSettingsDef } = await import(`${EXT}stable-diffusion/illustration/settings-def.js`);
 
 const { defaultSettings: mgDefaults, getDefaultNodeTypeSchema, getSettings: getMgSettings, normalizeNodeTypeSchema } = mgMainMod;
 const { normalizeAdvancedSettings } = mgAdvMod;
@@ -231,7 +214,7 @@ function registerAllQuickExtensions(registry, { includeSd = true } = {}) {
     const hMg = registry.registerSettings(MEMORY_SETTINGS_DEF);
     const hOrch = registry.registerSettings(ORCHESTRATOR_SETTINGS_DEF);
 
-    const searchUi = createSearchToolsSettingsUi({
+    const searchDef = createSearchToolsSettingsDef({
         DEFAULT_SETTINGS: state.extensionSettings.search_tools,
         MODULE_NAME: 'search_tools',
         STATUS_ID: 'search_tools_status',
@@ -272,25 +255,23 @@ function registerAllQuickExtensions(registry, { includeSd = true } = {}) {
         syncSharedLorebookForLoadedChat: async () => {},
         world_info_position: activeCtx.constants.wiPosition,
     });
-    searchUi.ensureUi();
+    const hSearch = registry.registerSettings(searchDef);
 
-    const sdUi = includeSd
-        ? initSdSettingsUi({
+    const hSd = includeSd
+        ? registry.registerSettings(createIllustrationSettingsDef({
             context: () => activeCtx,
             settings: state.extensionSettings.sd.illustration,
-            sdSettings: () => state.extensionSettings.sd,
             saveSettings: () => activeCtx.saveSettingsDebounced?.(),
-            currentPreset: () => state.extensionSettings.sd.illustration.presets[0] || null,
             onEnabledChange: () => {},
             onFunctionToolChanged: () => {},
-        })
+        }))
         : null;
 
     unregs.push(
         () => hMg?.unregister?.(),
         () => hOrch?.unregister?.(),
-        () => searchUi.destroy?.(),
-        () => sdUi?.destroy?.(),
+        () => hSearch?.unregister?.(),
+        () => hSd?.unregister?.(),
     );
     return () => {
         for (const fn of unregs) fn();
@@ -381,38 +362,20 @@ function seedFreshSettings({
 
 let cleanupExt = null;
 
-beforeAll(() => {
-    globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
-    if (!globalThis.CSS) globalThis.CSS = {};
-    if (typeof globalThis.CSS.escape !== 'function') {
-        globalThis.CSS.escape = (s) => String(s).replace(/[^a-zA-Z0-9_\u00a0-\uffff-]/g, c => `\\${c}`);
-    }
-    if (!globalThis.requestAnimationFrame) {
-        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
-    }
-    if (!globalThis.matchMedia) {
-        globalThis.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
-    }
-});
-
 beforeEach(() => {
-    document.body.innerHTML = '<div id="extensions_settings2"></div><div id="sd_container"></div>';
-    document.head.innerHTML = '';
-    localStorage.clear();
     eventListeners.clear();
-    globalThis.toastr = { success: jest.fn(), warning: jest.fn(), error: jest.fn() };
 });
 
 afterEach(() => {
     cleanupExt?.();
     cleanupExt = null;
     activeWbRegistry = null;
-    delete globalThis.toastr;
     jest.restoreAllMocks();
 });
 
 describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup onboarding', () => {
     test('1. Mode resolution: explicit saved mode wins, firstRunAtBoot defaults to simple, returning unset defaults to advanced', () => {
+        expect(globalThis.document).toBeUndefined();
         const reg = createWorkbenchRegistry();
 
         // Explicit simple/advanced always takes precedence over boot flag

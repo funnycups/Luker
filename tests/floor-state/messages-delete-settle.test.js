@@ -1,12 +1,14 @@
 /**
- * Integration tests verifying that `deleteMessages()` in `public/scripts/messages.js`
+ * Integration tests verifying that `deleteMessages()` in `public/scripts/messages-core.js`
  * settles live `floor-state` instances from the earliest deleted floor index
  * (not `chat.length`), so mid-chat deletions keep earlier floors intact and
  * drop shifted commits cleanly — including when `silent: true`.
  */
 
-import { describe, test, expect, jest, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { compare } from '../../public/scripts/util/fast-json-patch.js';
+import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
+import { createMessagesApi } from '../../public/scripts/messages-core.js';
 
 const chat = [];
 const chat_metadata = { tainted: false };
@@ -31,35 +33,12 @@ const chatElement = {
     },
 };
 
-jest.unstable_mockModule('../../public/script.js', () => ({
+const { deleteMessages } = createMessagesApi({
     chat,
     chat_metadata,
-    addOneMessage: jest.fn(),
-    updateMessageBlock: jest.fn(),
-    patchChatMessages: jest.fn(async () => true),
-    appendChatMessages: jest.fn(async () => true),
-    saveChatConditional: jest.fn(async () => {}),
     eventSource,
     event_types,
     chatElement,
-    getFirstDisplayedMessageId: jest.fn(() => 0),
-    updateViewMessageIds: jest.fn(),
-    refreshSwipeButtons: jest.fn(),
-    deleteSwipe: jest.fn(async () => 0),
-}));
-
-jest.unstable_mockModule('../../public/scripts/itemized-prompts.js', () => ({
-    deleteItemizedPromptForMessage: jest.fn(),
-}));
-
-let deleteMessages;
-let createFloorStateWithDeps;
-
-beforeAll(async () => {
-    const messagesMod = await import('../../public/scripts/messages.js');
-    const floorStateMod = await import('../../public/scripts/floor-state.js');
-    deleteMessages = messagesMod.deleteMessages;
-    createFloorStateWithDeps = floorStateMod.createFloorStateWithDeps;
 });
 
 function makeDeps() {

@@ -1,44 +1,43 @@
-/**
- * SPDX-License-Identifier: AGPL-3.0-or-later
- * @jest-environment jsdom
- */
+// SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createRequestThrottler } from '../../public/scripts/extensions/connection-manager/request-throttler.js';
 
 describe('connection-manager request-throttler', () => {
-    let prevToastr;
-    let prevJQuery;
     let toastInfos;
     let clearedToasts;
+    let notifier;
 
     beforeEach(() => {
         jest.useFakeTimers();
         jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-        prevToastr = globalThis.toastr;
-        prevJQuery = globalThis.$;
         toastInfos = [];
         clearedToasts = [];
-        globalThis.$ = (el) => el;
-        globalThis.toastr = {
-            info: jest.fn((el, title, opts) => {
-                const handle = { el, title, opts };
+        notifier = {
+            open: jest.fn(({ message, title }) => {
+                const handle = {
+                    message,
+                    title,
+                    updates: [message],
+                    update(nextMessage) {
+                        handle.message = nextMessage;
+                        handle.updates.push(nextMessage);
+                    },
+                    close() {
+                        clearedToasts.push(handle);
+                    },
+                };
                 toastInfos.push(handle);
                 return handle;
-            }),
-            clear: jest.fn((handle) => {
-                clearedToasts.push(handle);
             }),
         };
     });
 
     afterEach(() => {
         jest.useRealTimers();
-        globalThis.toastr = prevToastr;
-        globalThis.$ = prevJQuery;
     });
 
     test('createRequestThrottler bypasses throttling when rpm <= 0, invalid, or key is empty', async () => {
-        const { createRequestThrottler } = await import('../../public/scripts/extensions/connection-manager/request-throttler.js');
-        const throttler = createRequestThrottler();
+        const throttler = createRequestThrottler({ notifier });
 
         await expect(throttler.acquire('p1', 0)).resolves.toBeUndefined();
         await expect(throttler.acquire('p1', -5)).resolves.toBeUndefined();
@@ -49,8 +48,7 @@ describe('connection-manager request-throttler', () => {
     });
 
     test('enforces sliding 60s window per bucket key, queues excess requests FIFO, and clears toast on drain', async () => {
-        const { createRequestThrottler } = await import('../../public/scripts/extensions/connection-manager/request-throttler.js');
-        const throttler = createRequestThrottler();
+        const throttler = createRequestThrottler({ notifier });
         const order = [];
 
         // RPM = 2: first two requests pass immediately, independent bucket p2 is unaffected
@@ -77,7 +75,7 @@ describe('connection-manager request-throttler', () => {
         expect(settled3).toBe(false);
         expect(settled4).toBe(false);
         expect(toastInfos).toHaveLength(1);
-        expect(toastInfos[0].el.textContent).toContain('Primary');
+        expect(toastInfos[0].message).toContain('Primary');
 
         // At t = 59s (49s after 2nd request, 59s after 1st), neither queued slot is free yet
         jest.advanceTimersByTime(49_000);
@@ -97,8 +95,7 @@ describe('connection-manager request-throttler', () => {
     });
 
     test('rejects pre-aborted signals and removes mid-queue aborted waiters cleanly without blocking later waiters', async () => {
-        const { createRequestThrottler } = await import('../../public/scripts/extensions/connection-manager/request-throttler.js');
-        const throttler = createRequestThrottler();
+        const throttler = createRequestThrottler({ notifier });
 
         const preAborted = new AbortController();
         preAborted.abort();

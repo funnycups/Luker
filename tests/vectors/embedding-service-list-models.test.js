@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createEmbeddingService } from '../../public/scripts/embedding-service-core.js';
 
-jest.unstable_mockModule('../../public/script.js', () => ({
-    getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test' })),
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: { connectionManager: { profiles: [] } },
-}));
-
-const { EmbeddingService } = await import('../../public/scripts/embedding-service.js');
+const EmbeddingService = createEmbeddingService({
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test' }),
+    getConnectionProfiles: () => [],
+});
 
 describe('EmbeddingService.listModels draft probe forwarding', () => {
     let prevFetch;

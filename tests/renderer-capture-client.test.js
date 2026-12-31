@@ -1,27 +1,23 @@
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { createRendererCaptureClient } from '../public/scripts/renderer-capture-client-core.js';
 
 describe('renderer capture client', () => {
     let fetchMock;
     let headers;
+    let client;
 
     beforeEach(() => {
-        jest.resetModules();
         fetchMock = jest.fn();
         headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': 'token' };
-        globalThis.fetch = fetchMock;
-        jest.unstable_mockModule('../public/script.js', () => ({
+        client = createRendererCaptureClient({
             getRequestHeaders: () => headers,
-        }));
+            fetchImpl: fetchMock,
+        });
     });
-
-    async function loadClient() {
-        return await import('../public/scripts/renderer-capture-client.js');
-    }
 
     test('reads the capture status with the request headers', async () => {
         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ nodeHeapAvailable: true }) });
 
-        const client = await loadClient();
         const status = await client.readCaptureStatus();
 
         expect(status).toEqual({ nodeHeapAvailable: true });
@@ -33,7 +29,6 @@ describe('renderer capture client', () => {
             .mockResolvedValueOnce({ ok: true, json: async () => ({ name: 'luker-node-heap-1.heapsnapshot', bytes: 100 }) })
             .mockResolvedValueOnce({ ok: true, json: async () => ({ memoryUsage: { rss: 1024 } }) });
 
-        const client = await loadClient();
         const snap = await client.requestNodeHeapSnapshot();
         const mem = await client.readNodeMemoryStats();
 
@@ -46,15 +41,11 @@ describe('renderer capture client', () => {
     test('surfaces the server error message', async () => {
         fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: 'a snapshot is already running' }) });
 
-        const client = await loadClient();
-
         await expect(client.requestNodeHeapSnapshot()).rejects.toThrow('a snapshot is already running');
     });
 
     test('reports the status code when the body carries no error', async () => {
         fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
-
-        const client = await loadClient();
 
         await expect(client.requestNodeHeapSnapshot()).rejects.toThrow('backend capture request failed: 500');
     });

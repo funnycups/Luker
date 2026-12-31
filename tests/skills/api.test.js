@@ -1,25 +1,20 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { createSkillsApi } from '../../public/scripts/skills/api-client.js';
 
 /**
  * Light smoke test for the browser-side skillsApi wrapper.
  *
  * The REST endpoints themselves are covered by api-rest.test.js (supertest).
- * Here we only verify the jsonFetch wrapper + URL construction behaviour by
- * stubbing global.fetch. We deliberately import api.js lazily inside each
- * test so that the stubbed fetch is in place at the time `skillsApi` is
- * evaluated.
+ * Here we verify the jsonFetch wrapper + URL construction behaviour against
+ * the real `createSkillsApi` factory parameterized by `getRequestHeaders`.
  */
 
-// api.js imports getRequestHeaders from the main script.js to pick up the CSRF
-// token. We mock the module at its boundary so tests don't pull in the entire
-// browser bootstrap; the mock returns a predictable header bag so we can assert
-// the CSRF token is forwarded on writes.
-jest.unstable_mockModule('../../public/script.js', () => ({
+const skillsApi = createSkillsApi({
     getRequestHeaders: () => ({
         'Content-Type': 'application/json',
         'X-CSRF-Token': 'test-token-123',
     }),
-}));
+});
 
 describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     let originalFetch;
@@ -33,7 +28,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('list() encodes scope into the query string', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         global.fetch = async (url) => {
             capturedUrl = url;
@@ -46,7 +40,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('list() defaults to scope=all when no scope is supplied', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         global.fetch = async (url) => {
             capturedUrl = url;
@@ -59,7 +52,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('non-2xx response throws Error with .status and .body', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         global.fetch = async () => ({
             ok: false,
             status: 400,
@@ -81,7 +73,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('readFile() appends offset/limit only when integer', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         global.fetch = async (url) => {
             capturedUrl = url;
@@ -102,7 +93,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('204 No Content is returned as null', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         global.fetch = async () => ({
             ok: true,
             status: 204,
@@ -117,7 +107,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
         // Luker enables csrfSyncProtection globally (server-main.js), so every
         // POST/DELETE must carry X-CSRF-Token. The wrapper must source this from
         // getRequestHeaders rather than hand-rolling 'Content-Type' alone.
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedHeaders;
         global.fetch = async (url, opts) => {
             capturedHeaders = opts.headers;
@@ -134,7 +123,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('listFiles() targets the /files sub-route with encoded scope', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         global.fetch = async (url) => {
             capturedUrl = url;
@@ -154,7 +142,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('deleteFile() issues DELETE with path query string', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         let capturedMethod;
         global.fetch = async (url, opts) => {
@@ -176,7 +163,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('listBundledManifest() GETs the bundled-manifest route', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         let capturedMethod;
         global.fetch = async (url, opts) => {
@@ -203,7 +189,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('list() encodes orch-preset scope as orch-preset/<mode>/<name>', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         global.fetch = async (url) => {
             capturedUrl = url;
@@ -217,7 +202,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('deleteScope() issues DELETE with encoded scope', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         let capturedMethod;
         global.fetch = async (url, opts) => {
@@ -234,7 +218,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('renameScope() POSTs {scope, newName} JSON body', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         let capturedMethod;
         let capturedBody;
@@ -259,7 +242,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('copyScope() POSTs {fromScope, toScope} JSON body', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         let capturedUrl;
         let capturedMethod;
         let capturedBody;
@@ -284,7 +266,6 @@ describe('public/scripts/skills/api.js — jsonFetch wrapper', () => {
     });
 
     test('scope-level error propagates through jsonFetch with .status and .body', async () => {
-        const { skillsApi } = await import('../../public/scripts/skills/api.js');
         global.fetch = async () => ({
             ok: false,
             status: 404,

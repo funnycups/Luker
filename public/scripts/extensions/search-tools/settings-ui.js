@@ -954,6 +954,12 @@ export function createSearchToolsSettingsUi(deps) {
 
     // ---- lifecycle ----------------------------------------------------------
 
+    let settingsDef = null;
+    function getSettingsDef() {
+        settingsDef ??= buildDef();
+        return settingsDef;
+    }
+
     function ensureUi() {
         if (typeof document === 'undefined') return;
         if (mounted && document.getElementById(UI_BLOCK_ID)) {
@@ -961,7 +967,7 @@ export function createSearchToolsSettingsUi(deps) {
             return;
         }
         mounted?.destroy?.();
-        mounted = mountExtensionSettings(buildDef(), { host: '#extensions_settings2', id: UI_BLOCK_ID });
+        mounted = mountExtensionSettings(getSettingsDef(), { host: '#extensions_settings2', id: UI_BLOCK_ID });
         void refreshUiStatusForCurrentChat();
     }
 
@@ -980,8 +986,13 @@ export function createSearchToolsSettingsUi(deps) {
         bindSettingsUi: () => mounted?.refresh?.(),
         destroy,
         ensureUi,
+        getSettingsDef,
         refreshRuntimeUi,
         refreshUiStatusForCurrentChat,
         updateUiStatus,
     };
+}
+
+export function createSearchToolsSettingsDef(deps) {
+    return createSearchToolsSettingsUi(deps).getSettingsDef();
 }

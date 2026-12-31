@@ -22,6 +22,7 @@ import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/impor
 import { getStringHash } from './lib/string-hash.js';
 import { listActivePersonas } from './lib/active-personas.js';
 import { ensureLegacySelect2Loaded } from './lib/legacy-select2-loader.js';
+import { regexFromString } from './lib/regex-from-string.js';
 import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
     areLookupNamesEqual,
@@ -37,6 +38,7 @@ export {
     findCanonicalNameInList,
     getStringHash,
     normalizeLookupText,
+    regexFromString,
 };
 
 export const shiftUpByOne = (e, i, a) => a[i] = e + 1;
@@ -1481,29 +1483,6 @@ export function extractAllWords(value) {
  */
 export function escapeRegex(string) {
     return string.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&');
-}
-
-/**
- * Instantiates a regular expression from a string.
- * @param {string} input The input string.
- * @returns {RegExp} The regular expression instance.
- * @copyright Originally from: https://github.com/IonicaBizau/regex-parser.js/blob/master/lib/index.js
- */
-export function regexFromString(input) {
-    try {
-        // Parse input
-        var m = input.match(/(\/?)(.+)\1([a-z]*)/i);
-
-        // Invalid flags
-        if (m[3] && !/^(?!.*?(.).*?\1)[gmixXsuUAJ]+$/.test(m[3])) {
-            return RegExp(input);
-        }
-
-        // Create the regular expression
-        return new RegExp(m[2], m[3]);
-    } catch {
-        return;
-    }
 }
 
 export class Stopwatch {

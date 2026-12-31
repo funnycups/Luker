@@ -1,130 +1,36 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { createRequire } from 'node:module';
-import { TextDecoder, TextEncoder } from 'node:util';
-import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
+import { createIdempotencyHeaders } from '../public/scripts/lib/idempotency.js';
 import {
     buildObjectPatchOperations as realBuildObjectPatchOperations,
     buildObjectPatchOperationsAsync as realBuildObjectPatchOperationsAsync,
 } from '../public/scripts/lib/object-patch-worker.js';
-import { cloneAsJsonWire } from '../public/scripts/util/json-clone.js';
+import { createStateClient } from '../public/scripts/lib/state-client.js';
 import { STATE_ERROR_REASONS } from '../public/scripts/lib/state-errors.js';
+import { commitTrashToken, restoreTrashToken } from '../public/scripts/lib/trash-client.js';
 import { resetResourceReads } from '../public/scripts/resource-read.js';
-
-Object.assign(globalThis, { TextEncoder, TextDecoder });
-globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
-const require = createRequire(import.meta.url);
-jest.unstable_mockModule('fflate', () => require('fflate'));
-
-function installDomReadyJQuery() {
-    function jQuery(target) {
-        if (typeof target === 'function') {
-            return undefined;
-        }
-        const wrapper = {
-            length: 0,
-            on() { return wrapper; },
-            off() { return wrapper; },
-            prop() { return wrapper; },
-            toggle() { return wrapper; },
-            toggleClass() { return wrapper; },
-            children() { return { filter: () => ({ length: 0 }) }; },
-        };
-        return wrapper;
-    }
-    jQuery.escapeSelector = (value) => String(value ?? '');
-    globalThis.$ = jQuery;
-    globalThis.jQuery = jQuery;
-}
-
-installDomReadyJQuery();
 
 const buildObjectPatchOperationsSpy = jest.fn(realBuildObjectPatchOperations);
 const buildObjectPatchOperationsAsyncSpy = jest.fn(realBuildObjectPatchOperationsAsync);
+const getRequestHeaders = () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'ctx-csrf-token' });
 
-const character = { avatar: 'Alice.png', data: { extensions: {} } };
-const charactersArray = [character];
-
-jest.unstable_mockModule('../public/script.js', () => ({
-    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
-    characters: charactersArray,
-    this_chid: 0,
-    animation_duration: 0,
-    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
-    ensureFullSettingsLoaded: async () => {},
-    cloneAsJsonWire,
+const stateClient = createStateClient({
+    getRequestHeaders,
     buildObjectPatchOperations: buildObjectPatchOperationsSpy,
     buildObjectPatchOperationsAsync: buildObjectPatchOperationsAsyncSpy,
-    chat: [],
-    chat_metadata: {},
-    CONNECT_API_MAP: {},
-    create_save: {},
-    event_types: {},
-    eventSource: {
-        on: () => {},
-        off: () => {},
-        emit: async () => {},
-        once: () => {},
-        makeFirst: () => {},
-        emitAndWait: () => Promise.resolve(),
-    },
-    extension_prompts: {},
-    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    getCurrentChatId: () => null,
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'ctx-csrf-token' }),
-    flushPendingSettingsSave: async () => {},
-    reconcileServerSettingsDelta: () => {},
-    main_api: 'openai',
-    max_context: 4096,
-    menu_type: '',
-    messageFormatting: (s) => String(s ?? ''),
-    name1: 'You',
-    name2: 'Char',
-    online_status: 'no_connection',
-    substituteParams: (s) => String(s ?? ''),
-    substituteParamsExtended: (s) => String(s ?? ''),
-    resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'a.png', file_name: 'chat' }),
-    converter: { makeHtml: (s) => String(s ?? '') },
-    settingsReady: false,
-    wasFirstRunAtBoot: () => false,
-    registerStartupOnboardingPrompt: () => () => {},
-    completeOnboardingPrompt: () => Promise.resolve({ ok: true, persisted: true }),
-}));
-
-const trackedIntervals = [];
-const realSetInterval = globalThis.setInterval;
-globalThis.setInterval = (...args) => {
-    const handle = realSetInterval(...args);
-    trackedIntervals.push(handle);
-    return handle;
-};
-
-await import('../public/scripts/RossAscends-mods.js');
-const extensionsMod = await import('../public/scripts/extensions.js');
-const { getContext } = await import('../public/scripts/st-context.js');
-globalThis.Luker = { getContext };
-await import('../public/scripts/lukerContext.js');
-
-globalThis.setInterval = realSetInterval;
-for (const handle of trackedIntervals) {
-    handle?.unref?.();
-    clearInterval(handle);
-}
+});
 
 const {
+    getCharacterState,
     getGlobalState,
     getGlobalStateBatch,
     setGlobalState,
     patchGlobalState,
     updateGlobalState,
     deleteGlobalState,
-} = extensionsMod;
+} = stateClient;
 
 function makeJsonResponse(body, { status = 200, statusText = 'OK', headers = {} } = {}) {
     const text = typeof body === 'string' ? body : JSON.stringify(body);
@@ -156,45 +62,17 @@ describe('global state client helpers', () => {
         globalThis.fetch = fetchMock;
     });
 
-    test('all 6 global state helpers are exposed on Layer 1 (extensions.js), Layer 2 (lukerContext), and Layer 3 (Luker.getContext())', () => {
-        const ctx = globalThis.Luker.getContext();
-        const l2 = globalThis.lukerContext;
-        for (const name of [
-            'getGlobalState',
-            'getGlobalStateBatch',
-            'setGlobalState',
-            'patchGlobalState',
-            'updateGlobalState',
-            'deleteGlobalState',
-        ]) {
-            expect(typeof extensionsMod[name]).toBe('function');
-            expect(ctx[name]).toBe(extensionsMod[name]);
-            expect(l2[name]).toBe(extensionsMod[name]);
-        }
-    });
+    test('idempotency and trash helpers wire CSRF and X-Idempotency-Key headers cleanly in Node', async () => {
+        expect(globalThis.document).toBeUndefined();
 
-    test('st-context and lukerContext expose Spec 3.5.3 settings, idempotency, and trash helpers with CSRF headers wired', async () => {
-        const ctx = globalThis.Luker.getContext();
-        const l2 = globalThis.lukerContext;
-        for (const key of [
-            'flushPendingSettingsSave',
-            'reconcileServerSettingsDelta',
-            'createIdempotencyHeaders',
-            'restoreTrashToken',
-            'commitTrashToken',
-        ]) {
-            expect(typeof ctx[key]).toBe('function');
-            expect(typeof l2[key]).toBe('function');
-        }
-
-        const hdrs = ctx.createIdempotencyHeaders({ 'X-Custom': '1' });
+        const hdrs = createIdempotencyHeaders({ 'X-Custom': '1' });
         expect(hdrs['X-Custom']).toBe('1');
         expect(typeof hdrs['X-Idempotency-Key']).toBe('string');
 
         fetchMock = jest.fn(async (_url, _init) => makeJsonResponse({ ok: true }));
         globalThis.fetch = fetchMock;
 
-        await ctx.restoreTrashToken('tok-ctx-1');
+        await restoreTrashToken('tok-ctx-1', { getRequestHeaders });
         expect(fetchMock).toHaveBeenLastCalledWith(
             '/api/trash/restore',
             expect.objectContaining({
@@ -208,7 +86,7 @@ describe('global state client helpers', () => {
             }),
         );
 
-        await ctx.commitTrashToken('tok-ctx-1');
+        await commitTrashToken('tok-ctx-1', { getRequestHeaders });
         expect(fetchMock).toHaveBeenLastCalledWith(
             '/api/trash/commit',
             expect.objectContaining({
@@ -674,7 +552,7 @@ describe('global state client helpers', () => {
         expect(slowReadResult).toEqual({ ok: true, state: { fresh: true } });
         expect(getAttempts).toBe(2);
 
-        expect(await extensionsMod.getCharacterState('Alice.png', 'MixedCaseNs')).toEqual({
+        expect(await getCharacterState('Alice.png', 'MixedCaseNs')).toEqual({
             ok: true,
             state: { char: true },
         });

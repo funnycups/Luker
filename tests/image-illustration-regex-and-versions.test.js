@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { describe, expect, jest, test } from '@jest/globals';
 import {
     buildImageTag,
@@ -22,8 +19,6 @@ import {
 import {
     filterReplayReferences,
 } from '../public/scripts/extensions/stable-diffusion/capabilities.js';
-
-globalThis.structuredClone ??= value => JSON.parse(JSON.stringify(value));
 
 function compileScriptRegex(findRegex) {
     const match = /^\/([\s\S]+)\/([gimsuy]*)$/.exec(String(findRegex || ''));

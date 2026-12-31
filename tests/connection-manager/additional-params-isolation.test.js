@@ -1,28 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach } from '@jest/globals';
 import {
     CC_PROFILE_DEFAULTS,
     normalizeConnectionProfile,
     resolveChatProfileKnobs,
     resolveProfileCommandExecution,
 } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import { createProfileResolver } from '../../public/scripts/extensions/connection-manager/profile-resolver-core.js';
 
 const settings = { connectionManager: { profiles: [] } };
 const proxies = [];
-jest.unstable_mockModule('../../public/script.js', () => ({ CONNECT_API_MAP: {} }));
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({ extension_settings: settings }));
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    chat_completion_sources: {
-        CUSTOM: 'custom',
-        MAKERSUITE: 'makersuite',
-        OPENAI: 'openai',
-    },
-    proxies,
-}));
-
-const { resolveChatCompletionRequestProfile } = await import(
-    '../../public/scripts/extensions/connection-manager/profile-resolver.js'
-);
+const { resolveChatCompletionRequestProfile } = createProfileResolver({
+    getConnectionManagerSettings: () => settings.connectionManager,
+    getConnectApiMap: () => ({}),
+    getProxies: () => proxies,
+});
 
 describe('CC profile normalization avoids in-place default backfill while command execution applies canonical resets', () => {
     test('does not mutate undeclared CC_PROFILE_DEFAULTS fields onto minimal cc profiles while resolveProfileCommandExecution computes canonical resets', () => {
