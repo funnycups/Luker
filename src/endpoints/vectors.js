@@ -243,9 +243,10 @@ function getModelScope(sourceSettings) {
  * @param {string} collectionId - The collection ID
  * @param {string} source - The source of the vector
  * @param {object} sourceSettings - The model for the source
- * @returns {Promise<vectra.LocalIndex>} - The index for the collection
+ * @param {{ createIfMissing?: boolean }} [options]
+ * @returns {Promise<vectra.LocalIndex | null>} - The index for the collection, or null when missing and createIfMissing is false
  */
-async function getIndex(directories, collectionId, source, sourceSettings) {
+async function getIndex(directories, collectionId, source, sourceSettings, { createIfMissing = false } = {}) {
     const model = getModelScope(sourceSettings);
     const sourceFolder = sanitizeFileName(source);
     const collectionFolder = sanitizeFileName(collectionId);
@@ -256,6 +257,9 @@ async function getIndex(directories, collectionId, source, sourceSettings) {
     const store = new vectra.LocalIndex(pathToFile);
 
     if (!await store.isIndexCreated()) {
+        if (!createIfMissing) {
+            return null;
+        }
         // Creating an empty index writes synced data; only this step takes a gate slot.
         await runGatedWrite({ userRoot: directories.root }, () => store.createIndex(), { dirty: false });
     }
@@ -277,7 +281,7 @@ async function insertVectorItems(directories, collectionId, source, sourceSettin
     // runs under one slot and never waits on the network.
     const vectors = await getBatchVector(source, sourceSettings, items.map(x => x.text), false, directories, request);
     await runGatedWrite({ userRoot: directories.root, handle: request?.user?.profile?.handle ?? null }, async () => {
-        const store = await getIndex(directories, collectionId, source, sourceSettings);
+        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: true });
         await store.beginUpdate();
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
@@ -303,7 +307,10 @@ async function insertVectorItems(directories, collectionId, source, sourceSettin
  * @returns {Promise<number[]>} - The hashes of the items in the collection
  */
 async function getSavedHashes(directories, collectionId, source, sourceSettings) {
-    const store = await getIndex(directories, collectionId, source, sourceSettings);
+    const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
+    if (!store) {
+        return [];
+    }
 
     const items = await store.listItems();
     const hashes = items.map(x => Number(x.metadata.hash));
@@ -322,7 +329,10 @@ async function getSavedHashes(directories, collectionId, source, sourceSettings)
  */
 async function deleteVectorItems(directories, collectionId, source, sourceSettings, hashes, handle = null) {
     await runGatedWrite({ userRoot: directories.root, handle }, async () => {
-        const store = await getIndex(directories, collectionId, source, sourceSettings);
+        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
+        if (!store) {
+            return;
+        }
         const items = await store.listItemsByMetadata({ hash: { '$in': hashes } });
 
         await store.beginUpdate();
@@ -349,8 +359,15 @@ async function deleteVectorItems(directories, collectionId, source, sourceSettin
  * @returns {Promise<{hashes: number[], metadata: object[]}>} - The metadata of the items that match the search text
  */
 async function queryCollection(directories, collectionId, source, sourceSettings, searchText, topK, threshold, includeVectors = false, request = null) {
-    const store = await getIndex(directories, collectionId, source, sourceSettings);
+    const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
     const vector = await getVector(source, sourceSettings, searchText, true, directories, request);
+    if (!store) {
+        const response = { metadata: [], hashes: [] };
+        if (includeVectors && Array.isArray(vector)) {
+            response.queryVector = vector;
+        }
+        return response;
+    }
 
     const result = await store.queryItems(vector, topK);
     const filtered = result.filter(x => x.score >= threshold);
@@ -387,7 +404,10 @@ async function multiQueryCollection(directories, collectionIds, source, sourceSe
     const results = [];
 
     for (const collectionId of collectionIds) {
-        const store = await getIndex(directories, collectionId, source, sourceSettings);
+        const store = await getIndex(directories, collectionId, source, sourceSettings, { createIfMissing: false });
+        if (!store) {
+            continue;
+        }
         const result = await store.queryItems(vector, topK);
         results.push(...result.map(result => ({ collectionId, result })));
     }
@@ -541,7 +561,10 @@ router.post('/query-by-vector', async (req, res, next) => {
         const sourceSettings = getSourceSettings(source, req);
         const includeVectors = Boolean(req.body.includeVectors);
 
-        const store = await getIndex(req.user.directories, collectionId, source, sourceSettings);
+        const store = await getIndex(req.user.directories, collectionId, source, sourceSettings, { createIfMissing: false });
+        if (!store) {
+            return res.json({ metadata: [], hashes: [] });
+        }
         const result = await store.queryItems(vector, topK);
         const filtered = result.filter(x => x.score >= threshold);
         const metadata = filtered.map(x => {

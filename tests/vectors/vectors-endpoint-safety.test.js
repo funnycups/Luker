@@ -169,4 +169,126 @@ describe('Vectors endpoint non-destructive error handling and storage write gate
 
         expect(fs.existsSync(marker)).toBe(true);
     });
+
+    test('read-only queries and deletes on missing collections return empty results without creating directories or index.json on disk', async () => {
+        const missingId = 'never-created-collection';
+        const missingId2 = 'never-created-collection-2';
+        const missingDir1 = path.join(dirs.vectors, 'webllm', missingId);
+        const missingDir2 = path.join(dirs.vectors, 'webllm', missingId2);
+        expect(fs.existsSync(missingDir1)).toBe(false);
+        expect(fs.existsSync(missingDir2)).toBe(false);
+
+        const app = makeApp();
+
+        // /query on missing collection -> empty hits, no directory created
+        const queryRes = await request(app)
+            .post('/api/vector/query')
+            .send({
+                collectionId: missingId,
+                searchText: 'hello',
+                source: 'webllm',
+                embeddings: { hello: [1, 0, 0] },
+            })
+            .expect(200);
+        expect(queryRes.body).toEqual({ metadata: [], hashes: [] });
+        expect(fs.existsSync(missingDir1)).toBe(false);
+
+        // /query with includeVectors: true on missing collection -> preserves queryVector, no directory created
+        const queryWithVecRes = await request(app)
+            .post('/api/vector/query')
+            .send({
+                collectionId: missingId,
+                searchText: 'hello',
+                source: 'webllm',
+                embeddings: { hello: [1, 0, 0] },
+                includeVectors: true,
+            })
+            .expect(200);
+        expect(queryWithVecRes.body).toEqual({ metadata: [], hashes: [], queryVector: [1, 0, 0] });
+        expect(fs.existsSync(missingDir1)).toBe(false);
+
+        // /query-by-vector on missing collection -> empty hits, no directory created
+        const byVecRes = await request(app)
+            .post('/api/vector/query-by-vector')
+            .send({
+                collectionId: missingId,
+                vector: [1, 0, 0],
+                source: 'webllm',
+            })
+            .expect(200);
+        expect(byVecRes.body).toEqual({ metadata: [], hashes: [] });
+        expect(fs.existsSync(missingDir1)).toBe(false);
+
+        // /query-multi on missing collections -> {}, no directories created
+        const multiRes = await request(app)
+            .post('/api/vector/query-multi')
+            .send({
+                collectionIds: [missingId, missingId2],
+                searchText: 'hello',
+                source: 'webllm',
+                embeddings: { hello: [1, 0, 0] },
+            })
+            .expect(200);
+        expect(multiRes.body).toEqual({});
+        expect(fs.existsSync(missingDir1)).toBe(false);
+        expect(fs.existsSync(missingDir2)).toBe(false);
+
+        // /list on missing collection -> [], no directory created
+        const listRes = await request(app)
+            .post('/api/vector/list')
+            .send({
+                collectionId: missingId,
+                source: 'webllm',
+            })
+            .expect(200);
+        expect(listRes.body).toEqual([]);
+        expect(fs.existsSync(missingDir1)).toBe(false);
+
+        // /delete on missing collection -> 200, no directory created
+        await request(app)
+            .post('/api/vector/delete')
+            .send({
+                collectionId: missingId,
+                source: 'webllm',
+                hashes: [12345],
+            })
+            .expect(200);
+        expect(fs.existsSync(missingDir1)).toBe(false);
+
+        // /insert creates the index on disk, and subsequent queries return matches
+        await request(app)
+            .post('/api/vector/insert')
+            .send({
+                collectionId: missingId,
+                source: 'webllm',
+                items: [{ hash: 42, text: 'hello', index: 0 }],
+                embeddings: { hello: [1, 0, 0] },
+            })
+            .expect(200);
+        expect(fs.existsSync(path.join(missingDir1, 'index.json'))).toBe(true);
+
+        const afterInsertQuery = await request(app)
+            .post('/api/vector/query-by-vector')
+            .send({
+                collectionId: missingId,
+                vector: [1, 0, 0],
+                source: 'webllm',
+            })
+            .expect(200);
+        expect(afterInsertQuery.body.hashes).toEqual([42]);
+
+        // /query-multi mixing existing and missing collection only queries the existing one without creating missingDir2
+        const mixedMulti = await request(app)
+            .post('/api/vector/query-multi')
+            .send({
+                collectionIds: [missingId, missingId2],
+                searchText: 'hello',
+                source: 'webllm',
+                embeddings: { hello: [1, 0, 0] },
+            })
+            .expect(200);
+        expect(mixedMulti.body[missingId]?.hashes).toEqual([42]);
+        expect(mixedMulti.body[missingId2]).toBeUndefined();
+        expect(fs.existsSync(missingDir2)).toBe(false);
+    });
 });
