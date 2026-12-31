@@ -185,6 +185,43 @@ LUKER_TEST(sqlite_transactions_and_online_backup) {
     }
 }
 
+LUKER_TEST(sqlite_rejects_embedded_nul_and_busy_close) {
+    Database db(":memory:");
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t (id) VALUES (1);");
+
+    const std::string nul_sql("SELECT 1;\0DROP TABLE t;", 23);
+    bool caught_exec_nul = false;
+    try {
+        db.exec(nul_sql);
+    } catch (const SqliteError&) {
+        caught_exec_nul = true;
+    }
+    LUKER_EXPECT_TRUE(caught_exec_nul);
+
+    bool caught_prep_nul = false;
+    try {
+        db.prepare(nul_sql);
+    } catch (const SqliteError&) {
+        caught_prep_nul = true;
+    }
+    LUKER_EXPECT_TRUE(caught_prep_nul);
+
+    auto stmt = db.prepare("SELECT id FROM t");
+    stmt->set_busy(true);
+    bool caught_busy_close = false;
+    try {
+        db.close();
+    } catch (const std::logic_error&) {
+        caught_busy_close = true;
+    }
+    LUKER_EXPECT_TRUE(caught_busy_close);
+    LUKER_EXPECT_TRUE(db.is_open());
+
+    stmt->set_busy(false);
+    db.close();
+    LUKER_EXPECT_FALSE(db.is_open());
+}
+
 int main() {
     return luker::test::run_all();
 }

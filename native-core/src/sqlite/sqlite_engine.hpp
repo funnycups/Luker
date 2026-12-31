@@ -65,6 +65,7 @@ public:
 
     void exec(std::string_view sql);
     std::shared_ptr<Statement> prepare(std::string_view sql);
+    void sync_timeout_from_db() noexcept;
     BackupResult backup_to(const std::string& dest_path, int pages_per_step = 100);
     void close();
 

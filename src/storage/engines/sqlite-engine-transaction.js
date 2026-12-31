@@ -27,6 +27,22 @@ import {
     splitWorldDocument,
 } from './doc-partition.js';
 
+const STATIC_HANDLER_STMTS = new WeakMap();
+
+function getCachedStmtGroup(db, groupKey, factory) {
+    let groups = STATIC_HANDLER_STMTS.get(db);
+    if (!groups) {
+        groups = new Map();
+        STATIC_HANDLER_STMTS.set(db, groups);
+    }
+    let stmts = groups.get(groupKey);
+    if (!stmts) {
+        stmts = factory(db);
+        groups.set(groupKey, stmts);
+    }
+    return stmts;
+}
+
 export class SqliteTransaction {
     constructor({
         db,
@@ -139,69 +155,74 @@ function walkObjectField(doc, segments) {
 
 export function registerChatHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        getHeader: db.prepare(`SELECT header_doc, integrity, message_count, body_bytes, updated_at, created_at
+    const stmt = getCachedStmtGroup(db, 'chat', (conn) => ({
+        getHeader: conn.prepare(`SELECT header_doc, integrity, message_count, body_bytes, updated_at, created_at
                                FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
-        upsertParent: db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+        upsertParent: conn.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                   ON CONFLICT(handle, char_dir, name, is_group, group_id) DO UPDATE SET
                                       header_doc = excluded.header_doc,
                                       message_count = excluded.message_count,
                                       body_bytes = excluded.body_bytes,
                                       updated_at = excluded.updated_at`),
-        insertParent: db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+        insertParent: conn.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                   ON CONFLICT(handle, char_dir, name, is_group, group_id) DO NOTHING`),
-        updateHeaderOnly: db.prepare(`UPDATE chats SET header_doc = ?, updated_at = ?
+        updateHeaderOnly: conn.prepare(`UPDATE chats SET header_doc = ?, updated_at = ?
                                       WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
-        updateHeaderAndStats: db.prepare(`UPDATE chats SET header_doc = ?, message_count = ?, body_bytes = ?, updated_at = ?
+        updateHeaderAndStats: conn.prepare(`UPDATE chats SET header_doc = ?, message_count = ?, body_bytes = ?, updated_at = ?
                                           WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
-        del: db.prepare('DELETE FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?'),
-        countMatchingParent: db.prepare(`SELECT 1 FROM chats
+        del: conn.prepare('DELETE FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?'),
+        countMatchingParent: conn.prepare(`SELECT 1 FROM chats
                                          WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
 
         // chat_messages
-        getAllMessages: db.prepare(`SELECT seq, doc FROM chat_messages
+        getAllMessages: conn.prepare(`SELECT seq, doc FROM chat_messages
                                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
                                     ORDER BY seq ASC`),
-        getMessagesFrom: db.prepare(`SELECT seq, doc FROM chat_messages
+        getMessagesFrom: conn.prepare(`SELECT seq, doc FROM chat_messages
                                      WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND seq >= ?
                                      ORDER BY seq ASC`),
-        getLastMessage: db.prepare(`SELECT seq, doc FROM chat_messages
+        getLastMessage: conn.prepare(`SELECT seq, doc FROM chat_messages
                                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
                                     ORDER BY seq DESC LIMIT 1`),
-        upsertMessage: db.prepare(`INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+        upsertMessage: conn.prepare(`INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                    ON CONFLICT(handle, char_dir, name, is_group, group_id, seq) DO UPDATE SET
                                        doc = excluded.doc,
                                        gen_id = excluded.gen_id,
                                        luker_gen_id = excluded.luker_gen_id,
                                        byte_len = excluded.byte_len`),
-        insertMessageIfAbsent: db.prepare(`INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+        insertMessageIfAbsent: conn.prepare(`INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
                                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                            ON CONFLICT(handle, char_dir, name, is_group, group_id, seq) DO NOTHING`),
-        delAllMessages: db.prepare(`DELETE FROM chat_messages
+        delAllMessages: conn.prepare(`DELETE FROM chat_messages
                                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
-        delMessagesFrom: db.prepare(`DELETE FROM chat_messages
+        delMessagesFrom: conn.prepare(`DELETE FROM chat_messages
                                      WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND seq >= ?`),
-        sumBodyBytes: db.prepare(`SELECT COALESCE(SUM(byte_len), 0) AS total_bytes FROM chat_messages
+        sumBodyBytes: conn.prepare(`SELECT COALESCE(SUM(byte_len), 0) AS total_bytes FROM chat_messages
                                   WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
 
         // chat_states
-        getSidecar: db.prepare(`SELECT doc FROM chat_states
+        getSidecar: conn.prepare(`SELECT doc FROM chat_states
                                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND namespace=?`),
-        upsertSidecar: db.prepare(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
+        upsertSidecar: conn.prepare(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
                                     VALUES (?, ?, ?, ?, ?, ?, ?)
                                     ON CONFLICT(handle, char_dir, name, is_group, group_id, namespace)
                                         DO UPDATE SET doc = excluded.doc`),
-        insertSidecar: db.prepare(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
+        insertSidecar: conn.prepare(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
                                    VALUES (?, ?, ?, ?, ?, ?, ?)
                                    ON CONFLICT(handle, char_dir, name, is_group, group_id, namespace) DO NOTHING`),
-        delSidecar: db.prepare(`DELETE FROM chat_states
+        delSidecar: conn.prepare(`DELETE FROM chat_states
                                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND namespace=?`),
-        listSidecars: db.prepare(`SELECT namespace FROM chat_states
+        listSidecars: conn.prepare(`SELECT namespace FROM chat_states
                                   WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
-    };
+        moveMessages: conn.prepare(`SELECT seq, doc, gen_id, luker_gen_id, byte_len FROM chat_messages
+                                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
+                                     ORDER BY seq ASC`),
+        moveStates: conn.prepare(`SELECT namespace, doc FROM chat_states
+                                   WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`),
+    }));
 
     tx._handlers.set('chat', {
         get(key) {
@@ -547,15 +568,10 @@ export function registerChatHandler(tx) {
     };
 
     const params = key => { const p = chatKeyToParams(key); return [p.handle, p.char_dir, p.name, p.is_group, p.group_id]; };
-    const moveMessages = db.prepare(`SELECT seq, doc, gen_id, luker_gen_id, byte_len FROM chat_messages
-                                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
-                                     ORDER BY seq ASC`);
-    const moveStates = db.prepare(`SELECT namespace, doc FROM chat_states
-                                   WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`);
     registerSqlChatMove(tx, {
         readParent: key => stmt.getHeader.get(...params(key)) ?? null,
-        readMessages: key => moveMessages.all(...params(key)),
-        readStates: key => moveStates.all(...params(key)),
+        readMessages: key => stmt.moveMessages.all(...params(key)),
+        readStates: key => stmt.moveStates.all(...params(key)),
         insertParent: (key, row) => stmt.insertParent.run(
             ...params(key), row.header_doc, row.message_count, row.body_bytes, row.updated_at, row.created_at,
         ).changes > 0,
@@ -569,22 +585,22 @@ export function registerChatHandler(tx) {
 
 export function registerSettingsHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        exists: db.prepare('SELECT 1 FROM settings WHERE handle = ?'),
-        getAllEntries: db.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?'),
-        getEntry: db.prepare('SELECT doc FROM settings_entries WHERE handle = ? AND section = ? AND entry_key = ?'),
-        getSectionEntries: db.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ? AND section = ?'),
-        hasAnyInSection: db.prepare('SELECT 1 FROM settings_entries WHERE handle = ? AND section = ? LIMIT 1'),
-        upsertParent: db.prepare(`INSERT INTO settings (handle, updated_at) VALUES (?, ?)
+    const stmt = getCachedStmtGroup(db, 'settings', (conn) => ({
+        exists: conn.prepare('SELECT 1 FROM settings WHERE handle = ?'),
+        getAllEntries: conn.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?'),
+        getEntry: conn.prepare('SELECT doc FROM settings_entries WHERE handle = ? AND section = ? AND entry_key = ?'),
+        getSectionEntries: conn.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ? AND section = ?'),
+        hasAnyInSection: conn.prepare('SELECT 1 FROM settings_entries WHERE handle = ? AND section = ? LIMIT 1'),
+        upsertParent: conn.prepare(`INSERT INTO settings (handle, updated_at) VALUES (?, ?)
                                   ON CONFLICT(handle) DO UPDATE SET updated_at = excluded.updated_at`),
-        updateParentTs: db.prepare('UPDATE settings SET updated_at = ? WHERE handle = ?'),
-        upsertEntry: db.prepare(`INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)
+        updateParentTs: conn.prepare('UPDATE settings SET updated_at = ? WHERE handle = ?'),
+        upsertEntry: conn.prepare(`INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)
                                  ON CONFLICT(handle, section, entry_key) DO UPDATE SET doc = excluded.doc`),
-        delAllEntries: db.prepare('DELETE FROM settings_entries WHERE handle = ?'),
-        delSectionEntries: db.prepare('DELETE FROM settings_entries WHERE handle = ? AND section = ?'),
-        delEntry: db.prepare('DELETE FROM settings_entries WHERE handle = ? AND section = ? AND entry_key = ?'),
-        delParent: db.prepare('DELETE FROM settings WHERE handle = ?'),
-    };
+        delAllEntries: conn.prepare('DELETE FROM settings_entries WHERE handle = ?'),
+        delSectionEntries: conn.prepare('DELETE FROM settings_entries WHERE handle = ? AND section = ?'),
+        delEntry: conn.prepare('DELETE FROM settings_entries WHERE handle = ? AND section = ? AND entry_key = ?'),
+        delParent: conn.prepare('DELETE FROM settings WHERE handle = ?'),
+    }));
 
     function loadFreshSettings(handle) {
         if (!stmt.exists.get(handle)) return null;
@@ -798,19 +814,20 @@ function presetCacheKey(p) {
 
 export function registerPresetHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        get: db.prepare('SELECT doc FROM presets WHERE handle=? AND dir_key=? AND name=?'),
-        upsert: db.prepare(`INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)
+    const stmt = getCachedStmtGroup(db, 'preset', (conn) => ({
+        get: conn.prepare('SELECT doc FROM presets WHERE handle=? AND dir_key=? AND name=?'),
+        upsert: conn.prepare(`INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(handle, dir_key, name) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at`),
-        del: db.prepare('DELETE FROM presets WHERE handle=? AND dir_key=? AND name=?'),
-        list: db.prepare('SELECT name FROM presets WHERE handle=? AND dir_key=? ORDER BY name ASC'),
-        delSidecarsForPreset: db.prepare('DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=?'),
-        getSidecar: db.prepare('SELECT doc FROM preset_states WHERE handle=? AND dir_key=? AND name=? AND namespace=?'),
-        upsertSidecar: db.prepare(`INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?)
+        del: conn.prepare('DELETE FROM presets WHERE handle=? AND dir_key=? AND name=?'),
+        list: conn.prepare('SELECT name FROM presets WHERE handle=? AND dir_key=? ORDER BY name ASC'),
+        delSidecarsForPreset: conn.prepare('DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=?'),
+        getSidecar: conn.prepare('SELECT doc FROM preset_states WHERE handle=? AND dir_key=? AND name=? AND namespace=?'),
+        upsertSidecar: conn.prepare(`INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?)
                                     ON CONFLICT(handle, dir_key, name, namespace) DO UPDATE SET doc = excluded.doc`),
-        delSidecar: db.prepare('DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=? AND namespace=?'),
-        listSidecars: db.prepare('SELECT namespace FROM preset_states WHERE handle=? AND dir_key=? AND name=?'),
-    };
+        delSidecar: conn.prepare('DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=? AND namespace=?'),
+        listSidecars: conn.prepare('SELECT namespace FROM preset_states WHERE handle=? AND dir_key=? AND name=?'),
+        listStateRecords: conn.prepare('SELECT name, namespace FROM preset_states WHERE handle=? AND dir_key=? ORDER BY name, namespace'),
+    }));
     function readPresetCacheEntry(p) {
         const cacheKey = presetCacheKey(p);
         if (!tx._presetCache || tx._mutatedPresetKeys.has(cacheKey)) {
@@ -936,33 +953,33 @@ export function registerPresetHandler(tx) {
         const p = presetKeyToParams(key);
         return stmt.listSidecars.all(p.handle, p.dir_key, p.name).map((r) => r.namespace);
     };
-    tx.listPresetStateRecords = ({ handle, dirKey }) => db.prepare('SELECT name, namespace FROM preset_states WHERE handle=? AND dir_key=? ORDER BY name, namespace').all(handle, dirKey);
+    tx.listPresetStateRecords = ({ handle, dirKey }) => stmt.listStateRecords.all(handle, dirKey);
 }
 
 export function registerWorldInfoHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        getMeta: db.prepare('SELECT meta_doc FROM worlds WHERE handle=? AND name=?'),
-        getAllEntries: db.prepare('SELECT entry_key, doc FROM world_entries WHERE handle=? AND world_name=?'),
-        upsertParent: db.prepare(`INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)
+    const stmt = getCachedStmtGroup(db, 'world', (conn) => ({
+        getMeta: conn.prepare('SELECT meta_doc FROM worlds WHERE handle=? AND name=?'),
+        getAllEntries: conn.prepare('SELECT entry_key, doc FROM world_entries WHERE handle=? AND world_name=?'),
+        upsertParent: conn.prepare(`INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)
                                   ON CONFLICT(handle, name) DO UPDATE SET meta_doc = excluded.meta_doc, updated_at = excluded.updated_at, revision = excluded.revision`),
-        updateParentMeta: db.prepare('UPDATE worlds SET meta_doc = ?, updated_at = ?, revision = ? WHERE handle = ? AND name = ?'),
-        updateParentRev: db.prepare('UPDATE worlds SET updated_at = ?, revision = ? WHERE handle = ? AND name = ?'),
-        upsertEntry: db.prepare(`INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?)
+        updateParentMeta: conn.prepare('UPDATE worlds SET meta_doc = ?, updated_at = ?, revision = ? WHERE handle = ? AND name = ?'),
+        updateParentRev: conn.prepare('UPDATE worlds SET updated_at = ?, revision = ? WHERE handle = ? AND name = ?'),
+        upsertEntry: conn.prepare(`INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?)
                                  ON CONFLICT(handle, world_name, entry_key) DO UPDATE SET doc = excluded.doc`),
-        delAllEntries: db.prepare('DELETE FROM world_entries WHERE handle=? AND world_name=?'),
-        delEntry: db.prepare('DELETE FROM world_entries WHERE handle=? AND world_name=? AND entry_key=?'),
-        del: db.prepare('DELETE FROM worlds WHERE handle=? AND name=?'),
-        delIfMatch: db.prepare('DELETE FROM worlds WHERE handle=? AND name=? AND revision=?'),
-        version: db.prepare('SELECT revision FROM worlds WHERE handle=? AND name=?'),
-        listNames: db.prepare('SELECT name FROM worlds WHERE handle=? ORDER BY name ASC'),
-        list: db.prepare(`SELECT name,
+        delAllEntries: conn.prepare('DELETE FROM world_entries WHERE handle=? AND world_name=?'),
+        delEntry: conn.prepare('DELETE FROM world_entries WHERE handle=? AND world_name=? AND entry_key=?'),
+        del: conn.prepare('DELETE FROM worlds WHERE handle=? AND name=?'),
+        delIfMatch: conn.prepare('DELETE FROM worlds WHERE handle=? AND name=? AND revision=?'),
+        version: conn.prepare('SELECT revision FROM worlds WHERE handle=? AND name=?'),
+        listNames: conn.prepare('SELECT name FROM worlds WHERE handle=? ORDER BY name ASC'),
+        list: conn.prepare(`SELECT name,
                                  CASE WHEN json_valid(meta_doc) THEN CASE WHEN json_type(meta_doc) = 'object' AND json_type(meta_doc, '$.name') = 'text'
                                       THEN json_extract(meta_doc, '$.name') END END AS display_name,
                                  CASE WHEN json_valid(meta_doc) THEN CASE WHEN json_type(meta_doc) = 'object' AND json_type(meta_doc, '$.extensions') = 'object'
                                       THEN json_extract(meta_doc, '$.extensions') END END AS extensions
                           FROM worlds WHERE handle=? ORDER BY name ASC`),
-    };
+    }));
 
     function resolveCanonical(handle, requested, catalog = stmt.listNames.all(handle).map(row => row.name)) {
         return findNameMatch(catalog, requested) || null;
@@ -1132,13 +1149,13 @@ export function registerWorldInfoHandler(tx) {
 
 export function registerNamedDocHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        get: db.prepare('SELECT doc FROM named_docs WHERE handle=? AND bucket=? AND name=?'),
-        upsert: db.prepare(`INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)
+    const stmt = getCachedStmtGroup(db, 'named-doc', (conn) => ({
+        get: conn.prepare('SELECT doc FROM named_docs WHERE handle=? AND bucket=? AND name=?'),
+        upsert: conn.prepare(`INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(handle, bucket, name) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at`),
-        del: db.prepare('DELETE FROM named_docs WHERE handle=? AND bucket=? AND name=?'),
-        list: db.prepare('SELECT name FROM named_docs WHERE handle=? AND bucket=? ORDER BY name ASC'),
-    };
+        del: conn.prepare('DELETE FROM named_docs WHERE handle=? AND bucket=? AND name=?'),
+        list: conn.prepare('SELECT name FROM named_docs WHERE handle=? AND bucket=? ORDER BY name ASC'),
+    }));
     tx._handlers.set('named-doc', {
         get(key) {
             const row = stmt.get.get(key.handle, key.bucket, key.name);
@@ -1190,16 +1207,16 @@ function groupKeyToParams(key) {
 
 export function registerGroupHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        get: db.prepare('SELECT doc, created_at FROM groups_table WHERE handle=? AND id=?'),
-        upsert: db.prepare(`INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)
+    const stmt = getCachedStmtGroup(db, 'group', (conn) => ({
+        get: conn.prepare('SELECT doc, created_at FROM groups_table WHERE handle=? AND id=?'),
+        upsert: conn.prepare(`INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(handle, id) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at`),
-        del: db.prepare('DELETE FROM groups_table WHERE handle=? AND id=?'),
-        list: db.prepare('SELECT id FROM groups_table WHERE handle=? ORDER BY id ASC'),
-        listWithDoc: db.prepare('SELECT id, doc, created_at FROM groups_table WHERE handle=? ORDER BY id ASC'),
-        listGroupChats: db.prepare(`SELECT group_id, updated_at, (octet_length(header_doc) + body_bytes) AS doc_len
+        del: conn.prepare('DELETE FROM groups_table WHERE handle=? AND id=?'),
+        list: conn.prepare('SELECT id FROM groups_table WHERE handle=? ORDER BY id ASC'),
+        listWithDoc: conn.prepare('SELECT id, doc, created_at FROM groups_table WHERE handle=? ORDER BY id ASC'),
+        listGroupChats: conn.prepare(`SELECT group_id, updated_at, (octet_length(header_doc) + body_bytes) AS doc_len
                                     FROM chats WHERE handle=? AND is_group=1`),
-    };
+    }));
 
     tx._handlers.set('group', {
         get(key) {
@@ -1282,12 +1299,12 @@ export function registerGroupHandler(tx) {
 
 export function registerStatsHandler(tx) {
     const db = tx._db;
-    const stmt = {
-        get: db.prepare('SELECT doc FROM stats WHERE handle=?'),
-        upsert: db.prepare(`INSERT INTO stats (handle, doc, updated_at) VALUES (?, ?, ?)
+    const stmt = getCachedStmtGroup(db, 'stats', (conn) => ({
+        get: conn.prepare('SELECT doc FROM stats WHERE handle=?'),
+        upsert: conn.prepare(`INSERT INTO stats (handle, doc, updated_at) VALUES (?, ?, ?)
                             ON CONFLICT(handle) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at`),
-        del: db.prepare('DELETE FROM stats WHERE handle=?'),
-    };
+        del: conn.prepare('DELETE FROM stats WHERE handle=?'),
+    }));
     tx._handlers.set('stats', {
         get(key) {
             const row = stmt.get.get(key.handle);

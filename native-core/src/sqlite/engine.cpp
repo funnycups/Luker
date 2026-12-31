@@ -40,6 +40,13 @@ struct DatabaseState {
         if (db == nullptr) {
             return;
         }
+        if (!suppress_errors) {
+            for (Statement* stmt : statements) {
+                if (stmt->is_busy()) {
+                    throw std::logic_error("This database connection is busy executing a query");
+                }
+            }
+        }
         for (Statement* stmt : statements) {
             stmt->detach_and_finalize_locked();
         }
@@ -317,6 +324,9 @@ const std::string& Database::name() const noexcept {
 }
 
 void Database::exec(std::string_view sql) {
+    if (sql.find('\0') != std::string_view::npos) {
+        throw SqliteError(SQLITE_ERROR, "SQLITE_ERROR", "SQL string cannot contain embedded NUL bytes");
+    }
     sqlite3* db = nullptr;
     {
         std::lock_guard<std::mutex> lock(state_->lifecycle_mutex);
@@ -362,6 +372,9 @@ void Database::exec(std::string_view sql) {
 }
 
 std::shared_ptr<Statement> Database::prepare(std::string_view sql) {
+    if (sql.find('\0') != std::string_view::npos) {
+        throw SqliteError(SQLITE_ERROR, "SQLITE_ERROR", "SQL string cannot contain embedded NUL bytes");
+    }
     std::lock_guard<std::mutex> lock(state_->lifecycle_mutex);
     if (state_->db == nullptr) {
         throw SqliteError(SQLITE_MISUSE, "SQLITE_MISUSE", "The database connection is not open");
@@ -394,6 +407,22 @@ std::shared_ptr<Statement> Database::prepare(std::string_view sql) {
     auto wrapped = std::make_shared<Statement>(state_, stmt, std::string(sql));
     state_->statements.insert(wrapped.get());
     return wrapped;
+}
+
+void Database::sync_timeout_from_db() noexcept {
+    if (!state_) return;
+    std::lock_guard<std::mutex> lock(state_->lifecycle_mutex);
+    if (state_->db == nullptr) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(state_->db, "PRAGMA busy_timeout;", -1, &stmt, nullptr) == SQLITE_OK && stmt != nullptr) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const int ms = sqlite3_column_int(stmt, 0);
+            if (ms >= 0) {
+                state_->timeout_ms = ms;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
 }
 
 BackupResult backup_database_state(
@@ -466,7 +495,8 @@ BackupResult backup_database_state(
         if (rc == SQLITE_DONE) {
             break;
         }
-        if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+        const int primary_rc = rc & 0xFF;
+        if (primary_rc == SQLITE_BUSY || primary_rc == SQLITE_LOCKED) {
             if (std::chrono::steady_clock::now() < deadline) {
                 sqlite3_sleep(5);
                 continue;

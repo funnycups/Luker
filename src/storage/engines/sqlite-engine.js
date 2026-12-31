@@ -502,9 +502,23 @@ export class SqliteEngine {
      * @returns {Promise<import('node:stream').Readable>}
      */
     async dumpUser(handle, { categories = null } = {}) {
-        const db = this._dbFor(handle);
+        this._assertOpen();
         const tmpPath = path.join(os.tmpdir(), `luker-dump-${randomBytes(8).toString('hex')}.sqlite`);
-        await db.backup(tmpPath);
+        const prev = this._txTail.get(handle) || Promise.resolve();
+        const backupRun = prev.then(async () => {
+            this._assertOpen();
+            const db = this._dbFor(handle);
+            await db.backup(tmpPath);
+        });
+        const tail = backupRun.catch(() => {});
+        this._txTail.set(handle, tail);
+        try {
+            await backupRun;
+        } finally {
+            if (this._txTail.get(handle) === tail) {
+                this._txTail.delete(handle);
+            }
+        }
         if (categories != null && !isFullEngineCategories(categories)) {
             const cats = normalizeEngineCategories(categories);
             let tmpDb;
@@ -691,6 +705,9 @@ export class SqliteEngine {
                             ? `SELECT ${colsCsv} FROM ${table} WHERE handle = ? AND ${cond}`
                             : `SELECT ${colsCsv} FROM ${table} WHERE handle = ?`,
                     );
+                    if (typeof selectStmt.safeIntegers === 'function') {
+                        selectStmt.safeIntegers(true);
+                    }
                     let writeSql;
                     if (mode === 'merge') {
                         // Use ON CONFLICT DO UPDATE instead of INSERT OR REPLACE so merging
