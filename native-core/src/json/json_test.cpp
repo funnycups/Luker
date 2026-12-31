@@ -1,5 +1,6 @@
 #include "jsonl_engine.hpp"
 #include "luker_native/core_metadata.hpp"
+#include "luker_native/platform_fs.hpp"
 #include "test_harness.hpp"
 
 #include <cstdio>
@@ -234,32 +235,47 @@ LUKER_TEST(parse_jsonl_lines_validates_and_normalizes) {
     LUKER_EXPECT_EQ(lines[1], std::string("{\"b\":2}"));
 }
 
-#if !defined(_WIN32)
-LUKER_TEST(inspect_rejects_symlinks_and_non_regular_files) {
+LUKER_TEST(inspect_rejects_non_regular_files_and_supports_unicode_paths_and_casefolding) {
     TempDirGuard tmp;
-    const std::string target = tmp.write_file(
-        "target.jsonl",
-        "{\"chat_metadata\":{}}\n{\"name\":\"User\",\"mes\":\"hello\"}\n");
-    const auto symlink_path = tmp.dir / "link.jsonl";
-    std::filesystem::create_symlink(target, symlink_path);
-
+    const auto dir_utf8 = luker::native::platform::fs_path_to_utf8(tmp.dir);
     JsonlInspectResult res;
     JsonlError err;
-    LUKER_EXPECT_FALSE(inspect_jsonl_file(symlink_path.string(), &res, &err));
+
+    // Direct directory read must be rejected on every OS (including Windows).
+    LUKER_EXPECT_FALSE(inspect_jsonl_file(dir_utf8, &res, &err));
     LUKER_EXPECT_EQ(static_cast<int>(err.code), static_cast<int>(JsonlErrorCode::NotRegularFile));
     LUKER_EXPECT_EQ(
         std::string(jsonl_error_code_name(err.code)),
         std::string("LUKER_JSONL_NOT_REGULAR_FILE"));
 
-    // Direct directory read must also be rejected as non-regular file.
+    // Non-ASCII UTF-8 file path + Vietnamese & Greek final-sigma case-folding
+    const auto unicode_path = tmp.dir / luker::native::platform::utf8_to_fs_path("对话-TiếngViệt.jsonl");
+    const std::string payload =
+        "{\"chat_metadata\":{}}\n"
+        "{\"name\":\"User\",\"mes\":\"TIẾNG VIỆT and ὈΔΥΣΣΕΎΣ\",\"send_date\":\"2026-01-01\"}\n";
+    {
+        std::ofstream out(unicode_path, std::ios::binary);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    const std::string unicode_path_utf8 = luker::native::platform::fs_path_to_utf8(unicode_path);
+    LUKER_EXPECT_TRUE(inspect_jsonl_file(unicode_path_utf8, &res, &err));
+    LUKER_EXPECT_EQ(res.message_count, static_cast<size_t>(1));
+
+    JsonlSearchOptions frag_opts;
+    frag_opts.match_all_fragments = true;
+    frag_opts.fragments = {"tiếng", "việt", "ὀδυσσεύς"};
+    JsonlSearchResult sres;
+    LUKER_EXPECT_TRUE(search_jsonl_file(unicode_path_utf8, "tiếng việt ὀδυσσεύς", frag_opts, &sres, &err));
+    LUKER_EXPECT_TRUE(sres.all_fragments_matched);
+
+#if !defined(_WIN32)
+    const auto symlink_path = tmp.dir / "link.jsonl";
+    std::filesystem::create_symlink(unicode_path, symlink_path);
     err = JsonlError{};
-    LUKER_EXPECT_FALSE(inspect_jsonl_file(tmp.dir.string(), &res, &err));
+    LUKER_EXPECT_FALSE(inspect_jsonl_file(symlink_path.string(), &res, &err));
     LUKER_EXPECT_EQ(static_cast<int>(err.code), static_cast<int>(JsonlErrorCode::NotRegularFile));
-    LUKER_EXPECT_EQ(
-        std::string(jsonl_error_code_name(err.code)),
-        std::string("LUKER_JSONL_NOT_REGULAR_FILE"));
-}
 #endif
+}
 
 int main() {
     return luker::test::run_all();

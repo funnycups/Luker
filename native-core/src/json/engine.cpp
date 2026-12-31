@@ -129,9 +129,10 @@ inline uint32_t decode_utf8_next(std::string_view s, size_t* pos) noexcept {
     return b0;
 }
 
-// Unicode simple lowercase mapping matching JS String.prototype.toLowerCase()
-// across ASCII, Latin-1, Latin Extended-A/B, Greek, Cyrillic, Armenian, and Fullwidth.
-void unicode_tolower_utf8(std::string_view input, std::string* out) {
+// Unicode simple case folding across ASCII, Latin-1, Latin Extended-A/B,
+// Latin Extended Additional (Vietnamese), Greek (unifying final sigma ς/Σ -> σ)
+// and Greek Extended, Cyrillic, Armenian, Georgian, and Fullwidth Latin.
+void unicode_casefold_utf8(std::string_view input, std::string* out) {
     out->clear();
     out->reserve(input.size());
     size_t pos = 0;
@@ -143,14 +144,16 @@ void unicode_tolower_utf8(std::string_view input, std::string* out) {
             continue;
         }
         const uint32_t cp = decode_utf8_next(input, &pos);
-        // Special Turkish dotted I (U+0130 -> 'i' + U+0307)
+        // Turkish dotted capital I (U+0130 -> 'i' + U+0307) matching JS toLowerCase()
         if (cp == 0x0130u) {
             out->push_back('i');
             append_utf8(*out, 0x0307u);
             continue;
         }
         uint32_t lower = cp;
-        if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) {
+        if (cp == 0x00B5u) {
+            lower = 0x03BCu;
+        } else if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) {
             lower = cp + 0x20u;
         } else if (cp >= 0x0100u && cp <= 0x012Eu && (cp % 2u == 0u)) {
             lower = cp + 1u;
@@ -164,6 +167,27 @@ void unicode_tolower_utf8(std::string_view input, std::string* out) {
             lower = 0x00FFu;
         } else if (cp >= 0x0179u && cp <= 0x017Du && (cp % 2u == 1u)) {
             lower = cp + 1u;
+        } else if (cp == 0x017Fu) {
+            lower = 's';
+        } else if ((cp >= 0x01CDu && cp <= 0x01DBu && (cp % 2u == 1u))
+                   || (cp >= 0x01DEu && cp <= 0x01EEu && (cp % 2u == 0u))
+                   || (cp >= 0x01F8u && cp <= 0x021Eu && (cp % 2u == 0u))
+                   || (cp >= 0x0222u && cp <= 0x0232u && (cp % 2u == 0u))) {
+            lower = cp + 1u;
+        } else if (cp == 0x01C4u || cp == 0x01C5u) {
+            lower = 0x01C6u;
+        } else if (cp == 0x01C7u || cp == 0x01C8u) {
+            lower = 0x01C9u;
+        } else if (cp == 0x01CAu || cp == 0x01CBu) {
+            lower = 0x01CCu;
+        } else if (cp == 0x01F1u || cp == 0x01F2u) {
+            lower = 0x01F3u;
+        } else if (cp == 0x01F4u) {
+            lower = 0x01F5u;
+        } else if (cp == 0x03C2u) {
+            // Unify Greek final sigma with normal lowercase sigma so word-final
+            // uppercase/lowercase queries always match regardless of word boundary.
+            lower = 0x03C3u;
         } else if (cp >= 0x0391u && cp <= 0x03ABu && cp != 0x03A2u) {
             lower = cp + 0x20u;
         } else if (cp == 0x0386u) {
@@ -182,18 +206,63 @@ void unicode_tolower_utf8(std::string_view input, std::string* out) {
             lower = cp + 1u;
         } else if (cp >= 0x048Au && cp <= 0x04BEu && (cp % 2u == 0u)) {
             lower = cp + 1u;
+        } else if (cp == 0x04C0u) {
+            lower = 0x04CFu;
         } else if (cp >= 0x04C1u && cp <= 0x04CDu && (cp % 2u == 1u)) {
             lower = cp + 1u;
         } else if (cp >= 0x04D0u && cp <= 0x052Eu && (cp % 2u == 0u)) {
             lower = cp + 1u;
         } else if (cp >= 0x0531u && cp <= 0x0556u) {
             lower = cp + 0x30u;
+        } else if (cp >= 0x10A0u && cp <= 0x10C5u) {
+            lower = cp + 0x1C60u;
+        } else if ((cp >= 0x1C90u && cp <= 0x1CBAu) || (cp >= 0x1CBDu && cp <= 0x1CBFu)) {
+            lower = cp - 0x0BC0u;
+        } else if ((cp >= 0x1E00u && cp <= 0x1E94u && (cp % 2u == 0u))
+                   || (cp >= 0x1EA0u && cp <= 0x1EFEu && (cp % 2u == 0u))) {
+            lower = cp + 1u;
+        } else if (cp == 0x1E9Eu) {
+            lower = 0x00DFu;
+        } else if ((cp >= 0x1F08u && cp <= 0x1F0Fu)
+                   || (cp >= 0x1F18u && cp <= 0x1F1Du)
+                   || (cp >= 0x1F28u && cp <= 0x1F2Fu)
+                   || (cp >= 0x1F38u && cp <= 0x1F3Fu)
+                   || (cp >= 0x1F48u && cp <= 0x1F4Du)
+                   || (cp == 0x1F59u || cp == 0x1F5Bu || cp == 0x1F5Du || cp == 0x1F5Fu)
+                   || (cp >= 0x1F68u && cp <= 0x1F6Fu)
+                   || (cp >= 0x1F88u && cp <= 0x1F8Fu)
+                   || (cp >= 0x1F98u && cp <= 0x1F9Fu)
+                   || (cp >= 0x1FA8u && cp <= 0x1FAFu)
+                   || (cp == 0x1FB8u || cp == 0x1FB9u)
+                   || (cp == 0x1FD8u || cp == 0x1FD9u)
+                   || (cp == 0x1FE8u || cp == 0x1FE9u)) {
+            lower = cp - 8u;
+        } else if (cp == 0x1FBAu || cp == 0x1FBBu) {
+            lower = cp - 0x4Au;
+        } else if (cp >= 0x1FC8u && cp <= 0x1FCBu) {
+            lower = cp - 0x56u;
+        } else if (cp == 0x1FDAu || cp == 0x1FDBu) {
+            lower = cp - 0x64u;
+        } else if (cp == 0x1FEAu || cp == 0x1FEBu) {
+            lower = cp - 0x70u;
+        } else if (cp == 0x1FECu) {
+            lower = 0x1FE5u;
+        } else if (cp == 0x1FF8u || cp == 0x1FF9u) {
+            lower = cp - 0x80u;
+        } else if (cp == 0x1FFAu || cp == 0x1FFBu) {
+            lower = cp - 0x7Eu;
+        } else if (cp == 0x1FBCu || cp == 0x1FCCu || cp == 0x1FFCu) {
+            lower = cp - 9u;
+        } else if (cp == 0x2126u) {
+            lower = 0x03C9u;
         } else if (cp == 0x212Au) {
             lower = 'k';
         } else if (cp == 0x212Bu) {
             lower = 0x00E5u;
         } else if (cp >= 0xFF21u && cp <= 0xFF3Au) {
             lower = cp + 0x20u;
+        } else if (cp >= 0x10400u && cp <= 0x10427u) {
+            lower = cp + 0x28u;
         }
         append_utf8(*out, lower);
     }
@@ -227,7 +296,7 @@ bool contains_lowered_needle(
         return contains_case_insensitive_ascii(haystack, lowered_needle);
     }
     if (!(*haystack_lowered)) {
-        unicode_tolower_utf8(haystack, scratch_lower);
+        unicode_casefold_utf8(haystack, scratch_lower);
         *haystack_lowered = true;
     }
     return scratch_lower->find(lowered_needle) != std::string::npos;
@@ -517,14 +586,6 @@ bool extract_field_view(
             }
             return false;
         }
-        case simdjson::dom::element_type::BOOL: {
-            bool v = false;
-            if (field.get_bool().get(v) == simdjson::SUCCESS) {
-                *out_view = v ? std::string_view("true") : std::string_view("false");
-                return true;
-            }
-            return false;
-        }
         default:
             return false;
     }
@@ -765,7 +826,7 @@ bool search_jsonl_impl(
             fragments.reserve(options.fragments.size());
             for (const auto& raw_frag : options.fragments) {
                 std::string lowered;
-                unicode_tolower_utf8(raw_frag, &lowered);
+                unicode_casefold_utf8(raw_frag, &lowered);
                 if (!lowered.empty()) {
                     const bool ascii = is_pure_ascii(lowered);
                     fragments.push_back(LoweredNeedle{std::move(lowered), ascii});
@@ -779,7 +840,7 @@ bool search_jsonl_impl(
                 while (i < query.size() && !is_ascii_whitespace(query[i])) ++i;
                 if (i > start) {
                     std::string lowered;
-                    unicode_tolower_utf8(query.substr(start, i - start), &lowered);
+                    unicode_casefold_utf8(query.substr(start, i - start), &lowered);
                     if (!lowered.empty()) {
                         const bool ascii = is_pure_ascii(lowered);
                         fragments.push_back(LoweredNeedle{std::move(lowered), ascii});
@@ -791,7 +852,7 @@ bool search_jsonl_impl(
             out->all_fragments_matched = true;
         }
     } else {
-        unicode_tolower_utf8(query, &single_needle.text);
+        unicode_casefold_utf8(query, &single_needle.text);
         single_needle.is_ascii = is_pure_ascii(single_needle.text);
         if (single_needle.text.empty()) {
             out->all_fragments_matched = true;
@@ -862,16 +923,6 @@ bool search_jsonl_impl(
                     out->all_fragments_matched = true;
                     out->completing_seq = static_cast<int64_t>(seq);
                     out->completing_message.assign(mes_view.data(), mes_view.size());
-                    extract_field_as_string(elem, "name", &name);
-                    extract_field_as_string(elem, "send_date", &send_date);
-                    out->matches.push_back(JsonlSearchMatch{
-                        seq,
-                        out->completing_message,
-                        name,
-                        send_date,
-                        "mes",
-                        -1,
-                    });
                 }
             }
             return true;
@@ -1214,9 +1265,11 @@ std::vector<JsonlBatchSearchEntry> search_jsonl_files(
             &entry.error);
     };
 
+    // Hardware I/O concurrency bound: saturate local SSD queues without spawning
+    // dozens of competing OS reader threads on high-core-count container hosts.
     const unsigned int hw = std::thread::hardware_concurrency();
     const size_t thread_count = (hw > 1 && file_paths.size() > 1)
-        ? std::min<size_t>(file_paths.size(), static_cast<size_t>(hw))
+        ? std::min<size_t>({file_paths.size(), static_cast<size_t>(hw), static_cast<size_t>(8)})
         : 1;
 
     if (thread_count <= 1) {

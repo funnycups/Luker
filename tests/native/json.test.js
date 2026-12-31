@@ -53,8 +53,8 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
             chat_metadata: { lorebook: 'ParityBook', note: '中文备注' },
         };
         const messages = [
-            { name: 'Tester', is_user: true, mes: 'Alpha fragment with 汉字', send_date: '2026-02-01T10:00:00.000Z', extra: { gen_id: 'gid-a' } },
-            { name: 'Alice', is_user: false, mes: 'Beta fragment with Привет', send_date: '2026-02-01T10:01:00.000Z', swipes: ['Beta fragment with Привет', 'Alt'], extra: { luker_generation_id: '  lgid-b  ' } },
+            { name: 'Tester', is_user: true, mes: 'Alpha fragment with 汉字 and TIẾNG VIỆT', send_date: '2026-02-01T10:00:00.000Z', extra: { gen_id: 'gid-a' } },
+            { name: 'Alice', is_user: false, mes: 'Beta fragment with Привет and ὈΔΥΣΣΕΎΣ', send_date: '2026-02-01T10:01:00.000Z', swipes: ['Beta fragment with Привет', 'Alt'], extra: { luker_generation_id: '  lgid-b  ' } },
             { name: 'Tester', is_user: true, mes: 'Tail message 🎉', send_date: '2026-02-01T10:02:00.000Z', extra: { gen_id: 'gid-c' } },
         ];
 
@@ -64,11 +64,11 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
             { name: 'Tester', is_user: true, mes: 'unrelated body' },
         ], null);
 
-        // Also plant a BOM+CRLF chat and a corrupt chat
+        // Also plant a BOM+CRLF chat with blank CRLF lines and a corrupt chat
         const bomFile = path.join(dirs.chats, 'Alice', 'bom-crlf.jsonl');
         fs.writeFileSync(
             bomFile,
-            `\uFEFF${JSON.stringify({ user_name: 'Tester', chat_metadata: { integrity: 'bom-int' } })}\r\n`
+            `\uFEFF${JSON.stringify({ user_name: 'Tester', chat_metadata: { integrity: 'bom-int' } })}\r\n\r\n`
             + `${JSON.stringify({ name: 'Tester', mes: 'BOM line one', send_date: '2026-03-01T00:00:00.000Z' })}\r\n`,
             'utf8',
         );
@@ -128,6 +128,7 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
                     emptyInfo: tx.getChatInfo(keyEmpty),
                     emptyLast: tx.getLastChatMessage(keyEmpty),
                     bomInfo: tx.getChatInfo(keyBom),
+                    bomFullDoc: await tx.getResource(keyBom),
                     missingInfo: tx.getChatInfo(keyMissing),
                     corruptErrors,
                 };
@@ -135,7 +136,7 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
 
             const owner = { handle, directories: dirs };
             const searchAll = await searchChats(owner, { charDir: 'Alice', query: '' });
-            const searchCrossMsg = await searchChats(owner, { charDir: 'Alice', query: 'alpha привет' });
+            const searchCrossMsg = await searchChats(owner, { charDir: 'Alice', query: 'alpha привет tiếng việt ὀδυσσεύς' });
             const searchName = await searchChats(owner, { charDir: 'Alice', query: 'name-match' });
             const searchCjk = await searchChats(owner, { charDir: 'Alice', query: '汉字' });
             const searchLimited = await searchChats(owner, { charDir: 'Alice', query: '', max: 2 });

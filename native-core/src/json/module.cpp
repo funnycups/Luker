@@ -345,27 +345,6 @@ napi_value search_result_to_js(napi_env env, const JsonlSearchResult& res) {
     return obj;
 }
 
-napi_value napi_inspect_jsonl_file(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value argv[1] = {nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 1) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "inspectJsonlFile requires (filePath)");
-    }
-    std::string file_path;
-    if (!napi::read_utf8(env, argv[0], &file_path)) {
-        return nullptr;
-    }
-    JsonlInspectResult res;
-    JsonlError err;
-    if (!inspect_jsonl_file(file_path, &res, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return inspect_result_to_js(env, res);
-}
-
 napi_value napi_inspect_jsonl_buffer(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value argv[1] = {nullptr};
@@ -431,33 +410,6 @@ bool read_range_args(napi_env env, size_t argc, napi_value* argv, int64_t* from_
     return true;
 }
 
-napi_value napi_read_jsonl_range(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3] = {nullptr, nullptr, nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 1) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "readJsonlRange requires (filePath, fromSeq?, count?)");
-    }
-    std::string file_path;
-    if (!napi::read_utf8(env, argv[0], &file_path)) {
-        return nullptr;
-    }
-    int64_t from_seq = 0;
-    bool has_count = false;
-    int64_t count = 0;
-    if (!read_range_args(env, argc, argv, &from_seq, &has_count, &count)) {
-        return nullptr;
-    }
-    std::vector<std::string> lines;
-    JsonlError err;
-    if (!read_jsonl_range_file(file_path, from_seq, has_count, count, &lines, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return make_string_array(env, lines);
-}
-
 napi_value napi_read_jsonl_range_buffer(napi_env env, napi_callback_info info) {
     size_t argc = 3;
     napi_value argv[3] = {nullptr, nullptr, nullptr};
@@ -483,28 +435,6 @@ napi_value napi_read_jsonl_range_buffer(napi_env env, napi_callback_info info) {
         return throw_jsonl_error(env, err);
     }
     return make_string_array(env, lines);
-}
-
-napi_value napi_read_jsonl_by_seq(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 2) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "readJsonlBySeq requires (filePath, seqs)");
-    }
-    std::string file_path;
-    if (!napi::read_utf8(env, argv[0], &file_path)) return nullptr;
-    std::vector<size_t> seqs;
-    if (!read_seq_array(env, argv[1], &seqs)) return nullptr;
-
-    std::vector<JsonlSeqMessage> items;
-    JsonlError err;
-    if (!read_jsonl_by_seq_file(file_path, seqs, &items, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return seq_messages_to_js(env, items);
 }
 
 napi_value napi_read_jsonl_by_seq_buffer(napi_env env, napi_callback_info info) {
@@ -557,54 +487,6 @@ napi_value napi_find_gen_ids_buffer(napi_env env, napi_callback_info info) {
     return out;
 }
 
-napi_value napi_search_jsonl_file(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3] = {nullptr, nullptr, nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 2) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "searchJsonlFile requires (filePath, query, options?)");
-    }
-    std::string file_path;
-    std::string query;
-    if (!napi::read_utf8(env, argv[0], &file_path)) return nullptr;
-    if (!napi::read_utf8(env, argv[1], &query)) return nullptr;
-    JsonlSearchOptions opts;
-    if (!read_search_options(env, argc >= 3 ? argv[2] : nullptr, &opts)) return nullptr;
-
-    JsonlSearchResult res;
-    JsonlError err;
-    if (!search_jsonl_file(file_path, query, opts, &res, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return search_result_to_js(env, res);
-}
-
-napi_value napi_search_jsonl_buffer(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3] = {nullptr, nullptr, nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 2) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "searchJsonlBuffer requires (input, query, options?)");
-    }
-    InputBytes input;
-    std::string query;
-    if (!read_buffer_or_string(env, argv[0], &input)) return nullptr;
-    if (!napi::read_utf8(env, argv[1], &query)) return nullptr;
-    JsonlSearchOptions opts;
-    if (!read_search_options(env, argc >= 3 ? argv[2] : nullptr, &opts)) return nullptr;
-
-    JsonlSearchResult res;
-    JsonlError err;
-    if (!search_jsonl_buffer(input.data, input.len, query, opts, &res, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return search_result_to_js(env, res);
-}
-
 struct AsyncBatchSearchWork {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
@@ -626,6 +508,60 @@ void async_batch_search_execute(napi_env /* env */, void* data) {
     }
 }
 
+void reject_batch_search_deferred(napi_env env, napi_deferred deferred, std::string_view message) {
+    bool has_exc = false;
+    if (napi_is_exception_pending(env, &has_exc) == napi_ok && has_exc) {
+        napi_value pending = nullptr;
+        napi_get_and_clear_last_exception(env, &pending);
+        if (pending != nullptr) {
+            napi_reject_deferred(env, deferred, pending);
+            return;
+        }
+    }
+    napi_value err_code = nullptr;
+    napi_value err_msg = nullptr;
+    napi_value err_obj = nullptr;
+    if (napi_create_string_utf8(env, "LUKER_JSONL_ASYNC_ERROR", NAPI_AUTO_LENGTH, &err_code) == napi_ok
+        && napi_create_string_utf8(env, message.data(), message.size(), &err_msg) == napi_ok
+        && napi_create_error(env, err_code, err_msg, &err_obj) == napi_ok
+        && err_obj != nullptr) {
+        napi_reject_deferred(env, deferred, err_obj);
+        return;
+    }
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    napi_reject_deferred(env, deferred, undef);
+}
+
+napi_value build_batch_search_js_array(napi_env env, const std::vector<JsonlBatchSearchEntry>& entries) {
+    napi_value arr = nullptr;
+    if (!napi::check_status(env, napi_create_array_with_length(env, entries.size(), &arr), "napi_create_array_with_length")) {
+        return nullptr;
+    }
+
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        napi_value item = napi::make_object(env);
+        if (!item) return nullptr;
+        if (!napi::set_named(env, item, "ok", napi::make_bool(env, e.ok))) return nullptr;
+        if (!napi::set_named(env, item, "filePath", napi::make_string(env, e.file_path))) return nullptr;
+        if (e.ok) {
+            napi_value res_val = search_result_to_js(env, e.result);
+            if (!res_val) return nullptr;
+            if (!napi::set_named(env, item, "result", res_val)) return nullptr;
+        } else {
+            if (!napi::set_named(env, item, "code", napi::make_string(env, jsonl_error_code_name(e.error.code)))) return nullptr;
+            if (!napi::set_named(env, item, "error", napi::make_string(env, e.error.message))) return nullptr;
+            if (!napi::set_named(env, item, "line", make_size(env, e.error.line))) return nullptr;
+            if (!napi::set_named(env, item, "errno", napi::make_int32(env, e.error.errno_value))) return nullptr;
+        }
+        if (!napi::check_status(env, napi_set_element(env, arr, static_cast<uint32_t>(i), item), "napi_set_element")) {
+            return nullptr;
+        }
+    }
+    return arr;
+}
+
 void async_batch_search_complete(napi_env env, napi_status status, void* data) {
     std::unique_ptr<AsyncBatchSearchWork> ctx(static_cast<AsyncBatchSearchWork*>(data));
     if (ctx->work != nullptr) {
@@ -637,39 +573,14 @@ void async_batch_search_complete(napi_env env, napi_status status, void* data) {
         const std::string msg = !ctx->fatal_error.empty()
             ? ctx->fatal_error
             : "searchJsonlFilesAsync worker failed";
-        napi_value err_code = napi::make_string(env, "LUKER_JSONL_ASYNC_ERROR");
-        napi_value err_msg = napi::make_string(env, msg);
-        napi_value err_obj = nullptr;
-        if (err_code && err_msg && napi_create_error(env, err_code, err_msg, &err_obj) == napi_ok) {
-            napi_reject_deferred(env, ctx->deferred, err_obj);
-        }
+        reject_batch_search_deferred(env, ctx->deferred, msg);
         return;
     }
 
-    napi_value arr = nullptr;
-    if (napi_create_array_with_length(env, ctx->entries.size(), &arr) != napi_ok) {
+    napi_value arr = build_batch_search_js_array(env, ctx->entries);
+    if (arr == nullptr) {
+        reject_batch_search_deferred(env, ctx->deferred, "Failed to materialize searchJsonlFilesAsync result");
         return;
-    }
-
-    for (size_t i = 0; i < ctx->entries.size(); ++i) {
-        const auto& e = ctx->entries[i];
-        napi_value item = napi::make_object(env);
-        if (!item) return;
-        if (!napi::set_named(env, item, "ok", napi::make_bool(env, e.ok))) return;
-        if (!napi::set_named(env, item, "filePath", napi::make_string(env, e.file_path))) return;
-        if (e.ok) {
-            napi_value res_val = search_result_to_js(env, e.result);
-            if (!res_val) return;
-            if (!napi::set_named(env, item, "result", res_val)) return;
-        } else {
-            if (!napi::set_named(env, item, "code", napi::make_string(env, jsonl_error_code_name(e.error.code)))) return;
-            if (!napi::set_named(env, item, "error", napi::make_string(env, e.error.message))) return;
-            if (!napi::set_named(env, item, "line", make_size(env, e.error.line))) return;
-            if (!napi::set_named(env, item, "errno", napi::make_int32(env, e.error.errno_value))) return;
-        }
-        if (napi_set_element(env, arr, static_cast<uint32_t>(i), item) != napi_ok) {
-            return;
-        }
     }
 
     napi_resolve_deferred(env, ctx->deferred, arr);
@@ -722,39 +633,6 @@ napi_value napi_search_jsonl_files_async(napi_env env, napi_callback_info info) 
     return promise;
 }
 
-napi_value napi_parse_jsonl_lines(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
-    if (!napi::check_status(env, napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr), "napi_get_cb_info")) {
-        return nullptr;
-    }
-    if (argc < 1) {
-        return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "parseJsonlLines requires (input, options?)");
-    }
-    InputBytes input;
-    if (!read_buffer_or_string(env, argv[0], &input)) return nullptr;
-
-    JsonlParseOptions opts;
-    if (argc >= 2 && argv[1] != nullptr) {
-        napi_valuetype t = napi_undefined;
-        if (!napi::check_status(env, napi_typeof(env, argv[1], &t), "napi_typeof")) return nullptr;
-        if (t != napi_undefined && t != napi_null) {
-            if (t != napi_object) {
-                return napi::throw_type_error(env, "LUKER_JSONL_INVALID_ARG", "parseJsonlLines options must be an object");
-            }
-            if (!read_optional_bool_prop(env, argv[1], "skipWhitespaceLines", &opts.skip_whitespace_lines)) return nullptr;
-            if (!read_optional_bool_prop(env, argv[1], "requireHeaderObject", &opts.require_header_object)) return nullptr;
-        }
-    }
-
-    std::vector<std::string> lines;
-    JsonlError err;
-    if (!parse_jsonl_lines(input.data, input.len, opts, &lines, &err)) {
-        return throw_jsonl_error(env, err);
-    }
-    return make_string_array(env, lines);
-}
-
 }  // namespace
 
 bool register_json_module(napi_env env, napi_value root_exports) {
@@ -764,17 +642,11 @@ bool register_json_module(napi_env env, napi_value root_exports) {
     napi_value ns = napi::make_object(env);
     if (!ns) return false;
 
-    if (!napi::set_named_function(env, ns, "inspectJsonlFile", napi_inspect_jsonl_file)) return false;
     if (!napi::set_named_function(env, ns, "inspectJsonlBuffer", napi_inspect_jsonl_buffer)) return false;
-    if (!napi::set_named_function(env, ns, "readJsonlRange", napi_read_jsonl_range)) return false;
     if (!napi::set_named_function(env, ns, "readJsonlRangeBuffer", napi_read_jsonl_range_buffer)) return false;
-    if (!napi::set_named_function(env, ns, "readJsonlBySeq", napi_read_jsonl_by_seq)) return false;
     if (!napi::set_named_function(env, ns, "readJsonlBySeqBuffer", napi_read_jsonl_by_seq_buffer)) return false;
     if (!napi::set_named_function(env, ns, "findGenIdsBuffer", napi_find_gen_ids_buffer)) return false;
-    if (!napi::set_named_function(env, ns, "searchJsonlFile", napi_search_jsonl_file)) return false;
-    if (!napi::set_named_function(env, ns, "searchJsonlBuffer", napi_search_jsonl_buffer)) return false;
     if (!napi::set_named_function(env, ns, "searchJsonlFilesAsync", napi_search_jsonl_files_async)) return false;
-    if (!napi::set_named_function(env, ns, "parseJsonlLines", napi_parse_jsonl_lines)) return false;
 
     if (!napi::set_named(env, root_exports, "json", ns)) return false;
     return true;

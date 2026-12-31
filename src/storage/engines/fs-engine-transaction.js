@@ -259,7 +259,7 @@ function registerChatHandler(tx) {
         const owned = readOwned(key, filePath);
         if (owned === null) return null;
         const { raw, stat } = owned;
-        const lines = raw.split('\n').filter((l) => l.length > 0);
+        const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
         if (lines.length === 0) throw new UnreadableResourceError('chat', `Unreadable chat document at ${filePath}: empty file`);
         const header = parseChatJson(lines[0], `${filePath} line 1`);
         if (!header || typeof header !== 'object' || Array.isArray(header)) throw new UnreadableResourceError('chat', `Unreadable chat header at ${filePath} line 1: expected an object`);
