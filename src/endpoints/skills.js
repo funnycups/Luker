@@ -11,6 +11,7 @@ import { importFromUrl } from '../skills/url-import.js';
 import { SKILL_REFUSAL_CODES } from '../skills/repository.js';
 import { listEnabledExtensionSkills } from '../ai/vfs/extension-skills.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { createDisconnectAbortController, isAbortError } from '../net/read-response-body.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 
@@ -84,6 +85,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
     // wording and 409-flavored "exists/collision" — collision wins).
     function httpStatusForError(err) {
         if (REFUSAL_CODES.has(err?.code)) return 409;
+        if (err?.status === 413 || err?.statusCode === 413) return 413;
         const msg = String(err && err.message || '');
 
         // 413 Payload Too Large: explicit size/count violations.
@@ -95,6 +97,10 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
         // is a SUCCESS action surfaced as r.action, never a thrown message,
         // so it isn't part of this pattern.)
         if (/collision|already has|exists with|exists.*content|already installed|already exists/i.test(msg)) return 409;
+
+        // Malformed ZIP archive structures from yauzl ("End of central directory record signature not found")
+        // are client payload errors (400), never missing server resources (404).
+        if (/end of central directory|corrupt zip|invalid zip/i.test(msg)) return 400;
 
         // 404 Not Found: source resource missing (read or write).
         // Includes ENOENT wrapped by readFile ("cannot read X: ENOENT...").
@@ -156,6 +162,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
                     out.push({ name: null, conflict: 'invalid' });
                     continue;
                 }
+                const incomingHash = await computeEmbedItemHash(item);
                 const inspected = await repo.inspect(name, targetScope);
                 let conflict;
                 if (inspected.status === 'missing') {
@@ -167,7 +174,6 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
                     // round-trips to repository.install's `already_installed`
                     // action on execute. See computeEmbedItemHash in embed.js
                     // for the hash algorithm contract.
-                    const incomingHash = await computeEmbedItemHash(item);
                     conflict = inspected.entry.installedHash === incomingHash ? 'same' : 'different';
                 }
                 out.push({ name, conflict });
@@ -221,6 +227,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
     });
 
     router.post('/import-from-url', async (req, res, next) => {
+        const { signal, cleanup } = createDisconnectAbortController(res);
         try {
             assertWritable();
             const repo = getRepository(req);
@@ -231,10 +238,20 @@ export function createSkillsRouter({ getRepository, getMemoryIndex, getExtension
             const repository = userRoot
                 ? { install: args => runGatedWrite(owner, () => repo.install(args)) }
                 : repo;
-            const result = await importFromUrl({ url, targetScope, repository });
+            const result = await importFromUrl({ url, targetScope, repository, signal });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res, next); }
+        } catch (e) {
+            if (signal.aborted || isAbortError(e)) {
+                if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+                    res.status(499).end();
+                }
+                return;
+            }
+            handleError(e, res, next);
+        } finally {
+            cleanup();
+        }
     });
 
     router.post('/rename-scope', async (req, res, next) => {

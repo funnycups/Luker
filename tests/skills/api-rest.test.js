@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
  */
 function buildApp(repo, opts = {}) {
     const app = express();
-    app.use(express.json({ limit: '20mb' }));
+    app.use(express.json({ limit: '25mb' }));
     if (opts.lukerDefaultRoot) {
         app.set('lukerDefaultRoot', opts.lukerDefaultRoot);
     }
@@ -538,6 +538,59 @@ describe('REST /api/skills', () => {
                     targetScope: { kind: 'global' },
                 });
             expect(res.status).toBe(400);
+        });
+
+        test('extract-embed/preview rejects path traversal and oversized inline or archive items even when target skill is missing', async () => {
+            const traversalRes = await request(app)
+                .post('/api/skills/extract-embed/preview')
+                .send({
+                    targetScope: { kind: 'character', characterFile: 'fresh.png' },
+                    payload: {
+                        version: 1,
+                        items: [{
+                            bundleFormat: 'inline-files-v1',
+                            name: 'uninstalled-evil',
+                            files: [
+                                { path: 'SKILL.md', encoding: 'utf8', content: '---\nname: uninstalled-evil\ndescription: x\n---\n' },
+                                { path: '../outside.txt', encoding: 'utf8', content: 'bad' },
+                            ],
+                        }],
+                    },
+                });
+            expect(traversalRes.status).toBe(400);
+            expect(traversalRes.body.error).toMatch(/path traversal/i);
+
+            const oversizedInlineRes = await request(app)
+                .post('/api/skills/extract-embed/preview')
+                .send({
+                    targetScope: { kind: 'character', characterFile: 'fresh.png' },
+                    payload: {
+                        version: 1,
+                        items: [{
+                            bundleFormat: 'inline-files-v1',
+                            name: 'uninstalled-big-md',
+                            files: [
+                                { path: 'SKILL.md', encoding: 'utf8', content: 'x'.repeat(600 * 1024) },
+                            ],
+                        }],
+                    },
+                });
+            expect(oversizedInlineRes.status).toBe(413);
+
+            const oversizedArchiveRes = await request(app)
+                .post('/api/skills/extract-embed/preview')
+                .send({
+                    targetScope: { kind: 'character', characterFile: 'fresh.png' },
+                    payload: {
+                        version: 1,
+                        items: [{
+                            bundleFormat: 'archive-base64-v1',
+                            name: 'uninstalled-big-zip',
+                            contentBase64: 'AAAA'.repeat(5_700_000), // ~16.31 MiB decoded > 16.25 MiB archive limit, < 25mb JSON body limit
+                        }],
+                    },
+                });
+            expect(oversizedArchiveRes.status).toBe(413);
         });
 
         test('import-bundled returns 500 when lukerDefaultRoot is not configured', async () => {

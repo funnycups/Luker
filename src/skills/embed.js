@@ -1,5 +1,116 @@
 import AdmZip from 'adm-zip';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { readZipStreamToBuffer, streamZipEntries } from '../util/zip.js';
+
+// downstream-limit(storage): mirrors src/skills/repository.js skill storage ceilings (4 MB/file, 16 MB/skill, 100 files, 512 KB SKILL.md)
+const EMBED_ARCHIVE_LIMITS = Object.freeze({
+    perFile: 4 * 1024 * 1024,
+    perSkill: 16 * 1024 * 1024,
+    fileCount: 100,
+    skillMd: 512 * 1024,
+});
+
+// downstream-limit(storage): bounds decoded ZIP archive buffer allocation to 16 MiB max skill payload plus 256 KiB ZIP headers/central directory
+const MAX_EMBED_ARCHIVE_BYTES = EMBED_ARCHIVE_LIMITS.perSkill + 256 * 1024;
+
+function createPayloadTooLargeError(message) {
+    return Object.assign(new Error(message), { status: 413, statusCode: 413 });
+}
+
+function assertSafeArchiveEntryPath(entryName) {
+    if (entryName.includes('..') || entryName.startsWith('/')) {
+        throw new Error(`path traversal: ${entryName}`);
+    }
+    if (!/^[A-Za-z0-9._\-/]+$/.test(entryName)) {
+        throw new Error(`illegal file path: ${entryName}`);
+    }
+}
+
+/**
+ * Extracts files from an `archive-base64-v1` ZIP buffer one entry at a time
+ * through `src/util/zip.js`, enforcing repository file-count, per-file,
+ * SKILL.md, and total-skill byte ceilings during decompression.
+ * @param {Buffer} zipBuffer
+ * @returns {Promise<Array<{ path: string, encoding: 'base64', content: string }>>}
+ */
+async function extractSkillArchiveWithLimits(zipBuffer) {
+    /** @type {Array<{ path: string, encoding: 'base64', content: string }>} */
+    const files = [];
+    let fileCount = 0;
+    let totalBytes = 0;
+
+    await streamZipEntries(zipBuffer, async (entry, openReadStream) => {
+        const entryName = Buffer.isBuffer(entry.fileName)
+            ? entry.fileName.toString('utf8')
+            : String(entry.fileName);
+
+        if (entryName.endsWith('/')) {
+            return;
+        }
+
+        assertSafeArchiveEntryPath(entryName);
+
+        fileCount += 1;
+        if (fileCount > EMBED_ARCHIVE_LIMITS.fileCount) {
+            throw createPayloadTooLargeError(
+                `too many files (${fileCount} > ${EMBED_ARCHIVE_LIMITS.fileCount})`,
+            );
+        }
+
+        const isSkillMd = entryName === 'SKILL.md';
+        const fileLimit = isSkillMd ? EMBED_ARCHIVE_LIMITS.skillMd : EMBED_ARCHIVE_LIMITS.perFile;
+
+        if (Number.isFinite(entry.uncompressedSize)) {
+            if (entry.uncompressedSize > fileLimit) {
+                throw createPayloadTooLargeError(
+                    isSkillMd
+                        ? 'SKILL.md size limit exceeded'
+                        : `file size limit exceeded for ${entryName}`,
+                );
+            }
+            if (totalBytes + entry.uncompressedSize > EMBED_ARCHIVE_LIMITS.perSkill) {
+                throw createPayloadTooLargeError(
+                    `total skill size exceeded (limit ${EMBED_ARCHIVE_LIMITS.perSkill} bytes)`,
+                );
+            }
+        }
+
+        const readStream = await openReadStream();
+        let entryBuf;
+        try {
+            entryBuf = await readZipStreamToBuffer(readStream, {
+                maxBytes: fileLimit,
+                label: entryName,
+                onChunkBytes: (chunkBytes) => {
+                    totalBytes += chunkBytes;
+                    if (totalBytes > EMBED_ARCHIVE_LIMITS.perSkill) {
+                        throw createPayloadTooLargeError(
+                            `total skill size exceeded (limit ${EMBED_ARCHIVE_LIMITS.perSkill} bytes)`,
+                        );
+                    }
+                },
+            });
+        } catch (err) {
+            if (err?.code === 'ZIP_ENTRY_TOO_LARGE') {
+                throw createPayloadTooLargeError(
+                    isSkillMd
+                        ? 'SKILL.md size limit exceeded'
+                        : `file size limit exceeded for ${entryName}`,
+                );
+            }
+            throw err;
+        }
+
+        files.push({
+            path: entryName,
+            encoding: 'base64',
+            content: entryBuf.toString('base64'),
+        });
+    }, { decodeStrings: false });
+
+    return files;
+}
 
 /**
  * Embed payload pack / extract.
@@ -138,22 +249,75 @@ export async function materializeFromEmbed({ repository, payload, targetScope, c
             err.installed = [...installed];
             err.skipped = [...skipped];
             err.failedAt = item.name;
+            if (typeof e?.status === 'number') err.status = e.status;
+            if (typeof e?.statusCode === 'number') err.statusCode = e.statusCode;
             throw err;
         }
     }
     return { installed, skipped };
 }
 
+function validateInlineFilesWithLimits(item) {
+    if (!Array.isArray(item.files)) {
+        throw new Error(`item ${item.name} missing files[]`);
+    }
+    if (item.files.length > EMBED_ARCHIVE_LIMITS.fileCount) {
+        throw createPayloadTooLargeError(
+            `too many files (${item.files.length} > ${EMBED_ARCHIVE_LIMITS.fileCount})`,
+        );
+    }
+
+    let totalBytes = 0;
+    for (const f of item.files) {
+        if (!f || typeof f !== 'object' || typeof f.path !== 'string' || !f.path) {
+            throw new Error(`item ${item.name} contains an entry with missing file path`);
+        }
+        assertSafeArchiveEntryPath(f.path);
+        if (typeof f.content !== 'string') {
+            throw new Error(`item ${item.name} file ${f.path} missing string content`);
+        }
+        const enc = String(f.encoding || 'utf8').toLowerCase();
+        let byteLen;
+        if (enc === 'utf8' || enc === 'utf-8') {
+            byteLen = Buffer.byteLength(f.content, 'utf8');
+        } else if (enc === 'base64') {
+            byteLen = Buffer.byteLength(f.content, 'base64');
+        } else {
+            throw new Error(`unsupported file encoding: ${enc}`);
+        }
+
+        const isSkillMd = f.path === 'SKILL.md';
+        const fileLimit = isSkillMd ? EMBED_ARCHIVE_LIMITS.skillMd : EMBED_ARCHIVE_LIMITS.perFile;
+        if (byteLen > fileLimit) {
+            throw createPayloadTooLargeError(
+                isSkillMd
+                    ? 'SKILL.md size limit exceeded'
+                    : `file size limit exceeded for ${f.path}`,
+            );
+        }
+        totalBytes += byteLen;
+        if (totalBytes > EMBED_ARCHIVE_LIMITS.perSkill) {
+            throw createPayloadTooLargeError(
+                `total skill size exceeded (limit ${EMBED_ARCHIVE_LIMITS.perSkill} bytes)`,
+            );
+        }
+    }
+    return item.files;
+}
+
 async function itemToFiles(item) {
     if (item.bundleFormat === 'inline-files-v1') {
-        if (!Array.isArray(item.files)) {
-            throw new Error(`item ${item.name} missing files[]`);
-        }
-        return item.files;
+        return validateInlineFilesWithLimits(item);
     }
     if (item.bundleFormat === 'archive-base64-v1') {
         if (typeof item.contentBase64 !== 'string') {
             throw new Error(`item ${item.name} missing contentBase64`);
+        }
+        const estimatedBytes = Buffer.byteLength(item.contentBase64, 'base64');
+        if (estimatedBytes > MAX_EMBED_ARCHIVE_BYTES) {
+            throw createPayloadTooLargeError(
+                `archive size limit exceeded (${estimatedBytes} > ${MAX_EMBED_ARCHIVE_BYTES} bytes)`,
+            );
         }
         const buf = Buffer.from(item.contentBase64, 'base64');
         if (item.sha256) {
@@ -162,14 +326,7 @@ async function itemToFiles(item) {
                 throw new Error(`sha256 mismatch for ${item.name}`);
             }
         }
-        const zip = new AdmZip(buf);
-        return zip.getEntries()
-            .filter(e => !e.isDirectory)
-            .map(e => ({
-                path: e.entryName,
-                encoding: 'base64',
-                content: e.getData().toString('base64'),
-            }));
+        return await extractSkillArchiveWithLimits(buf);
     }
     throw new Error(`unsupported bundleFormat: ${item.bundleFormat}`);
 }

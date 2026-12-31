@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { packEmbedPayload, parseEmbedPayload, materializeFromEmbed } from '../../src/skills/embed.js';
+import { packEmbedPayload, parseEmbedPayload, materializeFromEmbed, computeEmbedItemHash } from '../../src/skills/embed.js';
 import { createSkillRepository } from '../../src/skills/repository.js';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -285,5 +285,111 @@ describe('embed pack / extract', () => {
         await expect(materializeFromEmbed({
             repository: repo, payload, targetScope: { kind: 'global' },
         })).rejects.toThrow(/path traversal|illegal/i);
+    });
+
+    test('streams archive-base64-v1 entries and aborts with 413 on file-count, per-file, SKILL.md, and total-size bombs', async () => {
+        const { createHash } = await import('node:crypto');
+        const { default: AdmZip } = await import('adm-zip');
+
+        const makeArchiveItem = (name, addEntries) => {
+            const zip = new AdmZip();
+            addEntries(zip);
+            const buf = zip.toBuffer();
+            return {
+                bundleFormat: 'archive-base64-v1',
+                name,
+                contentBase64: buf.toString('base64'),
+                sha256: createHash('sha256').update(buf).digest('hex'),
+            };
+        };
+
+        // 1. File count > 100
+        const manyFilesItem = makeArchiveItem('too-many', (zip) => {
+            zip.addFile('SKILL.md', Buffer.from('---\nname: too-many\ndescription: x\n---\n'));
+            for (let i = 0; i < 100; i++) {
+                zip.addFile(`f${i}.txt`, Buffer.from('a'));
+            }
+        });
+        await expect(computeEmbedItemHash(manyFilesItem)).rejects.toMatchObject({ statusCode: 413 });
+        await expect(materializeFromEmbed({
+            repository: repo,
+            payload: { version: 1, items: [manyFilesItem] },
+            targetScope: { kind: 'global' },
+        })).rejects.toMatchObject({ statusCode: 413 });
+
+        // 2. Single file > 4 MB (highly compressible zero bomb)
+        const perFileBomb = makeArchiveItem('file-bomb', (zip) => {
+            zip.addFile('SKILL.md', Buffer.from('---\nname: file-bomb\ndescription: x\n---\n'));
+            zip.addFile('assets/bomb.bin', Buffer.alloc(10 * 1024 * 1024, 0));
+        });
+        await expect(computeEmbedItemHash(perFileBomb)).rejects.toMatchObject({ statusCode: 413 });
+        await expect(materializeFromEmbed({
+            repository: repo,
+            payload: { version: 1, items: [perFileBomb] },
+            targetScope: { kind: 'global' },
+        })).rejects.toMatchObject({ statusCode: 413 });
+
+        // 3. SKILL.md > 512 KB
+        const skillMdBomb = makeArchiveItem('md-bomb', (zip) => {
+            zip.addFile('SKILL.md', Buffer.alloc(600 * 1024, 0x61));
+        });
+        await expect(computeEmbedItemHash(skillMdBomb)).rejects.toMatchObject({ statusCode: 413 });
+
+        // 4. Total skill size > 16 MB across multiple <4 MB files
+        const totalSizeBomb = makeArchiveItem('total-bomb', (zip) => {
+            zip.addFile('SKILL.md', Buffer.from('---\nname: total-bomb\ndescription: x\n---\n'));
+            for (let i = 0; i < 5; i++) {
+                zip.addFile(`assets/part-${i}.bin`, Buffer.alloc(3.5 * 1024 * 1024, 0));
+            }
+        });
+        await expect(computeEmbedItemHash(totalSizeBomb)).rejects.toMatchObject({ statusCode: 413 });
+        await expect(materializeFromEmbed({
+            repository: repo,
+            payload: { version: 1, items: [totalSizeBomb] },
+            targetScope: { kind: 'global' },
+        })).rejects.toMatchObject({ statusCode: 413 });
+    });
+
+    test('enforces path safety and byte ceilings on inline-files-v1 and pre-decode archive-base64-v1 payloads', async () => {
+        const traversalInline = {
+            bundleFormat: 'inline-files-v1',
+            name: 'inline-evil',
+            files: [
+                { path: 'SKILL.md', encoding: 'utf8', content: '---\nname: inline-evil\ndescription: x\n---\n' },
+                { path: '../escape.txt', encoding: 'utf8', content: 'nope' },
+            ],
+        };
+        await expect(computeEmbedItemHash(traversalInline)).rejects.toThrow(/path traversal/i);
+
+        const oversizedSkillMdInline = {
+            bundleFormat: 'inline-files-v1',
+            name: 'inline-md-bomb',
+            files: [
+                { path: 'SKILL.md', encoding: 'utf8', content: 'a'.repeat(600 * 1024) },
+            ],
+        };
+        await expect(computeEmbedItemHash(oversizedSkillMdInline)).rejects.toMatchObject({ statusCode: 413 });
+
+        const oversizedFileInline = {
+            bundleFormat: 'inline-files-v1',
+            name: 'inline-file-bomb',
+            files: [
+                { path: 'SKILL.md', encoding: 'utf8', content: '---\nname: inline-file-bomb\ndescription: x\n---\n' },
+                { path: 'big.txt', encoding: 'utf8', content: 'a'.repeat(4 * 1024 * 1024 + 1024) },
+            ],
+        };
+        await expect(computeEmbedItemHash(oversizedFileInline)).rejects.toMatchObject({ statusCode: 413 });
+
+        const oversizedBase64Archive = {
+            bundleFormat: 'archive-base64-v1',
+            name: 'huge-b64-archive',
+            contentBase64: 'AAAA'.repeat(6 * 1024 * 1024), // 18 MiB decoded > 16.25 MiB archive cap
+        };
+        await expect(computeEmbedItemHash(oversizedBase64Archive)).rejects.toMatchObject({ statusCode: 413 });
+        await expect(materializeFromEmbed({
+            repository: repo,
+            payload: { version: 1, items: [oversizedBase64Archive] },
+            targetScope: { kind: 'global' },
+        })).rejects.toMatchObject({ statusCode: 413 });
     });
 });
