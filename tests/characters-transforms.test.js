@@ -385,6 +385,24 @@ describe('resolveCharacterEditFieldPath', () => {
         expect(resolveCharacterEditFieldPath('  ')).toBe('');
         expect(resolveCharacterEditFieldPath('custom_field')).toBe('custom_field');
     });
+
+    test('rejects prototype-chain and empty-segment paths', () => {
+        for (const badField of [
+            'hasOwnProperty',
+            'hasOwnProperty.call',
+            'data.extensions.hasOwnProperty.call',
+            '__proto__.polluted',
+            'data.__proto__.polluted',
+            'constructor.prototype.polluted',
+            'toString.call',
+            'valueOf.call',
+            'isPrototypeOf.call',
+            '__defineGetter__.call',
+            'data..description',
+        ]) {
+            expect(resolveCharacterEditFieldPath(badField)).toBe('');
+        }
+    });
 });
 
 describe('convertWorldInfoToCharacterBook', () => {
@@ -575,5 +593,20 @@ describe('processUnsetSentinels and applyCharacterMergeUpdate V1 canonicalizatio
         expect(updated.data.name).toBe('Legacy');
         expect(updated.data.description).toBe('New');
         expect(updated.data.extensions.custom).toEqual({ a: 1 });
+
+        const origHasOwn = Object.prototype.hasOwnProperty;
+        try {
+            const protoPayload = JSON.parse(`{"__proto__":{"hasOwnProperty":"${UNSET_SENTINEL}"}}`);
+            processUnsetSentinels({}, protoPayload);
+            expect(Object.prototype.hasOwnProperty).toBe(origHasOwn);
+        } finally {
+            if (!Object.prototype.hasOwnProperty) {
+                Object.defineProperty(Object.prototype, 'hasOwnProperty', {
+                    value: origHasOwn,
+                    writable: true,
+                    configurable: true,
+                });
+            }
+        }
     });
 });

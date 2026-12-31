@@ -4,6 +4,7 @@ import {
     PatchTestFailedError,
     PatchMissingParentError,
     UnsupportedPatchOpError,
+    UnsafePatchPathError,
 } from '../../../src/storage/errors.js';
 
 describe('applyJsonPatch', () => {
@@ -52,10 +53,78 @@ describe('applyJsonPatch', () => {
     });
 
     test('rejects prototype-polluting path segments', () => {
-        expect(() => applyJsonPatch({ data: {} }, [
-            { op: 'add', path: '/data/__proto__/polluted', value: true },
-        ])).toThrow(/unsupported json patch op/);
-        expect({}.polluted).toBeUndefined();
+        const origHasOwnCall = Object.prototype.hasOwnProperty.call;
+        const origToStringCall = Object.prototype.toString.call;
+        const origValueOfCall = Object.prototype.valueOf.call;
+        const origIsPrototypeOfCall = Object.prototype.isPrototypeOf.call;
+        const origDefineGetterCall = Object.prototype.__defineGetter__.call;
+        const origPushCall = Array.prototype.push.call;
+
+        try {
+            expect(() => applyJsonPatch({ data: {} }, [
+                { op: 'add', path: '/data/__proto__/polluted', value: true },
+            ])).toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({}, [
+                { op: 'add', path: '/a/b/__proto__/polluted', value: true },
+            ])).toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({}, [
+                { op: 'add', path: '/a/b/hasOwnProperty/call', value: 'pwn' },
+            ])).toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({ data: {} }, [
+                { op: 'add', path: '/data/constructor/prototype/polluted', value: true },
+            ])).toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({ data: {} }, [
+                { op: 'add', path: '/data/prototype', value: 'x' },
+            ])).toThrow(UnsafePatchPathError);
+
+            for (const op of ['replace', 'add', 'remove', 'test']) {
+                for (const badPath of [
+                    '/hasOwnProperty/call',
+                    '/toString/call',
+                    '/valueOf/call',
+                    '/isPrototypeOf/call',
+                    '/__defineGetter__/call',
+                    '/xs/push/call',
+                ]) {
+                    const patchOp = op === 'remove'
+                        ? { op, path: badPath }
+                        : { op, path: badPath, value: 'pwn' };
+                    expect(() => applyJsonPatch({ xs: [1, 2] }, [patchOp])).toThrow(UnsafePatchPathError);
+                }
+            }
+
+            // Inherited leaf property cannot be overwritten or deleted
+            expect(() => applyJsonPatch({}, [{ op: 'replace', path: '/hasOwnProperty', value: 'x' }]))
+                .toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({}, [{ op: 'add', path: '/toString', value: 'x' }]))
+                .toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({}, [{ op: 'remove', path: '/valueOf' }]))
+                .toThrow(UnsafePatchPathError);
+
+            // Traversing through scalar or function intermediate values is rejected
+            expect(() => applyJsonPatch({ a: 'scalar' }, [{ op: 'replace', path: '/a/b', value: 1 }]))
+                .toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({ a: 'scalar' }, [{ op: 'add', path: '/a/b', value: 1 }]))
+                .toThrow(UnsafePatchPathError);
+            expect(() => applyJsonPatch({ fn: () => {} }, [{ op: 'replace', path: '/fn/call', value: 1 }], { mutate: true }))
+                .toThrow(UnsafePatchPathError);
+
+            expect({}.polluted).toBeUndefined();
+            expect(Object.prototype.hasOwnProperty.call).toBe(origHasOwnCall);
+            expect(Object.prototype.toString.call).toBe(origToStringCall);
+            expect(Object.prototype.valueOf.call).toBe(origValueOfCall);
+            expect(Object.prototype.isPrototypeOf.call).toBe(origIsPrototypeOfCall);
+            expect(Object.prototype.__defineGetter__.call).toBe(origDefineGetterCall);
+            expect(Array.prototype.push.call).toBe(origPushCall);
+        } finally {
+            Object.prototype.hasOwnProperty.call = origHasOwnCall;
+            Object.prototype.toString.call = origToStringCall;
+            Object.prototype.valueOf.call = origValueOfCall;
+            Object.prototype.isPrototypeOf.call = origIsPrototypeOfCall;
+            Object.prototype.__defineGetter__.call = origDefineGetterCall;
+            Array.prototype.push.call = origPushCall;
+            delete Object.prototype.polluted;
+        }
     });
 
     test('unsupported op throws', () => {
@@ -97,35 +166,38 @@ describe('applyJsonPatch', () => {
     });
 
     test('replace on missing parent throws PatchMissingParentError', () => {
+        let caught = null;
         try {
             applyJsonPatch({ a: 1 }, [{ op: 'replace', path: '/b/c', value: 9 }]);
-            throw new Error('should have thrown');
         } catch (err) {
-            expect(err).toBeInstanceOf(PatchMissingParentError);
-            expect(err.op).toBe('replace');
-            expect(err.path).toBe('/b/c');
+            caught = err;
         }
+        expect(caught).toBeInstanceOf(PatchMissingParentError);
+        expect(caught?.op).toBe('replace');
+        expect(caught?.path).toBe('/b/c');
     });
 
     test('remove on missing parent throws PatchMissingParentError', () => {
+        let caught = null;
         try {
             applyJsonPatch({ a: { b: 1 } }, [{ op: 'remove', path: '/x/y' }]);
-            throw new Error('should have thrown');
         } catch (err) {
-            expect(err).toBeInstanceOf(PatchMissingParentError);
-            expect(err.op).toBe('remove');
-            expect(err.path).toBe('/x/y');
+            caught = err;
         }
+        expect(caught).toBeInstanceOf(PatchMissingParentError);
+        expect(caught?.op).toBe('remove');
+        expect(caught?.path).toBe('/x/y');
     });
 
     test('unsupported op throws UnsupportedPatchOpError', () => {
+        let caught = null;
         try {
             applyJsonPatch({}, [{ op: 'move', path: '/a', from: '/b' }]);
-            throw new Error('should have thrown');
         } catch (err) {
-            expect(err).toBeInstanceOf(UnsupportedPatchOpError);
-            expect(err.op).toBe('move');
+            caught = err;
         }
+        expect(caught).toBeInstanceOf(UnsupportedPatchOpError);
+        expect(caught?.op).toBe('move');
     });
 
     test('root pointer replace and add replace the whole document with a deep clone', () => {
@@ -205,5 +277,47 @@ describe('applyJsonPatch', () => {
         expect(() => applyJsonPatch({}, [
             { op: 'test', path: '/missing', hash: '' },
         ])).toThrow(PatchTestFailedError);
+    });
+
+    test('enforces canonical array indices and rejects /tags/length, /tags/abc, negative, leading-zero, and out-of-bounds array paths', () => {
+        const doc = { tags: ['alpha', 'beta'], items: [{ id: 1 }] };
+
+        for (const op of ['replace', 'add', 'remove', 'test']) {
+            for (const badPath of [
+                '/tags/length',
+                '/tags/abc',
+                '/tags/-1',
+                '/tags/01',
+                '/tags/1.5',
+                '/items/-/id',
+                '/items/length/id',
+                '/items/abc/id',
+            ]) {
+                const patchOp = op === 'remove'
+                    ? { op, path: badPath }
+                    : { op, path: badPath, value: 0 };
+                expect(() => applyJsonPatch(doc, [patchOp])).toThrow(UnsafePatchPathError);
+            }
+        }
+
+        // '-' is valid only on leaf `add`, never on `replace`, `remove`, or `test`.
+        expect(() => applyJsonPatch(doc, [{ op: 'replace', path: '/tags/-', value: 'x' }])).toThrow(UnsafePatchPathError);
+        expect(() => applyJsonPatch(doc, [{ op: 'remove', path: '/tags/-' }])).toThrow(UnsafePatchPathError);
+        expect(() => applyJsonPatch(doc, [{ op: 'test', path: '/tags/-', value: 'x' }])).toThrow(UnsafePatchPathError);
+
+        // Out-of-bounds indices cannot create sparse holes or silently no-op on arrays.
+        expect(() => applyJsonPatch(doc, [{ op: 'replace', path: '/tags/2', value: 'x' }])).toThrow(UnsafePatchPathError);
+        expect(() => applyJsonPatch(doc, [{ op: 'remove', path: '/tags/2' }])).toThrow(UnsafePatchPathError);
+        expect(() => applyJsonPatch(doc, [{ op: 'add', path: '/tags/3', value: 'x' }])).toThrow(UnsafePatchPathError);
+        expect(() => applyJsonPatch(doc, [{ op: 'add', path: '/items/2/id', value: 9 }])).toThrow(UnsafePatchPathError);
+
+        // Inserting at `index === array.length` and traversing valid existing indices still work.
+        expect(applyJsonPatch(doc, [
+            { op: 'add', path: '/tags/2', value: 'gamma' },
+            { op: 'replace', path: '/items/0/id', value: 42 },
+        ])).toEqual({
+            tags: ['alpha', 'beta', 'gamma'],
+            items: [{ id: 42 }],
+        });
     });
 });

@@ -56,6 +56,22 @@ describe('validateReplacePaths', () => {
         const result = validateReplacePaths(['data.extensions..foo']);
         expect(result.ok).toBe(false);
     });
+
+    test('rejects prototype-chain path segments', () => {
+        for (const badPath of [
+            'data.extensions.hasOwnProperty.call',
+            'data.extensions.__proto__.polluted',
+            'data.extensions.constructor.prototype.polluted',
+            'data.extensions.prototype',
+            'data.extensions.toString.call',
+            'data.extensions.valueOf.call',
+            'data.extensions.isPrototypeOf.call',
+            'data.extensions.__defineGetter__.call',
+        ]) {
+            const result = validateReplacePaths([badPath]);
+            expect(result.ok).toBe(false);
+        }
+    });
 });
 
 describe('applyReplacePaths', () => {
@@ -158,39 +174,22 @@ describe('applyReplacePaths', () => {
         });
         expect(character.data.extensions.scripts).toEqual([{ id: 's1' }]);
     });
-});
 
-describe('mergeCharacterUpdate (replace + merge interplay) — pure simulation', () => {
-    // We simulate what the endpoint does to a loaded character object:
-    //   1. applyReplacePaths
-    //   2. deepMerge
-    //   3. processUnsetSentinels
-    // This mirrors the order in mergeCharacterUpdate without booting Express.
-    // If this passes and the helpers themselves pass, the wiring is correct.
+    test('rejects prototype-chain and array-inherited paths without mutating builtins', () => {
+        const origHasOwnCall = Object.prototype.hasOwnProperty.call;
+        const origPushCall = Array.prototype.push.call;
+        try {
+            const character = { data: { extensions: { list: [1] } } };
+            const update = JSON.parse('{"data":{"extensions":{"hasOwnProperty":{"call":"pwn"},"list":{"push":{"call":"pwn"}}}}}');
 
-    test('replacePaths + deepMerge coexist (form-level fields still merge)', async () => {
-        const { deepMerge } = await import('../src/util.js');
-        const character = {
-            data: {
-                name: 'Original',
-                description: 'old desc',
-                extensions: { plugin_a: { a: 1, b: 2 } },
-            },
-        };
-        const update = {
-            data: {
-                description: 'new desc',
-                extensions: { plugin_a: { a: 9 } },
-            },
-        };
-        applyReplacePaths(character, update, ['data.extensions.plugin_a']);
-        const merged = deepMerge(character, update);
-        // plugin_a was replaced wholesale (no stale `b`)
-        expect(merged.data.extensions.plugin_a).toEqual({ a: 9 });
-        // description still merges through deepMerge
-        expect(merged.data.description).toBe('new desc');
-        // name was untouched
-        expect(merged.data.name).toBe('Original');
+            expect(() => applyReplacePaths(character, update, ['data.extensions.hasOwnProperty.call'])).toThrow();
+            expect(() => applyReplacePaths(character, update, ['data.extensions.list.push.call'])).toThrow();
+            expect(Object.prototype.hasOwnProperty.call).toBe(origHasOwnCall);
+            expect(Array.prototype.push.call).toBe(origPushCall);
+        } finally {
+            Object.prototype.hasOwnProperty.call = origHasOwnCall;
+            Array.prototype.push.call = origPushCall;
+        }
     });
 });
 

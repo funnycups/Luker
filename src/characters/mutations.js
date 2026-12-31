@@ -43,9 +43,12 @@ import { getCharacter } from './read.js';
 import {
     applyCharacterMergeUpdate,
     charaFormatData,
+    getOwnPath,
     getStoredCharaCardV2,
     isValidCharacterStem,
+    parseSafeDotPath,
     resolveCharacterEditFieldPath,
+    setOwnPath,
     toStoredV2Character,
     validateReplacePaths,
 } from './transforms.js';
@@ -134,8 +137,15 @@ export async function patchCharacter(owner, { avatarUrl, operations, syncGate = 
         if (!operation || typeof operation !== 'object' || typeof operation.path !== 'string') {
             throw new CharacterValidationError('Invalid patch operation.');
         }
-        const segments = operation.path.split('/');
-        const forbiddenSegment = segments.some(segment => segment === '__proto__' || segment === 'constructor' || segment === 'prototype');
+        const decodedSegments = operation.path.startsWith('/')
+            ? operation.path.slice(1).split('/').map(seg => seg.replace(/~1/g, '/').replace(/~0/g, '~'))
+            : [];
+        const forbiddenSegment = decodedSegments.some(
+            segment => segment === '__proto__'
+                || segment === 'constructor'
+                || segment === 'prototype'
+                || (segment in Object.prototype),
+        );
         if (!operation.path.startsWith('/data/')
             || operation.path === '/data/extensions'
             || operation.path.startsWith('/data/extensions/')
@@ -365,7 +375,11 @@ export async function editCharacterAttribute(owner, { avatarUrl, chName, field, 
     }
     const targetPath = resolveCharacterEditFieldPath(field);
     if (!targetPath) {
-        throw new CharacterValidationError('Invalid field.');
+        const rawField = String(field ?? '').trim();
+        throw new CharacterValidationError(rawField ? `Invalid or unsafe field path: ${rawField}` : 'Invalid field.');
+    }
+    if (targetPath === 'json_data') {
+        throw new CharacterValidationError('Cannot edit json_data field.');
     }
     assertWritable();
 
@@ -378,10 +392,10 @@ export async function editCharacterAttribute(owner, { avatarUrl, chName, field, 
                 }
 
                 const char = JSON.parse(charJSON);
-                if (_.get(char, targetPath) === undefined) {
+                if (getOwnPath(char, targetPath) === undefined) {
                     throw new CharacterValidationError('Invalid field.');
                 }
-                _.set(char, targetPath, value);
+                setOwnPath(char, targetPath, value, { createMissing: false });
                 const newCharJSON = JSON.stringify(getStoredCharaCardV2(char, false));
                 const targetFile = avatarUrl.replace(/\.png$/i, '');
 
@@ -540,16 +554,19 @@ export async function bulkMergeCharacterAttributes(owner, { avatars, data, filte
         targetAvatars = files.filter(file => path.extname(file).toLowerCase() === '.png');
     }
 
+    let shouldSkip = () => false;
+    if (filter && typeof filter.path === 'string') {
+        if (!parseSafeDotPath(filter.path)) {
+            throw new CharacterValidationError(`Invalid or unsafe filter.path: ${filter.path}`);
+        }
+        shouldSkip = (character) => getOwnPath(character, filter.path) === undefined;
+    }
+
     return await withOptionalSyncGate(owner, syncGate, () =>
         withWorldReferenceOperation(getStorageEngine(), handle, async () => {
             const updated = [];
             const skipped = [];
             const failed = [];
-
-            let shouldSkip = () => false;
-            if (filter && typeof filter.path === 'string') {
-                shouldSkip = (character) => _.get(character, filter.path) === undefined;
-            }
 
             const processOne = async (avatar) => {
                 const avatarPath = path.join(charactersDir, avatar);

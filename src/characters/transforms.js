@@ -11,6 +11,148 @@ import {
     toStoredV2Character,
 } from '../../public/scripts/character/runtime-projection.js';
 import { deepMerge, humanizedDateTime, tryParse } from '../util.js';
+import { CharacterValidationError } from './errors.js';
+
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeContainer(value) {
+    return Array.isArray(value) || _.isPlainObject(value);
+}
+
+/**
+ * Checks whether a dot-path segment is forbidden for prototype-chain safety.
+ * Rejects empty segments, explicit prototype keys, and properties inherited
+ * from `Object.prototype`.
+ * @param {string} segment Path segment
+ * @returns {boolean}
+ */
+export function isForbiddenPathSegment(segment) {
+    return typeof segment !== 'string'
+        || segment.length === 0
+        || FORBIDDEN_PATH_SEGMENTS.has(segment)
+        || (segment in Object.prototype);
+}
+
+/**
+ * Splits a dot-path into validated segments, returning `null` if empty or if
+ * any segment is empty or references a forbidden prototype-chain key.
+ * @param {string} dotPath Dot-separated path
+ * @returns {string[] | null}
+ */
+export function parseSafeDotPath(dotPath) {
+    if (typeof dotPath !== 'string' || dotPath.length === 0) {
+        return null;
+    }
+    const segments = dotPath.split('.');
+    for (const seg of segments) {
+        if (isForbiddenPathSegment(seg)) {
+            return null;
+        }
+    }
+    return segments;
+}
+
+/**
+ * Reads a value at a dot-path strictly through own properties of plain objects
+ * and arrays. Never traverses prototype chains or functions.
+ * @param {unknown} target Root object
+ * @param {string} dotPath Dot-separated path
+ * @returns {*}
+ */
+export function getOwnPath(target, dotPath) {
+    const segments = parseSafeDotPath(dotPath);
+    if (!segments) {
+        return undefined;
+    }
+    let current = target;
+    for (const seg of segments) {
+        if (!isSafeContainer(current) || !Object.hasOwn(current, seg)) {
+            return undefined;
+        }
+        current = current[seg];
+    }
+    return current;
+}
+
+/**
+ * Sets a value at a dot-path strictly through own properties of plain objects
+ * and arrays. Throws `CharacterValidationError` on forbidden segments,
+ * inherited prototype properties, or non-container intermediates.
+ * @param {object} target Root object (mutated in place)
+ * @param {string} dotPath Dot-separated path
+ * @param {*} value Value to write
+ * @param {object} [options]
+ * @param {boolean} [options.createMissing=true] Create missing intermediate plain objects
+ */
+export function setOwnPath(target, dotPath, value, { createMissing = true } = {}) {
+    const segments = parseSafeDotPath(dotPath);
+    if (!segments) {
+        throw new CharacterValidationError(`Invalid or unsafe path: ${dotPath}`);
+    }
+    if (!isSafeContainer(target)) {
+        throw new CharacterValidationError(`Target is not a writable container for path: ${dotPath}`);
+    }
+
+    let current = target;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        if (!Object.hasOwn(current, seg)) {
+            if (seg in current) {
+                throw new CharacterValidationError(`Path traverses inherited property "${seg}": ${dotPath}`);
+            }
+            if (!createMissing) {
+                throw new CharacterValidationError(`Missing parent segment "${seg}" for path: ${dotPath}`);
+            }
+            if (Array.isArray(current)) {
+                throw new CharacterValidationError(`Cannot auto-create object segment "${seg}" on array for path: ${dotPath}`);
+            }
+            current[seg] = {};
+        } else if (!isSafeContainer(current[seg])) {
+            throw new CharacterValidationError(`Intermediate segment "${seg}" is not a writable container for path: ${dotPath}`);
+        }
+        current = current[seg];
+    }
+
+    const leaf = segments[segments.length - 1];
+    if (!Object.hasOwn(current, leaf) && (leaf in current)) {
+        throw new CharacterValidationError(`Path targets inherited property "${leaf}": ${dotPath}`);
+    }
+    if (Array.isArray(current) && !/^(0|[1-9]\d*)$/.test(leaf)) {
+        throw new CharacterValidationError(`Invalid array index "${leaf}" for path: ${dotPath}`);
+    }
+    current[leaf] = value;
+}
+
+/**
+ * Deletes an own property at a validated dot-path without traversing prototype
+ * chains. Throws `CharacterValidationError` on forbidden segments.
+ * @param {unknown} target Root object (mutated in place)
+ * @param {string} dotPath Dot-separated path
+ * @returns {boolean} True when an own property was deleted
+ */
+export function unsetOwnPath(target, dotPath) {
+    const segments = parseSafeDotPath(dotPath);
+    if (!segments) {
+        throw new CharacterValidationError(`Invalid or unsafe path: ${dotPath}`);
+    }
+    let current = target;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        if (!isSafeContainer(current) || !Object.hasOwn(current, seg)) {
+            return false;
+        }
+        current = current[seg];
+    }
+    if (!isSafeContainer(current)) {
+        return false;
+    }
+    const leaf = segments[segments.length - 1];
+    if (!Object.hasOwn(current, leaf)) {
+        return false;
+    }
+    delete current[leaf];
+    return true;
+}
 
 export {
     assembleRuntimeCharacter,
@@ -96,19 +238,19 @@ export function resolveCharacterEditFieldPath(field) {
         return '';
     }
 
-    if (legacyCharacterStorageFieldSpecs[normalizedField]) {
+    if (Object.hasOwn(legacyCharacterStorageFieldSpecs, normalizedField)) {
         return legacyCharacterStorageFieldSpecs[normalizedField].path;
     }
 
-    if (normalizedField === 'extensions') {
-        return 'data.extensions';
+    const resolved = normalizedField === 'extensions'
+        ? 'data.extensions'
+        : normalizedField;
+
+    if (!parseSafeDotPath(resolved)) {
+        return '';
     }
 
-    if (normalizedField.startsWith('data.')) {
-        return normalizedField;
-    }
-
-    return normalizedField;
+    return resolved;
 }
 
 /**
@@ -304,6 +446,12 @@ export function processUnsetSentinels(target, source) {
         return;
     }
     for (const key of Object.keys(source)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            continue;
+        }
+        if (!Object.hasOwn(target, key)) {
+            continue;
+        }
         if (source[key] === UNSET_SENTINEL) {
             delete target[key];
         } else if (source[key] && typeof source[key] === 'object' && target[key] && typeof target[key] === 'object') {
@@ -345,6 +493,10 @@ export function validateReplacePaths(replacePaths) {
         if (segments.some(seg => seg.length === 0)) {
             return { ok: false, error: `replacePaths entry has an empty path segment: ${entry}` };
         }
+        const forbidden = segments.find(seg => isForbiddenPathSegment(seg));
+        if (forbidden) {
+            return { ok: false, error: `replacePaths entry contains forbidden segment "${forbidden}": ${entry}` };
+        }
         out.push(entry);
     }
     return { ok: true, paths: out };
@@ -360,18 +512,21 @@ export function validateReplacePaths(replacePaths) {
 export function applyReplacePaths(target, update, replacePaths) {
     if (!Array.isArray(replacePaths) || replacePaths.length === 0) return;
     for (const dotPath of replacePaths) {
-        const value = _.get(update, dotPath);
+        if (!parseSafeDotPath(dotPath)) {
+            throw new CharacterValidationError(`Invalid or unsafe replacePath: ${dotPath}`);
+        }
+        const value = getOwnPath(update, dotPath);
         if (value === undefined) continue;
         if (value === UNSET_SENTINEL) {
-            _.unset(target, dotPath);
+            unsetOwnPath(target, dotPath);
         } else {
             const nextValue = _.cloneDeep(value);
             if (nextValue && typeof nextValue === 'object') {
                 processUnsetSentinels(nextValue, value);
             }
-            _.set(target, dotPath, nextValue);
+            setOwnPath(target, dotPath, nextValue);
         }
-        _.unset(update, dotPath);
+        unsetOwnPath(update, dotPath);
     }
 }
 

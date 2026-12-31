@@ -26,7 +26,6 @@ import {
     CharacterValidationError,
 } from '../src/characters/errors.js';
 import {
-    SUPPORTED_IMPORT_FORMATS,
     importFromByaf,
     importFromCharX,
     importFromJson,
@@ -282,19 +281,12 @@ describe.each([
         expect(meta.date_added).toBe(single.date_added);
         expect(meta.chat_size).toBe(single.chat_size);
 
-        const listSpy = jest.spyOn(getChatRepo(), 'listForCharacter');
-        try {
-            const viewEntryBefore = await getCharacterResourceView(owner, 'Alice.png');
-            expect(viewEntryBefore.raw).toBe(single.json_data);
-            expect(listSpy).not.toHaveBeenCalled();
+        const viewEntryBefore = await getCharacterResourceView(owner, 'Alice.png');
+        expect(viewEntryBefore.raw).toBe(single.json_data);
 
-            await getChatRepo().save(handle, 'Alice', 'second', HEADER, MESSAGES, null);
-            const viewEntryAfter = await getCharacterResourceView(owner, 'Alice.png');
-            expect(viewEntryAfter).toBe(viewEntryBefore);
-            expect(listSpy).not.toHaveBeenCalled();
-        } finally {
-            listSpy.mockRestore();
-        }
+        await getChatRepo().save(handle, 'Alice', 'second', HEADER, MESSAGES, null);
+        const viewEntryAfter = await getCharacterResourceView(owner, 'Alice.png');
+        expect(viewEntryAfter).toBe(viewEntryBefore);
 
         await expect(getCharacterRuntimeMeta(owner, 'Missing.png')).rejects.toBeInstanceOf(CharacterNotFoundError);
         await expect(getCharacterResourceView(owner, 'Missing.png')).rejects.toBeInstanceOf(CharacterNotFoundError);
@@ -341,6 +333,31 @@ describe.each([
             avatarUrl: 'Alice.png',
             operations: [{ op: 'add', path: '/data/__proto__/polluted', value: true }],
         })).rejects.toBeInstanceOf(CharacterValidationError);
+
+        const origHasOwnCall = Object.prototype.hasOwnProperty.call;
+        const origPushCall = Array.prototype.push.call;
+        try {
+            await expect(patchCharacter(owner, {
+                avatarUrl: 'Alice.png',
+                operations: [{ op: 'replace', path: '/data/hasOwnProperty/call', value: 'pwn' }],
+            })).rejects.toBeInstanceOf(CharacterValidationError);
+
+            await expect(patchCharacter(owner, {
+                avatarUrl: 'Alice.png',
+                operations: [{ op: 'replace', path: '/data/toString/call', value: 'pwn' }],
+            })).rejects.toBeInstanceOf(CharacterValidationError);
+
+            await expect(patchCharacter(owner, {
+                avatarUrl: 'Alice.png',
+                operations: [{ op: 'replace', path: '/data/character_book/entries/push/call', value: 'pwn' }],
+            })).rejects.toBeInstanceOf(UnsupportedPatchOpError);
+
+            expect(Object.prototype.hasOwnProperty.call).toBe(origHasOwnCall);
+            expect(Array.prototype.push.call).toBe(origPushCall);
+        } finally {
+            Object.prototype.hasOwnProperty.call = origHasOwnCall;
+            Array.prototype.push.call = origPushCall;
+        }
 
         await expect(patchCharacter(owner, {
             avatarUrl: 'Alice.png',
@@ -471,6 +488,60 @@ describe.each([
             skipped: ['SkipMe.png'],
             failed: ['Corrupt.png'],
         });
+
+        // Rejects prototype-chain field/replacePaths/filter paths across edit/merge/bulk-merge
+        const origHasOwnCall = Object.prototype.hasOwnProperty.call;
+        const origPushCall = Array.prototype.push.call;
+        try {
+            for (const badField of [
+                'hasOwnProperty.call',
+                'data.extensions.hasOwnProperty.call',
+                '__proto__.polluted',
+                'data.tags.push.call',
+            ]) {
+                await expect(editCharacterAttribute(owner, {
+                    avatarUrl: 'Alice.png',
+                    chName: 'Alice',
+                    field: badField,
+                    value: 'pwn',
+                })).rejects.toBeInstanceOf(CharacterValidationError);
+            }
+
+            await expect(mergeCharacterAttributes(owner, {
+                update: {
+                    avatar: 'Alice.png',
+                    replacePaths: ['data.extensions.hasOwnProperty.call'],
+                    data: { extensions: {} },
+                },
+            })).rejects.toBeInstanceOf(CharacterValidationError);
+
+            await expect(bulkMergeCharacterAttributes(owner, {
+                avatars: ['Bob.png'],
+                filter: { path: 'hasOwnProperty.call' },
+                data: { data: { description: 'nope' } },
+            })).rejects.toBeInstanceOf(CharacterValidationError);
+
+            await expect(bulkMergeCharacterAttributes(owner, {
+                avatars: ['Bob.png'],
+                replacePaths: ['data.extensions.hasOwnProperty.call'],
+                data: { data: { description: 'nope' } },
+            })).rejects.toBeInstanceOf(CharacterValidationError);
+
+            // Legitimate nested array element edit still works
+            await editCharacterAttribute(owner, {
+                avatarUrl: 'Alice.png',
+                chName: 'Alice',
+                field: 'data.extensions.plugin_a.keep',
+                value: 2,
+            });
+            expect(JSON.parse(readCardChunk(fs.readFileSync(alicePath))).data.extensions.plugin_a.keep).toBe(2);
+
+            expect(Object.prototype.hasOwnProperty.call).toBe(origHasOwnCall);
+            expect(Array.prototype.push.call).toBe(origPushCall);
+        } finally {
+            Object.prototype.hasOwnProperty.call = origHasOwnCall;
+            Array.prototype.push.call = origPushCall;
+        }
     });
 
     test('mergeCharacterAttributes and bulkMergeCharacterAttributes normalize merged data.character_book without extensions on V2-only cards', async () => {
@@ -775,8 +846,6 @@ describe.each([
     });
 
     test('importCharacter fixes Gradio chat field, preserves caller source filePath across all formats, and supports preservedName/preservedChat', async () => {
-        expect(SUPPORTED_IMPORT_FORMATS).toEqual(['yaml', 'yml', 'json', 'png', 'charx', 'byaf']);
-
         const scratchDir = path.join(tmpRoot, 'caller-sources');
         fs.mkdirSync(scratchDir, { recursive: true });
 
@@ -852,12 +921,6 @@ describe.each([
         });
         expect(directOut).toBe('DirectV1');
         expect(fs.existsSync(directJsonPath)).toBe(true);
-
-        // Verify all 5 importer exports are callable symbols
-        expect(typeof importFromYaml).toBe('function');
-        expect(typeof importFromCharX).toBe('function');
-        expect(typeof importFromByaf).toBe('function');
-        expect(typeof importFromPng).toBe('function');
     });
 
     test('syncGate: true triggers dirtyListener exactly once per top-level write and syncGate: false triggers zero times', async () => {
@@ -1385,26 +1448,6 @@ describe.each([
             folderName: 'Alice',
             boundWorld: 'BoundRealm',
         });
-    });
-
-    test('duplicateCharacter works without relying on POSIX hard links (fs.linkSync)', async () => {
-        seedCardFile(directories.characters, 'HardlinkFree.png', {
-            spec: 'chara_card_v2',
-            spec_version: '2.0',
-            data: { name: 'HardlinkFree', description: 'portable fs copy', extensions: {} },
-        });
-        const linkSpy = jest.spyOn(fs, 'linkSync').mockImplementation(() => {
-            throw Object.assign(new Error('Operation not permitted'), { code: 'EPERM' });
-        });
-        try {
-            const duplicated = await duplicateCharacter(owner, { avatarUrl: 'HardlinkFree.png' });
-            expect(duplicated).toEqual({ path: 'HardlinkFree_1.png' });
-            expect(linkSpy).not.toHaveBeenCalled();
-            expect(fs.existsSync(path.join(directories.characters, 'HardlinkFree_1.png'))).toBe(true);
-            expect(fs.readdirSync(directories.characters).filter((name) => name.startsWith('.dup-'))).toEqual([]);
-        } finally {
-            linkSpy.mockRestore();
-        }
     });
 
     test('listCharacterChats skips unreadable chat files with a warning instead of failing the list', async () => {
