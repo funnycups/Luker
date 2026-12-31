@@ -2,9 +2,11 @@
 // delegation, and typed error mapping.
 
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import archiver from 'archiver';
+import multer from 'multer';
 import request from 'supertest';
 
 import {
@@ -129,6 +131,25 @@ describe.each(ENDPOINT_HARNESSES)('cross-mode probe parity on $name', ({ mode })
         expect(res.body.engineKind).toBe(foreignKind);
         expect(res.body.crossModeRequired).toBe(true);
         expect(res.body.scratchCredsNeeded).toBe(foreignKind);
+    });
+
+    test('probe: rejects oversized _engine_meta.json zip bomb with 413', async () => {
+        const zipPath = path.join(harness.dataRoot, `probe-bomb-${randomBytes(4).toString('hex')}.zip`);
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip', { zlib: { level: 9 } });
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append(Buffer.alloc(4 * 1024 * 1024, 0), { name: ENGINE_META_ENTRY });
+            arc.finalize();
+        });
+        const uploadId = await uploadArchiveToSession(harness.server, fs.readFileSync(zipPath), { handle: harness.handle });
+        const res = await request(harness.server)
+            .post('/api/users/restore-backup/probe')
+            .send({ uploadId });
+        expect(res.status).toBe(413);
+        expect(String(res.body.error || '')).toMatch(/exceeds maximum size/i);
     });
 });
 
@@ -295,6 +316,90 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
                 expect(res.status).toBe(409);
             } finally {
                 await releaseMigrationLock({ dataRoot: harness.dataRoot, holderId: otherHolder });
+            }
+        });
+
+        test('403 when non-admin supplies scratch database credentials on /restore-backup, /lan-migration/import, or /import/data-zip', async () => {
+            const memberHandle = 'member';
+            let uploadsDir = '';
+            const nonAdminHarness = await makeEndpointHarness({
+                mode: 'fs',
+                handle: memberHandle,
+                profile: { handle: memberHandle, admin: false, enabled: true, name: 'Member', created: 0, password: '', salt: '' },
+                mount: (app, { dirs }) => {
+                    uploadsDir = path.join(path.dirname(dirs.root), 'data-zip-uploads');
+                    fs.mkdirSync(uploadsDir, { recursive: true });
+                    app.use('/api/users/import/data-zip', multer({
+                        storage: multer.diskStorage({
+                            destination: (_req, _file, cb) => cb(null, uploadsDir),
+                        }),
+                    }).single('avatar'));
+                    app.use('/api/users', usersPrivateRouter);
+                },
+            });
+            const prevDataRoot = globalThis.DATA_ROOT;
+            globalThis.DATA_ROOT = nonAdminHarness.dataRoot;
+
+            let migrationHits = 0;
+            const migrationServer = await new Promise((resolve) => {
+                const srv = http.createServer((_req, res) => {
+                    migrationHits += 1;
+                    res.writeHead(200, { 'Content-Type': 'application/zip' });
+                    res.end(Buffer.from('PK'));
+                });
+                srv.listen(0, '127.0.0.1', () => resolve(srv));
+            });
+            const migrationPort = migrationServer.address().port;
+
+            try {
+                const zipPath = path.join(nonAdminHarness.dataRoot, 'foreign-db.zip');
+                await buildForeignDbSourceZip(zipPath, 'mysql', memberHandle);
+                const zipBytes = fs.readFileSync(zipPath);
+                const expectedError = 'Cross-mode scratch database credentials require administrator privileges.';
+
+                for (const [field, url] of [
+                    ['scratchMysqlUrl', 'mysql://user:pass@127.0.0.1:3306/scratch'],
+                    ['scratchPostgresUrl', 'postgres://user:pass@127.0.0.1:5432/scratch'],
+                ]) {
+                    const uploadId = await uploadArchiveToSession(nonAdminHarness.server, zipBytes, { handle: memberHandle });
+                    const restoreRes = await request(nonAdminHarness.server)
+                        .post('/api/users/restore-backup')
+                        .send({
+                            uploadId,
+                            handle: memberHandle,
+                            mode: 'merge',
+                            selection: ALL_SELECTION,
+                            [field]: url,
+                        });
+                    expect(restoreRes.status).toBe(403);
+                    expect(restoreRes.body).toEqual({ error: expectedError });
+
+                    const lanRes = await request(nonAdminHarness.server)
+                        .post('/api/users/lan-migration/import')
+                        .send({
+                            handle: memberHandle,
+                            url: `http://127.0.0.1:${migrationPort}/api/users/transfer/backup/${'a'.repeat(64)}`,
+                            mode: 'merge',
+                            selection: ALL_SELECTION,
+                            [field]: url,
+                        });
+                    expect(lanRes.status).toBe(403);
+                    expect(lanRes.body).toEqual({ error: expectedError });
+                    expect(migrationHits).toBe(0);
+
+                    const zipRes = await request(nonAdminHarness.server)
+                        .post('/api/users/import/data-zip')
+                        .field('mode', 'merge')
+                        .field(field, url)
+                        .attach('avatar', zipBytes, 'backup.zip');
+                    expect(zipRes.status).toBe(403);
+                    expect(zipRes.body).toEqual({ error: expectedError });
+                    expect(fs.readdirSync(uploadsDir)).toEqual([]);
+                }
+            } finally {
+                await new Promise((resolve) => migrationServer.close(resolve));
+                globalThis.DATA_ROOT = prevDataRoot;
+                await nonAdminHarness.cleanup();
             }
         });
     });

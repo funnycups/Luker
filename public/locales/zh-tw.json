@@ -10142,5 +10142,6 @@
     "Device authorized successfully.": "用戶端授權成功。",
     "Authorization request denied.": "已拒絕此授權請求。",
     "Please wait until the chat finishes loading before exporting.": "請等待聊天載入完成後再匯出。",
-    "Could not save the active chat before continuing.": "繼續前無法儲存目前聊天。"
+    "Could not save the active chat before continuing.": "繼續前無法儲存目前聊天。",
+    "Failed to restore backup: Cross-mode scratch database credentials require administrator privileges.": "還原備份失敗：跨儲存模式臨時資料庫憑證需要管理員權限。"
 }

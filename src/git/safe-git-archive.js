@@ -523,20 +523,64 @@ export function appendExtensionDirectoryToArchive(archive, rootDirectory, archiv
     }
 }
 
+// downstream-limit(storage): Git text metadata entries (HEAD, config, refs, packed-refs, shallow) are buffered into a single UTF-8 string for sanitization
+export const GIT_METADATA_TEXT_MAX_BYTES = 16 * 1024 * 1024;
+
 /**
- * Reads a readable stream fully into a UTF-8 string.
+ * Reads a readable stream into a UTF-8 string while enforcing a streaming byte ceiling.
+ * Destroys the stream immediately and rejects with a 413 error when the ceiling is exceeded.
  * @param {import('node:stream').Readable} stream Source stream
+ * @param {number | { maxBytes?: number | null }} [options] Optional byte limit (defaults to `GIT_METADATA_TEXT_MAX_BYTES`; pass `Infinity` or `null` to disable)
  * @returns {Promise<string>}
  */
-export function readStreamUtf8(stream) {
+export function readStreamUtf8(stream, options = {}) {
+    const rawLimit = typeof options === 'number' ? options : options?.maxBytes;
+    let maxBytes;
+    if (rawLimit === undefined) {
+        maxBytes = GIT_METADATA_TEXT_MAX_BYTES;
+    } else if (rawLimit === null || rawLimit === Infinity) {
+        maxBytes = Infinity;
+    } else if (typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit >= 0) {
+        maxBytes = rawLimit;
+    } else {
+        return Promise.reject(new RangeError(`Invalid maxBytes limit: ${rawLimit}`));
+    }
+
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let totalBytes = 0;
         /** @type {Buffer[]} */
         const chunks = [];
+
+        const finishReject = (err) => {
+            if (settled) return;
+            settled = true;
+            if (!stream.destroyed) {
+                stream.destroy();
+            }
+            reject(err instanceof Error ? err : new Error(String(err)));
+        };
+
         stream.on('data', (chunk) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            if (settled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > maxBytes) {
+                const limitErr = Object.assign(
+                    new Error(`Stream size exceeded limit of ${maxBytes} bytes`),
+                    { code: 'STREAM_SIZE_LIMIT_EXCEEDED', status: 413, statusCode: 413 },
+                );
+                finishReject(limitErr);
+                return;
+            }
+            chunks.push(buf);
         });
-        stream.on('error', reject);
+        stream.on('error', (err) => {
+            finishReject(err);
+        });
         stream.on('end', () => {
+            if (settled) return;
+            settled = true;
             resolve(Buffer.concat(chunks).toString('utf8'));
         });
     });

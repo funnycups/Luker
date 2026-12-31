@@ -278,11 +278,19 @@ export function createBackupSource(state, emit, options = {}) {
         }
     }
 
-    const tempDbError = async kind => failure(
-        t`This backup comes from another database engine and needs a temporary database connection.`,
-        'needs-temp-db',
-        { kind, source: engineLabel(kind), target: engineLabel(await currentEngineKind()) },
-    );
+    const tempDbError = async kind => {
+        if (!isAdmin()) {
+            return failure(
+                t`Failed to restore backup: Cross-mode scratch database credentials require administrator privileges.`,
+                'TEMP_DB_ADMIN_ONLY',
+            );
+        }
+        return failure(
+            t`This backup comes from another database engine and needs a temporary database connection.`,
+            'needs-temp-db',
+            { kind, source: engineLabel(kind), target: engineLabel(await currentEngineKind()) },
+        );
+    };
 
     return {
         start() {
@@ -366,6 +374,10 @@ export function createBackupSource(state, emit, options = {}) {
                     });
                 }
                 const kind = session.probe?.crossModeRequired ? session.probe.scratchCredsNeeded : null;
+                if (kind && !isAdmin()) {
+                    await discardUpload(session);
+                    throw await tempDbError(kind);
+                }
                 if (kind && !tempDb) throw await tempDbError(kind);
                 const scratchCreds = kind ? buildScratchCreds(kind, tempDb) : null;
 

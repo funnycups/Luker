@@ -25,12 +25,14 @@ import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/i
 import { buildLanUrlCandidateDetails, color, Cache, generateTimestamp, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import { createDownloadTicketStore } from '../download-tickets.js';
 import {
+    GIT_METADATA_TEXT_MAX_BYTES,
     classifyExtensionGitPath,
     hasNonCanonicalGitSegment,
     readStreamUtf8,
     sanitizeGitEntryContent,
 } from '../git/safe-git-archive.js';
 import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.js';
+import { createFetchAbortError } from '../util/node-fetch.js';
 import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { isPrivateSyncPermitted } from '../sync/net-guard.js';
@@ -85,6 +87,16 @@ import { purgeUserTrash } from '../trash/service.js';
 // instead of being written to disk. Defined in
 // src/storage/engine-backup-entries.js so the writer side
 // (createBackupArchive, snapshotUser) and the reader side here cannot drift.
+
+// downstream-limit(storage): _engine_meta.json is a small backup sentinel JSON parsed in memory during probe and analyze
+const ENGINE_META_MAX_BYTES = 1 * 1024 * 1024;
+
+function createEngineMetaTooLargeError() {
+    return Object.assign(
+        new Error(`${ENGINE_META_ENTRY} exceeds maximum size of ${ENGINE_META_MAX_BYTES} bytes`),
+        { code: 'ENGINE_META_TOO_LARGE', status: 413, statusCode: 413 },
+    );
+}
 
 /**
  * True when the restore failed on an engine dump the engine rejected. The
@@ -195,6 +207,12 @@ function parseScratchCreds(body) {
     return out;
 }
 
+const SCRATCH_CREDS_ADMIN_ONLY_ERROR = 'Cross-mode scratch database credentials require administrator privileges.';
+
+function hasScratchCreds(scratchCreds) {
+    return Boolean(scratchCreds?.mysqlUrl || scratchCreds?.postgresUrl);
+}
+
 function isLanMigrationAddress(address) {
     try {
         let parsed = ipaddr.parse(String(address || '').trim());
@@ -204,10 +222,10 @@ function isLanMigrationAddress(address) {
 
         const range = parsed.range();
         if (parsed.kind() === 'ipv4') {
-            return ['private', 'loopback', 'linkLocal', 'carrierGradeNat'].includes(range);
+            return ['private', 'loopback', 'carrierGradeNat'].includes(range);
         }
 
-        return ['uniqueLocal', 'loopback', 'linkLocal'].includes(range);
+        return ['uniqueLocal', 'loopback'].includes(range);
     } catch {
         return false;
     }
@@ -299,9 +317,14 @@ function createPinnedMigrationAgent(protocol, pinnedAddresses) {
     });
 }
 
-async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = []) {
+async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAddresses = [], { signal } = {}) {
+    if (signal?.aborted) {
+        throw createFetchAbortError(signal.reason);
+    }
+
     const parsedUrl = sourceUrl instanceof URL ? sourceUrl : new URL(String(sourceUrl));
     const agent = createPinnedMigrationAgent(parsedUrl.protocol, pinnedAddresses);
+    let succeeded = false;
 
     try {
         let response;
@@ -310,26 +333,40 @@ async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAdd
                 method: 'GET',
                 redirect: 'error',
                 agent,
+                ...(signal ? { signal } : {}),
                 headers: {
                     'Accept': 'application/zip, application/octet-stream;q=0.9',
                     'Cache-Control': 'no-store',
                 },
             });
         } catch (error) {
+            if (signal?.aborted || error?.name === 'AbortError') {
+                throw error;
+            }
             throw new Error(`Failed to download migration archive: ${describeFetchFailure(error)}`, { cause: error });
         }
 
         if (response.status === 404 || response.status === 410) {
+            response.body?.destroy?.();
             throw new Error('Migration link expired or already used.');
         }
 
         if (!response.ok || !response.body) {
+            response.body?.destroy?.();
             throw new Error(`Failed to download migration archive (${response.status}).`);
         }
 
-        await pipeline(response.body, fs.createWriteStream(destinationPath, { mode: 0o600 }));
+        await pipeline(
+            response.body,
+            fs.createWriteStream(destinationPath, { mode: 0o600 }),
+            ...(signal ? [{ signal }] : []),
+        );
+        succeeded = true;
     } finally {
         agent.destroy();
+        if (!succeeded) {
+            await fsPromises.rm(destinationPath, { force: true }).catch(() => {});
+        }
     }
 }
 
@@ -642,23 +679,33 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
                     // is taken; _engine_dump.bin is left for the extract
                     // pass to pipe into engine.restoreUser.
                     if (entry.fileName === ENGINE_META_ENTRY) {
-                        zipfile.openReadStream(entry, (streamErr, readStream) => {
+                        if (Number.isFinite(entry.uncompressedSize) && entry.uncompressedSize > ENGINE_META_MAX_BYTES) {
+                            finish(createEngineMetaTooLargeError());
+                            return;
+                        }
+                        zipfile.openReadStream(entry, async (streamErr, readStream) => {
                             if (streamErr) {
                                 finish(streamErr);
                                 return;
                             }
-                            const chunks = [];
-                            readStream.on('data', (chunk) => chunks.push(chunk));
-                            readStream.on('error', finish);
-                            readStream.on('end', () => {
+                            try {
+                                const rawText = await readStreamUtf8(readStream, { maxBytes: ENGINE_META_MAX_BYTES });
+                                let parsed;
                                 try {
-                                    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-                                    engineMeta = parsed;
-                                    zipfile.readEntry();
+                                    parsed = JSON.parse(rawText);
                                 } catch (parseErr) {
                                     finish(new Error(`Invalid ${ENGINE_META_ENTRY} in backup: ${parseErr.message}`));
+                                    return;
                                 }
-                            });
+                                engineMeta = parsed;
+                                zipfile.readEntry();
+                            } catch (readErr) {
+                                if (readErr?.code === 'STREAM_SIZE_LIMIT_EXCEEDED') {
+                                    finish(createEngineMetaTooLargeError());
+                                    return;
+                                }
+                                finish(readErr);
+                            }
                         });
                         return;
                     }
@@ -743,13 +790,21 @@ async function analyzeRestoreArchive(uploadPath, targetRoot, targetFiles, target
                             return;
                         }
 
+                        if (Number.isFinite(entry.uncompressedSize) && entry.uncompressedSize > GIT_METADATA_TEXT_MAX_BYTES) {
+                            finish(Object.assign(
+                                new Error(`Git metadata entry "${normalized}" exceeds maximum size of ${GIT_METADATA_TEXT_MAX_BYTES} bytes`),
+                                { code: 'STREAM_SIZE_LIMIT_EXCEEDED', status: 413, statusCode: 413 },
+                            ));
+                            return;
+                        }
+
                         zipfile.openReadStream(entry, async (streamErr, readStream) => {
                             if (streamErr) {
                                 finish(streamErr);
                                 return;
                             }
                             try {
-                                const rawText = await readStreamUtf8(readStream);
+                                const rawText = await readStreamUtf8(readStream, { maxBytes: GIT_METADATA_TEXT_MAX_BYTES });
                                 const sanitizedContent = sanitizeGitEntryContent(gitMeta.kind, rawText, gitMeta.gitRelPath);
                                 if (sanitizedContent === null) {
                                     report.rejectedEntries += 1;
@@ -1966,52 +2021,62 @@ router.delete('/restore-backup/uploads/:uploadId', async (request, response) => 
  */
 function readEngineMetaFromZip(zipPath) {
     return new Promise((resolve, reject) => {
-        yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
+        yauzl.open(zipPath, { lazyEntries: true, autoClose: false, decodeStrings: true }, (openErr, zipfile) => {
             if (openErr) return reject(openErr);
             let settled = false;
+            const closeZip = () => {
+                try { zipfile.close(); } catch { /* already closed */ }
+            };
+            const finishResolve = (value) => {
+                if (settled) return;
+                settled = true;
+                closeZip();
+                resolve(value);
+            };
+            const finishReject = (err) => {
+                if (settled) return;
+                settled = true;
+                closeZip();
+                reject(err);
+            };
+
             zipfile.readEntry();
             zipfile.on('entry', (entry) => {
+                if (settled) return;
                 if (entry.fileName !== ENGINE_META_ENTRY) {
                     zipfile.readEntry();
                     return;
                 }
-                zipfile.openReadStream(entry, (streamErr, readStream) => {
-                    if (settled) return;
-                    if (streamErr) {
-                        settled = true;
-                        try { zipfile.close(); } catch { /* ignore */ }
-                        return reject(streamErr);
+                if (Number.isFinite(entry.uncompressedSize) && entry.uncompressedSize > ENGINE_META_MAX_BYTES) {
+                    finishReject(createEngineMetaTooLargeError());
+                    return;
+                }
+                zipfile.openReadStream(entry, async (streamErr, readStream) => {
+                    if (settled) {
+                        if (readStream && !readStream.destroyed) readStream.destroy();
+                        return;
                     }
-                    const chunks = [];
-                    readStream.on('data', (c) => chunks.push(c));
-                    readStream.on('error', (e) => {
-                        if (settled) return;
-                        settled = true;
-                        try { zipfile.close(); } catch { /* ignore */ }
-                        reject(e);
-                    });
-                    readStream.on('end', () => {
-                        if (settled) return;
-                        settled = true;
-                        try { zipfile.close(); } catch { /* ignore */ }
-                        try {
-                            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-                        } catch (parseErr) {
-                            reject(parseErr);
+                    if (streamErr) {
+                        finishReject(streamErr);
+                        return;
+                    }
+                    try {
+                        const rawText = await readStreamUtf8(readStream, { maxBytes: ENGINE_META_MAX_BYTES });
+                        finishResolve(JSON.parse(rawText));
+                    } catch (err) {
+                        if (err?.code === 'STREAM_SIZE_LIMIT_EXCEEDED') {
+                            finishReject(createEngineMetaTooLargeError());
+                            return;
                         }
-                    });
+                        finishReject(err);
+                    }
                 });
             });
             zipfile.on('end', () => {
-                if (settled) return;
-                settled = true;
-                resolve(null);
+                finishResolve(null);
             });
             zipfile.on('error', (err) => {
-                if (settled) return;
-                settled = true;
-                try { zipfile.close(); } catch { /* already closed */ }
-                reject(err);
+                finishReject(err);
             });
         });
     });
@@ -2054,7 +2119,8 @@ router.post('/restore-backup/probe', async (request, response) => {
         return response.json(responseBody);
     } catch (err) {
         console.error('Restore backup probe failed:', err);
-        return response.status(500).json({ error: err?.message || 'Probe failed' });
+        const status = err?.statusCode === 413 ? 413 : 500;
+        return response.status(status).json({ error: err?.message || 'Probe failed' });
     }
 });
 
@@ -2081,21 +2147,24 @@ router.post('/restore-backup', async (request, response, next) => {
             return response.status(404).json({ error: 'User not found' });
         }
 
+        const isAdminUser = Boolean(request.user?.profile?.admin);
+        const scratchCreds = parseScratchCreds(request.body);
+        if (hasScratchCreds(scratchCreds) && !isAdminUser) {
+            return response.status(403).json({ error: SCRATCH_CREDS_ADMIN_ONLY_ERROR });
+        }
+
         session = await loadRestoreUploadSession(request, response, { requireArchive: true });
         if (!session) return;
         const uploadPath = getRestoreUploadArchivePath(globalThis.DATA_ROOT, session.uploadId);
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
         const parsedSelection = parseBackupSelectionPayload(request.body.selection);
-        const isAdminUser = Boolean(request.user?.profile?.admin);
         const selection = sanitizeBackupSelectionForUser(parsedSelection, isAdminUser);
         if (!Object.values(selection).some(Boolean)) {
             return response.status(400).json({ error: 'At least one restore category must be selected.' });
         }
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
-
-        const scratchCreds = parseScratchCreds(request.body);
 
         if (streaming) {
             stream = beginRestoreProgressStream(response);
@@ -2177,9 +2246,28 @@ router.post('/lan-migration/import', async (request, response, next) => {
     let downloadPath = '';
     const streaming = wantsRestoreProgressStream(request);
     let stream = null;
+    const controller = new AbortController();
+    const onResponseClose = () => {
+        if (!response.writableEnded) {
+            controller.abort();
+        }
+    };
+    if (response.destroyed) {
+        controller.abort();
+    } else {
+        response.once('close', onResponseClose);
+    }
 
     try {
         assertWritable();
+        const callerOwner = buildCallerOwner(request);
+        if (!(await isPrivateSyncPermitted(callerOwner))) {
+            return response.status(403).json({
+                error: 'Outbound sync to private addresses is disabled for this account',
+                code: 'SYNC_PRIVATE_ADDRESS',
+            });
+        }
+
         const rawHandle = request.body?.handle;
         const handle = typeof rawHandle === 'string' ? rawHandle.trim() : '';
         if (!handle) {
@@ -2194,12 +2282,17 @@ router.post('/lan-migration/import', async (request, response, next) => {
             return response.status(404).json({ error: 'User not found' });
         }
 
+        const isAdminUser = Boolean(request.user?.profile?.admin);
+        const scratchCreds = parseScratchCreds(request.body);
+        if (hasScratchCreds(scratchCreds) && !isAdminUser) {
+            return response.status(403).json({ error: SCRATCH_CREDS_ADMIN_ONLY_ERROR });
+        }
+
         const rawUrl = String(request.body?.url || '').trim();
         if (!rawUrl) {
             return response.status(400).json({ error: 'No migration link provided' });
         }
 
-        const isAdminUser = Boolean(request.user?.profile?.admin);
         const selection = sanitizeBackupSelectionForUser(parseBackupSelectionPayload(request.body.selection), isAdminUser);
         if (!Object.values(selection).some(Boolean)) {
             return response.status(400).json({ error: 'At least one restore category must be selected.' });
@@ -2216,10 +2309,9 @@ router.post('/lan-migration/import', async (request, response, next) => {
             stream.onProgress({ phase: 'download' });
         }
 
-        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses);
+        await downloadLanMigrationArchive(sourceUrl.toString(), downloadPath, pinnedAddresses, { signal: controller.signal });
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
-        const scratchCreds = parseScratchCreds(request.body);
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
             const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
@@ -2244,6 +2336,9 @@ router.post('/lan-migration/import', async (request, response, next) => {
         }
         return response.json(payload);
     } catch (error) {
+        if (controller.signal.aborted) {
+            return;
+        }
         if (!stream && isForwardedStorageError(error)) {
             return next(error);
         }
@@ -2283,6 +2378,7 @@ router.post('/lan-migration/import', async (request, response, next) => {
         const statusCode = isValidationError ? 400 : 500;
         return response.status(statusCode).json({ error: message });
     } finally {
+        response.off('close', onResponseClose);
         if (downloadPath) {
             await fsPromises.rm(downloadPath, { force: true });
         }
@@ -2293,19 +2389,22 @@ router.post('/import/data-zip', async (request, response, next) => {
     let uploadPath = '';
 
     try {
+        uploadPath = request.file?.path || '';
         assertWritable();
+        const scratchCreds = parseScratchCreds(request.body);
+        if (hasScratchCreds(scratchCreds) && !request.user?.profile?.admin) {
+            return response.status(403).json({ error: SCRATCH_CREDS_ADMIN_ONLY_ERROR });
+        }
         if (!request.file) {
             return response.status(400).json({ error: 'No backup file uploaded' });
         }
 
-        uploadPath = request.file.path;
         const originalName = String(request.file.originalname || '');
         if (!originalName.toLowerCase().endsWith('.zip')) {
             return response.status(400).json({ error: 'Backup file must be a .zip archive' });
         }
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
-        const scratchCreds = parseScratchCreds(request.body);
         const handle = request.user.profile.handle;
         const directories = request.user.directories;
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {

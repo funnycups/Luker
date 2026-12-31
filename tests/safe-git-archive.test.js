@@ -1,7 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
+import { Readable } from 'node:stream';
 
 import {
     classifyExtensionGitPath,
+    readStreamUtf8,
     sanitizeGitConfig,
     sanitizeGitHead,
     sanitizeGitPackedRefs,
@@ -141,6 +143,26 @@ describe('src/git/safe-git-archive', () => {
 
             expect(sanitizeGitShallow(`${oid}\n`)).toBe(`${oid}\n`);
             expect(sanitizeGitShallow('not-an-oid\n')).toBeNull();
+        });
+    });
+
+    describe('readStreamUtf8', () => {
+        test('reads UTF-8 content within maxBytes and destroys stream immediately with 413 on overflow', async () => {
+            expect(await readStreamUtf8(Readable.from([Buffer.from('ref: refs/heads/main\n')]), { maxBytes: 64 }))
+                .toBe('ref: refs/heads/main\n');
+
+            let emittedChunks = 0;
+            const infiniteZeros = new Readable({
+                read() {
+                    emittedChunks += 1;
+                    this.push(Buffer.alloc(32 * 1024, 0));
+                },
+            });
+
+            await expect(readStreamUtf8(infiniteZeros, { maxBytes: 64 * 1024 }))
+                .rejects.toMatchObject({ code: 'STREAM_SIZE_LIMIT_EXCEEDED', statusCode: 413 });
+            expect(infiniteZeros.destroyed).toBe(true);
+            expect(emittedChunks).toBeLessThan(10);
         });
     });
 });

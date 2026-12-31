@@ -12,6 +12,7 @@ import fetch from 'node-fetch';
 import storage from 'node-persist';
 import request from 'supertest';
 
+import { UPLOADS_DIRECTORY } from '../src/constants.js';
 import { configureManagedLanListener, createManagedProtocolApp, managedLanListener } from '../src/lan-listener.js';
 import { createLanMigrationOffer } from '../src/lan-migration.js';
 import { isPrivateSyncPermitted } from '../src/sync/net-guard.js';
@@ -156,10 +157,27 @@ describe('managed LAN migration parity and pinned-IP download', () => {
     test('createLanMigrationTransferRouter invokes hooks once on normal completion, once on socket abort, and 410s without hooks on unknown token', async () => {
         const starts = [];
         const ends = [];
+        const endWaiters = [];
+        const waitForEndCount = (count) => {
+            if (ends.length >= count) {
+                return Promise.resolve();
+            }
+            return new Promise((resolve) => {
+                endWaiters.push({ count, resolve });
+            });
+        };
         const app = createManagedProtocolApp({
             migrationTransferRouter: createLanMigrationTransferRouter({
                 onTransferStart: token => starts.push(token),
-                onTransferEnd: token => ends.push(token),
+                onTransferEnd: (token) => {
+                    ends.push(token);
+                    for (let i = endWaiters.length - 1; i >= 0; i -= 1) {
+                        if (ends.length >= endWaiters[i].count) {
+                            const waiter = endWaiters.splice(i, 1)[0];
+                            waiter.resolve();
+                        }
+                    }
+                },
             }),
         });
         const server = await listenRealHttpServer(app);
@@ -184,7 +202,7 @@ describe('managed LAN migration parity and pinned-IP download', () => {
         expect(okRes.status).toBe(200);
         const zipBuf = Buffer.from(await okRes.arrayBuffer());
         expect(zipBuf.subarray(0, 2).toString('ascii')).toBe('PK');
-        await new Promise(resolve => setTimeout(resolve, 25));
+        await waitForEndCount(1);
         expect(starts).toEqual([normalOffer.token]);
         expect(ends).toEqual([normalOffer.token]);
 
@@ -221,7 +239,7 @@ describe('managed LAN migration parity and pinned-IP download', () => {
             });
         });
 
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await waitForEndCount(2);
         expect(starts).toEqual([normalOffer.token, abortOffer.token]);
         expect(ends).toEqual([normalOffer.token, abortOffer.token]);
 
@@ -244,7 +262,7 @@ describe('managed LAN migration parity and pinned-IP download', () => {
         });
         const failRes = await fetch(`http://127.0.0.1:${port}/api/users/transfer/backup/${emptyOffer.token}`);
         expect(failRes.status).toBe(500);
-        await new Promise(resolve => setTimeout(resolve, 25));
+        await waitForEndCount(3);
         expect(starts).toEqual([normalOffer.token, abortOffer.token, emptyOffer.token]);
         expect(ends).toEqual([normalOffer.token, abortOffer.token, emptyOffer.token]);
     });
@@ -575,8 +593,8 @@ describe('managed LAN migration parity and pinned-IP download', () => {
             expect(rebindRes.status).toBe(200);
             expect(lookupSpy).toHaveBeenCalledTimes(1);
 
-            // Tier 3 CGNAT/overlay IP (100.64.0.0/10) is accepted on import while public/198.18 IPs remain rejected.
-            for (const rejectedHost of ['203.0.113.9', '8.8.8.8', '198.18.0.1']) {
+            // Tier 3 CGNAT/overlay IP (100.64.0.0/10) is accepted on import while public, 198.18, and link-local/metadata IPs remain rejected.
+            for (const rejectedHost of ['203.0.113.9', '8.8.8.8', '198.18.0.1', '169.254.169.254', '169.254.1.1', '[::ffff:169.254.169.254]', '[fe80::1]']) {
                 const rejectedRes = await fetch(`http://127.0.0.1:${targetPort}/api/users/lan-migration/import`, {
                     method: 'POST',
                     agent: clientAgent,
@@ -645,5 +663,139 @@ describe('managed LAN migration parity and pinned-IP download', () => {
         } finally {
             clientAgent.destroy();
         }
+    });
+
+    test('POST /lan-migration/import rejects disallowed non-admin with 403 SYNC_PRIVATE_ADDRESS and permits when allowPrivateAddressesForUsers is true', async () => {
+        let sourceHits = 0;
+        const protocolApp = createManagedProtocolApp({
+            migrationTransferRouter: createLanMigrationTransferRouter({
+                onTransferStart: () => { sourceHits += 1; },
+            }),
+        });
+        const sourceServer = await listenRealHttpServer(protocolApp, '127.0.0.1', 0);
+        openServers.push(sourceServer);
+        const sourcePort = sourceServer.address().port;
+
+        const sourceHandle = nextHandle('src-policy');
+        seedUserFiles(sourceHandle, { settings: { imported: true, policy: 'allowed' } });
+        const userHandle = nextHandle('user-policy');
+        const userDirs = seedUserFiles(userHandle, { settings: { imported: false } });
+        await storage.setItem(toKey(userHandle), { handle: userHandle, name: 'Member', admin: false, enabled: true });
+
+        const targetApp = buildUserRouterApp({ handle: userHandle, admin: false, enabled: true });
+        process.env.LUKER_ENABLE_USER_ACCOUNTS = 'true';
+        process.env.LUKER_SYNC_ALLOW_PRIVATE_ADDRESSES_FOR_USERS = 'false';
+
+        const blockedOffer = createLanMigrationOffer({
+            handle: sourceHandle,
+            selection: { settings: true },
+            includeGlobalExtensions: false,
+        });
+        const blockedRes = await request(targetApp)
+            .post('/api/users/lan-migration/import')
+            .send({
+                handle: userHandle,
+                url: `http://127.0.0.1:${sourcePort}/api/users/transfer/backup/${blockedOffer.token}`,
+                selection: { settings: true },
+                mode: 'overwrite',
+            });
+        expect(blockedRes.status).toBe(403);
+        expect(blockedRes.body).toEqual({
+            error: 'Outbound sync to private addresses is disabled for this account',
+            code: 'SYNC_PRIVATE_ADDRESS',
+        });
+        expect(sourceHits).toBe(0);
+
+        process.env.LUKER_SYNC_ALLOW_PRIVATE_ADDRESSES_FOR_USERS = 'true';
+        const allowedRes = await request(targetApp)
+            .post('/api/users/lan-migration/import')
+            .send({
+                handle: userHandle,
+                url: `http://127.0.0.1:${sourcePort}/api/users/transfer/backup/${blockedOffer.token}`,
+                selection: { settings: true },
+                mode: 'overwrite',
+            });
+        expect(allowedRes.status).toBe(200);
+        expect(sourceHits).toBe(1);
+        expect(JSON.parse(fs.readFileSync(path.join(userDirs.root, 'settings.json'), 'utf8'))).toEqual({
+            imported: true,
+            policy: 'allowed',
+        });
+    });
+
+    test('POST /lan-migration/import aborts in-flight download and cleans up temporary file on client disconnect', async () => {
+        let resolveStreaming;
+        const streamingStarted = new Promise((resolve) => { resolveStreaming = resolve; });
+        let resolveUpstreamClosed;
+        const upstreamClosed = new Promise((resolve) => { resolveUpstreamClosed = resolve; });
+        const token = 'b'.repeat(64);
+
+        const slowSourceServer = await listenRealHttpServer((req, res) => {
+            if (req.url === `/api/users/transfer/backup/${token}`) {
+                res.writeHead(200, { 'Content-Type': 'application/zip' });
+                res.write(Buffer.alloc(64 * 1024, 0x41), () => {
+                    resolveStreaming();
+                });
+                req.once('close', () => resolveUpstreamClosed());
+                res.once('close', () => resolveUpstreamClosed());
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        }, '127.0.0.1', 0);
+        openServers.push(slowSourceServer);
+        const sourcePort = slowSourceServer.address().port;
+
+        const targetHandle = nextHandle('abort-target');
+        seedUserFiles(targetHandle, { settings: { ok: true } });
+        const targetApp = buildUserRouterApp({ handle: targetHandle, admin: true, enabled: true });
+        const targetServer = await listenRealHttpServer(targetApp, '127.0.0.1', 0);
+        openServers.push(targetServer);
+        const targetPort = targetServer.address().port;
+
+        const payload = JSON.stringify({
+            handle: targetHandle,
+            url: `http://127.0.0.1:${sourcePort}/api/users/transfer/backup/${token}`,
+            selection: { settings: true },
+            mode: 'overwrite',
+        });
+
+        let resolveTempRemoved;
+        const tempRemoved = new Promise((resolve) => { resolveTempRemoved = resolve; });
+        const origRm = fs.promises.rm.bind(fs.promises);
+        jest.spyOn(fs.promises, 'rm').mockImplementation(async (targetPath, options) => {
+            try {
+                return await origRm(targetPath, options);
+            } finally {
+                if (typeof targetPath === 'string' && path.basename(targetPath).startsWith('lan-migration-')) {
+                    resolveTempRemoved(targetPath);
+                }
+            }
+        });
+
+        const clientReq = http.request({
+            hostname: '127.0.0.1',
+            port: targetPort,
+            path: '/api/users/lan-migration/import',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload),
+            },
+        });
+        clientReq.on('error', () => {});
+        clientReq.end(payload);
+
+        await streamingStarted;
+        clientReq.destroy();
+
+        const [, removedPath] = await Promise.all([upstreamClosed, tempRemoved]);
+        expect(path.basename(removedPath)).toMatch(/^lan-migration-.*\.zip$/);
+
+        const uploadsDir = path.join(dataRoot, UPLOADS_DIRECTORY);
+        const remaining = fs.existsSync(uploadsDir)
+            ? fs.readdirSync(uploadsDir).filter(name => name.startsWith('lan-migration-'))
+            : [];
+        expect(remaining).toEqual([]);
     });
 });
