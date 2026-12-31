@@ -311,6 +311,69 @@ describe('PerformanceWatchdog coordinator', () => {
         expect(domProbe.sampleNow).toHaveBeenCalledTimes(3);
     });
 
+    test('retains startup-grace frames and listener hits in reports without contaminating post-grace sliding-window alerts', async () => {
+        let clock = 7_000;
+        const shownAlerts = [];
+        const emitter = new EventEmitter();
+        let emitEntries = null;
+
+        class FakeLongTaskObserver {
+            static supportedEntryTypes = ['longtask'];
+            constructor(cb) { emitEntries = cb; }
+            observe() {}
+            disconnect() {}
+        }
+
+        const watchdog = createPerformanceWatchdog({
+            now: () => clock,
+            eventSource: emitter,
+            onShowAlert: (a) => shownAlerts.push(a),
+            PerformanceObserverCtor: FakeLongTaskObserver,
+            domProbe: createMockDomProbe(),
+            nativeBridge: createMockNativeBridge(),
+            fetchNodeMemory: async () => ({ available: true, rss: 100, heapUsed: 50, error: null }),
+        });
+
+        watchdog.start();
+        await watchdog.onAppReady(); // appReadyAt = 7_000, grace ends at 22_000
+
+        // Accumulate 4,000 ms of long frames and 1,600 ms of listener hits inside the 15 s startup grace window.
+        clock = 18_000;
+        emitEntries({
+            getEntries: () => [
+                { startTime: 8_000, duration: 1_000, attribution: [{ containerType: 'window' }] },
+                { startTime: 11_000, duration: 1_000, attribution: [{ containerType: 'window' }] },
+                { startTime: 14_000, duration: 1_000, attribution: [{ containerType: 'window' }] },
+                { startTime: 17_000, duration: 1_000, attribution: [{ containerType: 'window' }] },
+            ],
+        });
+        let stepMs = 400;
+        emitter.on('chat_changed', () => { clock += stepMs; }, { pluginId: 'ext-init' });
+        for (let i = 0; i < 4; i += 1) {
+            emitter.emitAndWait('chat_changed');
+        }
+        expect(shownAlerts).toHaveLength(0);
+
+        // Cross the grace boundary (22_000): a minor 90 ms frame or 80 ms listener hit must NOT retroactively sum grace-window samples.
+        clock = 22_100;
+        emitEntries({
+            getEntries: () => [
+                { startTime: 21_980, duration: 150, attribution: [{ containerType: 'window' }] },
+                { startTime: 22_010, duration: 90, attribution: [{ containerType: 'window' }] },
+            ],
+        });
+        stepMs = 80;
+        emitter.emitAndWait('chat_changed');
+        expect(shownAlerts).toHaveLength(0);
+
+        // Diagnostic report still retains the grace-period history still inside the 15 s / 60 s retention windows.
+        const report = await watchdog.buildReport();
+        expect(report.longFrames.length).toBeGreaterThanOrEqual(5);
+        expect(report.eventHotspots.find((h) => h.pluginId === 'ext-init')?.hits).toBe(5);
+
+        watchdog.stop();
+    });
+
     test('deduplicates same suspectKey across cooldown window while allowing distinct suspects after cooldown', async () => {
         let clock = 50_000;
         const shownAlerts = [];
