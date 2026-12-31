@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { currentScopeForResources } from '../../harness/storage-scope.js';
 import { startServer } from '../../harness/server.js';
 import { getLanAddressCandidates } from '../../../src/util.js';
 import { awaitMainUI, createUserViaAdminUI } from '../_lib/page.js';
@@ -27,12 +28,6 @@ const SAMPLE_AVATAR_PATH = path.join(REPO_ROOT, 'default/content/default_Seraphi
 const CHAR_FILE = 'WordPairHero.png';
 const CHAT_REL = 'chats/WordPairHero/pair-chat.jsonl';
 const WORLD_NAME = 'WordPairWorld';
-
-let fileScope;
-
-test.beforeAll(async ({ workerResources }, testInfo) => {
-    fileScope = await workerResources.scenario(testInfo.file);
-});
 
 function requireTopAutoLanIp() {
     const candidate = getLanAddressCandidates().find(c => c.tier === 'lan' || c.tier === 'private');
@@ -93,7 +88,7 @@ async function startPairingSession(page, { categories, label = '' }) {
 async function readRenderedQrAndWords(page) {
     const win = accountWindow(page);
     await expect(win.locator('[data-pair-status="ready"]')).toBeVisible({ timeout: 15_000 });
-    const qrSvg = win.locator('[data-qr-slot] svg');
+    const qrSvg = win.locator('[data-qr-slot] > svg[role="img"]');
     await expect(qrSvg).toBeVisible({ timeout: 15_000 });
     const pills = win.locator('.dw-word-pills .dw-word-pill');
     const count = await pills.count();
@@ -111,8 +106,8 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
         test.setTimeout(180_000);
         requireTopAutoLanIp();
 
-        const A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'word-pair-A' });
-        const B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'word-pair-B' });
+        const A = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: 'word-pair-A' });
+        const B = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: 'word-pair-B' });
         const initialMarker = 'Initial greeting carried by word-code pairing.';
         const followUpMarker = 'Follow-up world edit synced over syncSecret.';
         seedCharacterAndChat(A, { marker: initialMarker });
@@ -196,8 +191,8 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
         test.setTimeout(180_000);
         requireTopAutoLanIp();
 
-        const A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'qr-pair-A' });
-        const B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'qr-pair-B' });
+        const A = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: 'qr-pair-A' });
+        const B = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: 'qr-pair-B' });
         const qrContent = 'Synced via captured QR code image import.';
         seedWorld(A, 'QrImportedWorld', qrContent);
 
@@ -238,13 +233,13 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
         const lanIp = requireTopAutoLanIp();
 
         const A = await startServer({
-            scope: fileScope,
+            scope: currentScopeForResources(),
             batchKey: 'sync',
             scenarioId: 'loopback-listen-A',
             extraConfig: { listen: true, securityOverride: true, listenAddress: { ipv4: '127.0.0.1' } },
         });
         const B = await startServer({
-            scope: fileScope,
+            scope: currentScopeForResources(),
             batchKey: 'sync',
             scenarioId: 'loopback-listen-B',
             extraConfig: { listen: true, securityOverride: true, listenAddress: { ipv4: '127.0.0.1' } },
@@ -289,7 +284,7 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
         const lanIp = requireTopAutoLanIp();
 
         const A = await startServer({
-            scope: fileScope,
+            scope: currentScopeForResources(),
             batchKey: 'sync',
             scenarioId: 'whitelist-bypass-A',
             extraConfig: {
@@ -299,7 +294,7 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
                 whitelist: ['127.0.0.1'],
             },
         });
-        const B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'whitelist-bypass-B' });
+        const B = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: 'whitelist-bypass-B' });
         const marker = 'Synced past loopback-only whitelist over direct LAN protocol route.';
         seedWorld(A, 'WhitelistBypassWorld', marker);
 
@@ -337,7 +332,7 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
         test.setTimeout(180_000);
 
         const deniedServer = await startServer({
-            scope: fileScope,
+            scope: currentScopeForResources(),
             batchKey: 'sync',
             scenarioId: 'diag-denied',
             extraConfig: { enableUserAccounts: true, sync: { allowPrivateAddressesForUsers: false } },
@@ -376,7 +371,7 @@ test.describe('LAN Sync — word-code and QR code pairing', () => {
 
         const bogusIpv4 = '192.0.2.55';
         const pinnedServer = await startServer({
-            scope: fileScope,
+            scope: currentScopeForResources(),
             batchKey: 'sync',
             scenarioId: 'diag-pinned',
             extraConfig: {

@@ -635,6 +635,22 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             await selectCharacterByName(page, 'Seraphina');
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
 
+            const seraphinaTarget = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return {
+                    avatarDir: String(ctx.characters?.[ctx.characterId]?.avatar || '').replace(/\.png$/i, ''),
+                    chatId: ctx.getCurrentChatId(),
+                };
+            });
+            const initialChatPath = path.resolve(server.dataRoot, 'default-user', 'chats', seraphinaTarget.avatarDir, `${seraphinaTarget.chatId}.jsonl`);
+            await expect.poll(() => {
+                if (!fs.existsSync(initialChatPath)) return false;
+                const firstLine = fs.readFileSync(initialChatPath, 'utf8').split('\n')[0];
+                if (!firstLine) return false;
+                const header = JSON.parse(firstLine);
+                return Boolean(header?.chat_metadata?.last_user_persona);
+            }, { timeout: 15_000 }).toBe(true);
+
             fs.rmSync(backupsDir, { recursive: true, force: true });
 
             const backupsButton = page.locator('#select_chat_popup button.menu_button:has(.fa-box-open)');
@@ -656,8 +672,10 @@ test.describe('chat management, branching, backups, and pointer regression', () 
                 return fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_') && f.endsWith('.jsonl'));
             }, { timeout: 15_000 }).not.toHaveLength(0);
 
-            const backupFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_') && f.endsWith('.jsonl'));
-            const expectedBackupName = backupFiles[0];
+            const backupFiles = fs.readdirSync(backupsDir)
+                .filter(f => f.startsWith('chat_') && f.endsWith('.jsonl'))
+                .sort();
+            const expectedBackupName = backupFiles.at(-1);
 
             await openOptionsAndClick(page, 'option_select_chat');
             await backupsButton.waitFor({ state: 'visible', timeout: 10_000 });
@@ -673,13 +691,13 @@ test.describe('chat management, branching, backups, and pointer regression', () 
             await viewPopup.locator('.popup-button-ok').click();
             await viewPopup.waitFor({ state: 'hidden', timeout: 10_000 });
 
-            while (await backupsList.locator('.chatBackupsListItem').count() > 0) {
-                const firstItem = backupsList.locator('.chatBackupsListItem').first();
-                await firstItem.locator('.fa-trash').click();
+            const items = backupsList.locator('.chatBackupsListItem');
+            for (let count = await items.count(); count > 0; count = await items.count()) {
+                await items.first().locator('.fa-trash').click();
                 const confirmPopup = page.locator('dialog.popup[open]').last();
                 await confirmPopup.locator('.popup-button-ok').click();
                 await confirmPopup.waitFor({ state: 'hidden', timeout: 10_000 });
-                await expect(firstItem).toHaveCount(0, { timeout: 10_000 });
+                await expect(items).toHaveCount(count - 1, { timeout: 10_000 });
             }
             await expect(backupsList.locator('.chatBackupsListEmpty')).toBeVisible({ timeout: 10_000 });
             expect(fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_') && f.endsWith('.jsonl'))).toHaveLength(0);

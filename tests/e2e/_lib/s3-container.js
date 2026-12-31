@@ -9,7 +9,7 @@
 import '../../../src/fetch-patch.js';
 import { manageContainerLifecycle } from './container-lifecycle.js';
 
-const ACCESS_KEY = 'luker-test';
+const ACCESS_KEY = 'luker-rustfs-ak';
 const SECRET_KEY = 'luker-test-secret';
 
 /**

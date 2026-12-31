@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
+import { dismissStartupOnboardingDialogs } from '../_lib/page.js';
 import { openPersonaPanel } from '../_lib/ui-persona-preset.js';
 import { accountWindow, openAccountTab } from '../_lib/account-window.js';
 
@@ -53,6 +54,7 @@ test.beforeAll(async ({ workerResources, browser }, testInfo) => {
         await welcome.locator('.popup-button-ok').click();
         await expect(welcome).toHaveCount(0);
         await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0);
+        await dismissStartupOnboardingDialogs(page, { expectQuickSetup: true });
 
         await openPersonaPanel(page);
         await page.locator('#persona_description').fill(PERSONA_DESCRIPTION);

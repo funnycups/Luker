@@ -406,6 +406,18 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             expect(lastBefore.swipes[1]).toContain('Second variant');
             expect(lastBefore.swipes[2]).toContain('Third variant');
 
+            const avatarFolder = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return (ctx.characters[ctx.characterId]?.avatar || '').replace(/\.png$/, '');
+            });
+            const jsonlPath = resolve(server.dataRoot, 'default-user', 'chats', avatarFolder, `${before.chatId}.jsonl`);
+            await expect.poll(() => {
+                if (!existsSync(jsonlPath)) return null;
+                const lines = readFileSync(jsonlPath, 'utf8').trim().split('\n');
+                const lastRecord = JSON.parse(lines[lines.length - 1]);
+                return lastRecord?.swipe_id ?? null;
+            }, { timeout: 15_000 }).toBe(1);
+
             await server.restart();
             await reloadAndAwait(page, server.baseURL);
             await selectCharacterByName(page, 'Seraphina');

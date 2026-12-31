@@ -100,6 +100,74 @@ export async function completeOnboarding(page) {
     if (!(await saved).ok()) throw new Error('Onboarding settings were not saved');
 }
 
+/**
+ * Dismiss startup settings-onboarding (`so-dialog`) and Workbench Quick Setup
+ * (`lw-onb-dialog:not(.so-dialog)`) modals and await persistence when Quick Setup
+ * is dismissed on a fresh account.
+ */
+export async function dismissStartupOnboardingDialogs(page, { expectQuickSetup } = {}) {
+    const shouldExpectQuickSetup = expectQuickSetup ?? await page.evaluate(() => {
+        const completed = window.Luker?.getContext?.()?.powerUserSettings?.luker_onboarding_completed;
+        return !Array.isArray(completed) || !completed.includes('workbench_quick_setup');
+    });
+    const quickSetupSelector = 'dialog.popup.lw-onb-dialog:not(.so-dialog)';
+    if (shouldExpectQuickSetup) {
+        const firstModal = page.locator(`dialog.popup.so-dialog, ${quickSetupSelector}`).first();
+        await expect(firstModal).toBeVisible({ timeout: 30_000 });
+    } else {
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+
+    for (let i = 0; i < 4; i += 1) {
+        const coreDialog = page.locator('dialog.popup.so-dialog').first();
+        const coreShown = await coreDialog.waitFor({
+            state: 'visible',
+            timeout: i === 0 && !shouldExpectQuickSetup ? 500 : 400,
+        }).then(() => true, () => false);
+        if (!coreShown) break;
+        await coreDialog.locator('button.popup-btn.is-ghost').first().click();
+        await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
+    }
+
+    const quickSetup = page.locator(quickSetupSelector).first();
+    const quickSetupShown = shouldExpectQuickSetup
+        ? (await expect(quickSetup).toBeVisible({ timeout: 20_000 }), true)
+        : await quickSetup.isVisible().catch(() => false);
+    if (quickSetupShown) {
+        const onbSaved = page.waitForResponse(
+            response => {
+                const p = new URL(response.url()).pathname;
+                return (p === '/api/settings/patch' || p === '/api/settings/save')
+                    && response.request().method() === 'POST';
+            },
+            { timeout: 15_000 },
+        );
+        await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
+        await expect(page.locator(quickSetupSelector)).toHaveCount(0, { timeout: 10_000 });
+        expect((await onbSaved).ok()).toBe(true);
+    }
+}
+
+/**
+ * Approve the CardApp per-character trust confirmation dialog via the visible
+ * "Trust & Run" button and await persistence of `card_app.allowedApps`.
+ */
+export async function approveCardAppTrustPopup(page) {
+    const dialog = page.locator('dialog.popup[open]', { has: page.locator('.card-app-trust-review') });
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
+    const saved = page.waitForResponse(
+        response => {
+            const pathname = new URL(response.url()).pathname;
+            return (pathname === '/api/settings/patch' || pathname === '/api/settings/save')
+                && response.request().method() === 'POST';
+        },
+        { timeout: 15_000 },
+    );
+    await dialog.locator('.popup-button-ok').click();
+    await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+    expect((await saved).ok()).toBe(true);
+}
+
 async function setDrawerState(drawer, open) {
     const content = drawer.locator('> .drawer-content');
     const icon = drawer.locator('> .drawer-toggle > .drawer-icon');
@@ -158,7 +226,7 @@ export async function closeAnyOpenTopSettingsDrawer(page) {
 
 export async function openInlineDrawer(page, hostId) {
     const host = page.locator(`#${hostId}`);
-    await host.waitFor({ state: 'attached', timeout: 5000 });
+    await host.waitFor({ state: 'attached', timeout: 15_000 });
     // Most extension modules mount their HTML as `<div id="hostId">
     // <div class="inline-drawer">...</div></div>` (host is the direct
     // parent), but some wrap one more level (e.g.
@@ -181,7 +249,7 @@ export async function openInlineDrawer(page, hostId) {
     });
     if (!isHidden) return;
     await drawer.locator('> .inline-drawer-toggle').first().click();
-    await content.waitFor({ state: 'visible', timeout: 5000 });
+    await content.waitFor({ state: 'visible', timeout: 15_000 });
 }
 
 /**

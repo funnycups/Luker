@@ -180,13 +180,13 @@ test.describe.serial('#63 — drag a prompt INTO an existing group (real gesture
             await expect(sourceRow).toBeVisible();
             await expect(targetRow).toBeVisible();
 
-            await page.evaluate(() => new Promise((resolvePromise, reject) => {
+            await page.evaluate(async () => {
                 const ctx = window.SillyTavern?.getContext?.();
-                if (!ctx) return reject(new Error('no ST context'));
-                const timer = setTimeout(() => reject(new Error('SETTINGS_UPDATED timeout')), 10_000);
-                ctx.eventSource.once(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); resolvePromise(); });
-                ctx.saveSettings();
-            }));
+                if (!ctx) throw new Error('no ST context');
+                await ctx.flushPendingSettingsSave();
+                const saved = await ctx.saveSettings();
+                if (!saved?.ok) throw new Error(`saveSettings failed: ${saved?.status || 'unknown'}`);
+            });
 
             await reloadAndAwait(page, server.baseURL);
             await ensureOaiDrawerOpen(page);
@@ -365,13 +365,13 @@ installPatch();
         const autoLoadCheckbox = page.locator('#auto-load-chat-checkbox');
         await expect(autoLoadCheckbox).toBeVisible();
         await autoLoadCheckbox.check();
-        await page.evaluate(() => new Promise((resolvePromise, reject) => {
+        await page.evaluate(async () => {
             const ctx = window.SillyTavern?.getContext?.();
-            if (!ctx) return reject(new Error('missing context'));
-            const timer = setTimeout(() => reject(new Error('SETTINGS_UPDATED timeout')), 10_000);
-            ctx.eventSource.once(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); resolvePromise(); });
-            ctx.saveSettings();
-        }));
+            if (!ctx) throw new Error('missing context');
+            await ctx.flushPendingSettingsSave();
+            const saved = await ctx.saveSettings();
+            if (!saved?.ok) throw new Error(`saveSettings failed: ${saved?.status || 'unknown'}`);
+        });
 
         await reloadAndAwait(page, server.baseURL);
         await ensureOaiDrawerOpen(page);

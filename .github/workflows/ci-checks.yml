@@ -243,7 +243,7 @@ jobs:
       rustfs:
         image: rustfs/rustfs@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
         env:
-          RUSTFS_ACCESS_KEY: luker-test
+          RUSTFS_ACCESS_KEY: luker-rustfs-ak
           RUSTFS_SECRET_KEY: luker-test-secret
         ports:
           - 9000/tcp
@@ -363,7 +363,7 @@ jobs:
       rustfs:
         image: rustfs/rustfs@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
         env:
-          RUSTFS_ACCESS_KEY: luker-test
+          RUSTFS_ACCESS_KEY: luker-rustfs-ak
           RUSTFS_SECRET_KEY: luker-test-secret
         ports:
           - 9000/tcp
