@@ -357,7 +357,7 @@ async function fireKoboldCppAbort(ctx, baseUrl) {
  * hooks on ctx.emit, so this function is dispatch-pure: it only emits chunks
  * and returns.
  *
- * @param {any} upstream node-fetch Response
+ * @param {Response} upstream Fetch Response
  * @param {object} ctx DispatchContext
  * @returns {Promise<void>}
  */

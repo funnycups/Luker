@@ -5,7 +5,7 @@ import { setConfigFilePath } from '../src/util.js';
 setConfigFilePath(new URL('../default/config.yaml', import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1'));
 
 const upstream = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({ default: upstream }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: upstream }));
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => ({
     SECRET_KEYS: { NOVEL: 'api_key_novel' },
     readSecret: () => 'synthetic-token',

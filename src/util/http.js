@@ -1,4 +1,3 @@
-import http2 from 'node:http2';
 import { Readable } from 'node:stream';
 
 import mime from 'mime-types';
@@ -7,7 +6,7 @@ import { tryParse } from './primitives.js';
 
 /**
  * Pipe a fetch() response to an Express.js Response, including status code.
- * @param {import('node-fetch').Response} from The Fetch API response to pipe from.
+ * @param {Response} from The Fetch API response to pipe from.
  * @param {import('express').Response} to The Express response to pipe to.
  * @param {object} [options] Options
  * @param {boolean} [options.jsonErrorResponse] Return JSON error payload with HTTP 500 when upstream fails
@@ -60,83 +59,41 @@ export async function forwardFetchResponse(from, to, options = {}) {
     }
 
     if (from.body && to.socket) {
-        from.body.pipe(to);
+        const bodyStream = from.body instanceof Readable
+            ? from.body
+            : Readable.fromWeb(/** @type {import('node:stream/web').ReadableStream} */ (from.body));
 
-        to.socket.on('close', function () {
-            if (from.body instanceof Readable) from.body.destroy(); // Close the remote stream
+        const onDownstreamClose = () => {
+            if (!to.writableFinished) {
+                bodyStream.destroy();
+            }
+        };
+        const cleanupCloseListener = () => {
+            to.off('close', onDownstreamClose);
+        };
 
-            to.end(); // End the Express response
-        });
+        to.on('close', onDownstreamClose);
+        bodyStream.pipe(to);
 
-        from.body.on('end', function () {
+        bodyStream.on('end', function () {
+            cleanupCloseListener();
             console.info('Streaming request finished');
             to.end();
         });
 
-        from.body.on('error', function (error) {
+        bodyStream.on('error', function (error) {
+            cleanupCloseListener();
             console.warn('Streaming request failed:', error?.message);
-            to.end();
+            if (!to.headersSent) {
+                to.statusCode = 502;
+                to.end();
+            } else {
+                to.destroy(error instanceof Error ? error : new Error(String(error)));
+            }
         });
     } else {
         to.end();
     }
-}
-
-/**
- * Makes an HTTP/2 request to the specified endpoint.
- *
- * @deprecated Use `node-fetch` if possible.
- * @param {string} endpoint URL to make the request to
- * @param {string} method HTTP method to use
- * @param {string} body Request body
- * @param {object} headers Request headers
- * @returns {Promise<string>} Response body
- */
-export function makeHttp2Request(endpoint, method, body, headers) {
-    return new Promise((resolve, reject) => {
-        try {
-            const url = new URL(endpoint);
-            const client = http2.connect(url.origin);
-
-            const req = client.request({
-                ':method': method,
-                ':path': url.pathname,
-                ...headers,
-            });
-            req.setEncoding('utf8');
-
-            req.on('response', (headers) => {
-                const status = Number(headers[':status']);
-
-                if (status < 200 || status >= 300) {
-                    reject(new Error(`Request failed with status ${status}`));
-                }
-
-                let data = '';
-
-                req.on('data', (chunk) => {
-                    data += chunk;
-                });
-
-                req.on('end', () => {
-                    console.debug(data);
-                    resolve(data);
-                });
-            });
-
-            req.on('error', (err) => {
-                reject(err);
-            });
-
-            if (body) {
-                req.write(body);
-            }
-
-            req.end();
-        } catch (e) {
-            reject(e);
-        }
-    });
 }
 
 /** Types that a browser opens as a document of its own, with scripts. */

@@ -1,4 +1,4 @@
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import { Router } from 'express';
 
 import { requireRequestSecret, SECRET_KEYS } from './secrets.js';

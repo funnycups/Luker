@@ -9,6 +9,7 @@ import { ProxyAgent, proxies } from 'proxy-agent';
 import { isValidUrl } from './util/lan-network.js';
 import { color } from './util/terminal.js';
 import { redactError, redactText, sanitizeUrl } from './util/redact.js';
+import { attachNetAgentDescriptor } from './net/agent-descriptor.js';
 
 const LOG_HEADER = '[Request Proxy]';
 // Guarded environment keys that `simple-git`'s built-in security plugins strip
@@ -403,6 +404,10 @@ export function validateRequestProxyUrl(rawUrl) {
 
 function createProxyValidationError(message) {
     return Object.assign(new Error(message), { status: 400 });
+}
+
+export function parseAndValidateRequestProxyUrl(url) {
+    return parseRequestProxyUrlOrThrow(url);
 }
 
 function parseRequestProxyUrlOrThrow(url) {
@@ -1251,6 +1256,11 @@ export function createRequestProxyAgent(url) {
         getProxyForUrl: () => raw,
         keepAlive: requestProxyKeepAlive,
     });
+    attachNetAgentDescriptor(agent, {
+        kind: 'policy',
+        trustPolicy: 'default',
+        proxyUrl: raw,
+    });
     requestProxyAgents.set(cacheKey, agent);
     return agent;
 }
@@ -1380,6 +1390,20 @@ export function wrapUntrustedAgentWithRequestProxy(untrustedAgent, rawProxyUrl) 
             return raw;
         },
     });
+    attachNetAgentDescriptor(wrapped, {
+        kind: 'policy',
+        trustPolicy: 'untrusted',
+        proxyUrl: raw,
+        shouldBypassProxyForTarget: (reqUrl) => {
+            if (!isProxiableTargetUrl(reqUrl)) {
+                return true;
+            }
+            const parsedTarget = parseUrlAllowingIpv6Zone(reqUrl);
+            const isSecure = parsedTarget?.parsed.protocol === 'https:' || parsedTarget?.parsed.protocol === 'wss:';
+            const policyAgent = isSecure ? directHttpsAgent : directHttpAgent;
+            return shouldEnforceDirectUntrustedPolicy(reqUrl, policyAgent);
+        },
+    });
     cache.set(cacheKey, wrapped);
     return wrapped;
 }
@@ -1420,6 +1444,10 @@ export function wrapUntrustedAgentWithGlobalProxy(directAgent) {
                 return globalProxyAgent.getProxyForUrl(reqUrl, req);
             },
         });
+        attachNetAgentDescriptor(wrapped, {
+            kind: 'policy',
+            trustPolicy: 'untrusted',
+        });
         globalUntrustedProxyWrappers.add(wrapped);
         wrappers.set(directAgent, wrapped);
     }
@@ -1452,6 +1480,10 @@ function installGlobalProxyAgent(getProxyForUrl, enableKeepAlive) {
             }
             return evaluateProxyUrlForTarget(resolved, reqUrl);
         },
+    });
+    attachNetAgentDescriptor(proxyAgent, {
+        kind: 'policy',
+        trustPolicy: 'default',
     });
     http.globalAgent = proxyAgent;
     https.globalAgent = proxyAgent;

@@ -1,11 +1,11 @@
-import rawFetch from 'node-fetch';
+import rawFetch from '../../net/fetch.js';
 import express from 'express';
 
 import {
     TEXTGEN_TYPES,
 } from '../../constants.js';
 import { trimV1 } from '../../util.js';
-import { guardAbortedFetch } from '../../util/node-fetch.js';
+import { guardAbortedFetch } from '../../net/abort.js';
 import { setAdditionalHeaders } from '../../additional-headers.js';
 import { SecretResolutionError } from '../secrets.js';
 import { createHash } from 'node:crypto';

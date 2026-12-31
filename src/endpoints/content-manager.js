@@ -3,7 +3,7 @@ import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
 
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import sanitize from 'sanitize-filename';
 import {
     CONTENT_SCOPE,
@@ -524,7 +524,7 @@ async function downloadPerchanceCharacter(slug) {
 
 /**
  * Extracts Perchance character data from a gzipped response.
- * @param {import('node-fetch').Response} result Fetch response containing gzipped character data
+ * @param {Response} result Fetch response containing gzipped character data
  * @returns {Promise<Object>} Parsed Perchance character data
  * @throws {Error} If the character data is invalid or missing required fields
  */
@@ -555,7 +555,7 @@ async function extractPerchanceCharacterFromGz(result) {
  * The URL is written by whoever made the card, so only public web addresses are requested.
  * @param {string} avatarUrl URL of the avatar
  * @param {Record<string, string>} [headers] Request headers
- * @returns {Promise<import('node-fetch').Response>} Response of the image host
+ * @returns {Promise<Response>} Response of the image host
  */
 async function fetchCardAvatar(avatarUrl, headers = {}) {
     const url = new URL(avatarUrl);
@@ -597,7 +597,7 @@ async function fetchPerchanceAvatar(avatarUrl, isAvatarBase64) {
 
     // Fetch avatar from URL
     console.log('Fetching Perchance avatar from URL:', avatarUrl);
-    /** @type {import('node-fetch').Response} */
+    /** @type {Response} */
     let avatarResponse;
     try {
         avatarResponse = await fetchCardAvatar(avatarUrl, { 'User-Agent': USER_AGENT });

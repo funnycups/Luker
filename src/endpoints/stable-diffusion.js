@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import express from 'express';
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import rawFetch from '../net/fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import sanitize from 'sanitize-filename';

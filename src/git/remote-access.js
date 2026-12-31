@@ -1,4 +1,5 @@
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
+import { destroyResponseBody } from '../net/read-response-body.js';
 
 import { checkPrivateRequestUrl, isPrivateRequestFilterEnabled } from '../private-request-filter.js';
 
@@ -80,7 +81,7 @@ async function findRedirectedRepositoryUrl(url) {
             redirect: 'manual',
             signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS),
         });
-        response.body?.destroy();
+        destroyResponseBody(response);
         const location = response.headers?.get?.('location');
         if ([301, 302, 303, 307, 308].includes(response.status) && location) {
             current = new URL(location, current);

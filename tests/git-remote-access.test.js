@@ -5,7 +5,7 @@ const mockFetch = jest.fn();
 const mockCheckPrivateRequestUrl = jest.fn();
 let filterEnabled = true;
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../src/net/fetch.js', () => ({
     default: mockFetch,
 }));
 

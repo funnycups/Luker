@@ -6,6 +6,7 @@ import { proxies } from 'proxy-agent';
 import { isPrivateIpAddress } from '../private-request-filter.js';
 import { evaluateProxyUrlForTarget, resolveProxyForUrl, validateSupportedProxyUrl } from '../request-proxy.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
+import { attachNetAgentDescriptor } from './agent-descriptor.js';
 
 function defaultCreateError(code, message) {
     return Object.assign(new Error(message), { code });
@@ -125,6 +126,10 @@ class GuardedHttpAgent extends Agent {
         this.ca = ca;
         this.onValidatedDial = onValidatedDial;
         this.createError = createError;
+        attachNetAgentDescriptor(this, {
+            kind: 'guarded',
+            guardedAgent: this,
+        });
     }
 
     destroy() {
@@ -189,7 +194,7 @@ class GuardedHttpAgent extends Agent {
         }
     }
 
-    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket }) {
+    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, alpnProtocols, checkActive, onSocket }) {
         const sanitizedProxy = sanitizeUrl(proxyUrl);
         let parsedProxy;
         try {
@@ -228,15 +233,30 @@ class GuardedHttpAgent extends Agent {
                 rejectUnauthorized: true,
                 servername: literalFamily ? undefined : hostname,
                 checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(hostname, cert),
+                ...(Array.isArray(alpnProtocols) && alpnProtocols.length > 0 ? { ALPNProtocols: alpnProtocols } : {}),
             } : {}),
         };
 
         let socket;
+        let proxyConnectRejectedStatus = null;
+        const onProxyConnect = (res) => {
+            if (res && Number(res.statusCode) !== 200) {
+                proxyConnectRejectedStatus = Number(res.statusCode);
+            }
+        };
+        req?.once?.('proxyConnect', onProxyConnect);
         try {
             socket = await proxyAgent.connect(req, connectOpts);
+            if (this.secure && (proxyConnectRejectedStatus !== null || !(socket instanceof tls.TLSSocket))) {
+                try { socket?.destroy?.(); } catch { /* ignore */ }
+                const statusMsg = proxyConnectRejectedStatus !== null
+                    ? `Proxy CONNECT rejected with HTTP ${proxyConnectRejectedStatus}: ${sanitizedProxy}`
+                    : `Proxy failed to establish TLS tunnel: ${sanitizedProxy}`;
+                throw this.createError('PROXY_ERROR', statusMsg);
+            }
         } catch (error) {
             proxyAgent.destroy();
-            if (error instanceof Error) {
+            if ((typeof Error.isError === 'function' && Error.isError(error)) || error instanceof Error) {
                 const safeError = /** @type {Error & { proxyUrl?: string }} */ (redactError(error));
                 safeError.proxyUrl = sanitizedProxy;
                 throw safeError;
@@ -250,6 +270,8 @@ class GuardedHttpAgent extends Agent {
             if (typeof error?.hostname === 'string') wrapped.hostname = error.hostname;
             wrapped.proxyUrl = sanitizedProxy;
             throw wrapped;
+        } finally {
+            req?.removeListener?.('proxyConnect', onProxyConnect);
         }
 
         this.ownedSockets.add(socket);
@@ -308,7 +330,14 @@ class GuardedHttpAgent extends Agent {
                     throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
                 }
             }
-            return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
+            return this.connectViaProxy(req, proxyUrl, {
+                hostname,
+                literalFamily,
+                port,
+                alpnProtocols: options?.ALPNProtocols,
+                checkActive,
+                onSocket,
+            });
         }
 
         const { answers } = await resolveHostAnswers(hostname, {
@@ -353,6 +382,9 @@ class GuardedHttpAgent extends Agent {
             rejectUnauthorized: true,
             servername: literalFamily ? undefined : hostname,
             checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(hostname, cert),
+            ...(Array.isArray(options?.ALPNProtocols) && options.ALPNProtocols.length > 0
+                ? { ALPNProtocols: options.ALPNProtocols }
+                : {}),
         }) : net.connect(target);
 
         // Own the socket before agent-base's asynchronous registration, so

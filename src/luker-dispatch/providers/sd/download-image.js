@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Buffer } from 'node:buffer';
-import rawFetch from 'node-fetch';
+import rawFetch from '../../../net/fetch.js';
 
 import { isValidUrl } from '../../../util.js';
-import { guardAbortedFetch } from '../../../util/node-fetch.js';
+import { guardAbortedFetch } from '../../../net/abort.js';
 import { getUntrustedRequestAgent } from '../../../private-request-filter.js';
 import { wrapUntrustedAgentWithRequestProxy } from '../../../request-proxy.js';
 

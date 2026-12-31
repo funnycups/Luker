@@ -138,7 +138,7 @@ describe('LanBackend against a real peer router', () => {
             await expect(backend.openSession()).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
             expect(observations).toEqual([]);
             dns.setAnswers('peer.sync.test', { a: ['8.8.8.8'], aaaa: [] });
-            // node-fetch normalizes port zero to 80. Stop at the immutable
+            // Outbound HTTP normalizes port zero to 80. Stop at the immutable
             // observation rather than contacting an external public host.
             await expect(portZero.openSession()).rejects.toMatchObject({ code: 'PEER_UNREACHABLE' });
             expect(observations).toEqual([expect.objectContaining({ address: '8.8.8.8', port: 80 })]);

@@ -1,4 +1,4 @@
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import express from 'express';
 
 import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from './secrets.js';

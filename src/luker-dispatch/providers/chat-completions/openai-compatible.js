@@ -35,7 +35,7 @@ import {
 } from '../../../util.js';
 import { createDispatchHttpError } from '../../context.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
-import { createFetchAbortError } from '../../../util/node-fetch.js';
+import { createFetchAbortError } from '../../../net/abort.js';
 import {
     addAssistantPrefix,
     addOpenRouterSignatures,

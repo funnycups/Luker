@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import mime from 'mime-types';
@@ -279,8 +280,10 @@ router.post('/download', async (request, response) => {
             throw new Error(`Unexpected response ${res.statusText}`);
         }
         const fileStream = fs.createWriteStream(tempPath, { flags: 'wx' });
-        // @ts-ignore
-        await pipeline(res.body, fileStream);
+        const bodyStream = res.body instanceof Readable
+            ? res.body
+            : Readable.fromWeb(/** @type {import('node:stream/web').ReadableStream} */ (res.body));
+        await pipeline(bodyStream, fileStream);
 
         if (category === 'character') {
             const fileContent = fs.readFileSync(tempPath);

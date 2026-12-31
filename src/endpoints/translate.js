@@ -1,4 +1,4 @@
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 import express from 'express';
 import { lang as bingLang } from 'bing-translate-api';
 import urlJoin from 'url-join';
@@ -6,7 +6,7 @@ import { Translator } from 'google-translate-api-x';
 
 import { requireRequestSecret, resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 import { getConfigValue, uuidv4 } from '../util.js';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import {
     ResponseBodyTooLargeError,
     createDisconnectAbortController,

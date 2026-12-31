@@ -9,7 +9,7 @@ const mockNodeFetch = jest.fn(async () => ({
     text: async () => '{"id":"horde-job-1"}',
 }));
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../src/net/fetch.js', () => ({
     default: (...args) => mockNodeFetch(...args),
 }));
 

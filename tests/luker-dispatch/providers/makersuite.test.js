@@ -18,7 +18,7 @@ const tokenFetch = jest.fn(async () => ({
     json: async () => ({ access_token: 'sa-access-token' }),
 }));
 
-jest.unstable_mockModule('node-fetch', () => ({ default: tokenFetch }));
+jest.unstable_mockModule('../../../src/net/fetch.js', () => ({ default: tokenFetch }));
 
 let dispatchMakerSuite;
 

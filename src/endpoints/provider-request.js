@@ -1,10 +1,8 @@
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import express from 'express';
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import fetch from '../net/fetch.js';
 import { getHostSecretKey, resolveRequestSecret, SecretResolutionError } from './secrets.js';
-
-const fetch = guardAbortedFetch(rawFetch);
 
 export const router = express.Router();
 
@@ -191,7 +189,10 @@ router.post('/send', async (request, response) => {
         if (!result.body) {
             return response.end();
         }
-        await pipeline(result.body, response);
+        const bodyStream = result.body instanceof Readable
+            ? result.body
+            : Readable.fromWeb(/** @type {import('node:stream/web').ReadableStream} */ (result.body));
+        await pipeline(bodyStream, response);
     } catch (error) {
         if (response.destroyed) {
             return;

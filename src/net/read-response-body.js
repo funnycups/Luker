@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Buffer } from 'node:buffer';
-import { createFetchAbortError } from '../util/node-fetch.js';
+import { createFetchAbortError } from './abort.js';
 
 // downstream-limit(hardware): bounds single decompressed HTTP response buffered in V8 heap below ERR_STRING_TOO_LONG and container RAM exhaustion
 export const DEFAULT_MAX_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
@@ -29,7 +29,7 @@ export class ResponseBodyTooLargeError extends Error {
 
 /**
  * Return true when `error` (or any nested `cause`) represents an abort error
- * from Node, Fetch API, or node-fetch.
+ * from Node streams or the Fetch API.
  *
  * @param {unknown} error
  * @returns {boolean}
@@ -39,7 +39,7 @@ export function isAbortError(error) {
     let cursor = error;
     while (cursor && typeof cursor === 'object' && !seen.has(cursor)) {
         seen.add(cursor);
-        // @ts-ignore — inspect standard and node-fetch abort shapes.
+        // @ts-ignore — inspect standard Fetch and Node stream abort shapes.
         if (cursor.name === 'AbortError' || cursor.code === 'ABORT_ERR' || cursor.type === 'aborted') {
             return true;
         }

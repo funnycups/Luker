@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@
 import express from 'express';
 import request from 'supertest';
 
-const realFetchModule = await import('node-fetch');
+const realFetchModule = await import('../../src/net/fetch.js');
 const realFetch = realFetchModule.default;
 
 /** @type {string} */
@@ -31,7 +31,7 @@ const REWRITTEN_ORIGINS = [
     'https://generativelanguage.googleapis.com',
 ];
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../../src/net/fetch.js', () => ({
     ...realFetchModule,
     default: async (url, options) => {
         const rawUrl = String(url);

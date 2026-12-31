@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, jest, test } from '@jest/globals';
-import { Request as NodeFetchRequest, Response as NodeFetchResponse } from 'node-fetch';
 
 import { deletePresetsBatch } from '../../public/scripts/presets/batch-delete-client.js';
 import {
@@ -10,13 +9,6 @@ import {
     isSettingsGetRequest,
     normalizeSettingsSaveOptions,
 } from '../../public/scripts/settings/bootstrap-hydration.js';
-
-if (typeof globalThis.Request === 'undefined') {
-    globalThis.Request = NodeFetchRequest;
-}
-if (typeof globalThis.Response === 'undefined') {
-    globalThis.Response = NodeFetchResponse;
-}
 
 describe('deletePresetsBatch', () => {
     test('flushes pending settings strictly before issuing POST /api/presets/delete-batch with idempotency header', async () => {

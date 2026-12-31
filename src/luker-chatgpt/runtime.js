@@ -8,9 +8,10 @@ import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createLocalJWKSet, jwtVerify } from 'jose';
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
+import { destroyResponseBody } from '../net/read-response-body.js';
 import {
     ChatGPTAuthError,
     ensureInstallation,
@@ -254,6 +255,7 @@ export function createChatGPTRuntime(config = {}) {
             try {
                 const discoveryResp = await oauthRequest(discoveryUrl, {}, revokeTimeoutMs);
                 if (!discoveryResp.ok) {
+                    destroyResponseBody(discoveryResp);
                     if (discoveryResp.status < 500) return false;
                 } else {
                     const discovery = await parseJson(discoveryResp);
@@ -266,7 +268,7 @@ export function createChatGPTRuntime(config = {}) {
                         token_type_hint: 'refresh_token',
                     });
                     const revokeResp = await oauthRequest(discovery.revocation_endpoint, { method: 'POST', body }, revokeTimeoutMs);
-                    revokeResp.body?.resume?.();
+                    destroyResponseBody(revokeResp);
                     if (revokeResp.status === 200) return true;
                     if (revokeResp.status < 500) return false;
                 }
@@ -663,12 +665,12 @@ export function createChatGPTRuntime(config = {}) {
         const grant = await getChatGPTAccessToken(user);
         let response = await fetchModels(grant.access);
         if (response.status === 401) {
-            response.body?.resume?.();
+            destroyResponseBody(response);
             const renewed = await getChatGPTAccessToken(user, grant);
             response = await fetchModels(renewed.access);
         }
         if (!response.ok) {
-            response.body?.resume?.();
+            destroyResponseBody(response);
             if (response.status === 401) {
                 throw new ChatGPTAuthError('ChatGPT authorization expired. Sign in again.', 401);
             }

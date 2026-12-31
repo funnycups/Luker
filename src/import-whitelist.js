@@ -1,8 +1,9 @@
 import { promises as fsPromises } from 'node:fs';
-import fetch from 'node-fetch';
 import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { withConfigWriteLock } from './config-write-queue.js';
+import fetch from './net/fetch.js';
+import { destroyResponseBody } from './net/read-response-body.js';
 import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
 
 export const IMPORT_WHITELIST_CONFIG_KEY = 'whitelistImportDomains';
@@ -243,7 +244,7 @@ export function buildHostNotWhitelistedPayload({ host, protocol, isRedirect = fa
  * @param {typeof fetch} [options.fetchImpl=fetch] Fetch implementation
  * @param {object} [options.fetchOptions={}] Extra fetch options (redirect is always forced to 'manual')
  * @param {number} [options.maxRedirects=MAX_REDIRECT_HOPS] Maximum redirect hops to follow
- * @returns {Promise<{ response: import('node-fetch').Response, finalUrl: string }>}
+ * @returns {Promise<{ response: Response, finalUrl: string }>}
  */
 export async function fetchFromWhitelistedHost(initialUrl, {
     approvedHosts = null,
@@ -286,7 +287,7 @@ export async function fetchFromWhitelistedHost(initialUrl, {
 
         const location = response.headers?.get?.('location');
         if (REDIRECT_STATUS_CODES.has(response.status) && location) {
-            response.body?.resume?.();
+            destroyResponseBody(response);
             if (hop >= maxRedirects) {
                 throw new Error(`Too many redirects (exceeded ${maxRedirects} hops) while fetching ${initialUrl}`);
             }

@@ -4,7 +4,7 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../../src/net/fetch.js';
 import { afterEach, describe, expect, test } from '@jest/globals';
 
 import {

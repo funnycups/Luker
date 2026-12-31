@@ -11,7 +11,7 @@ import '../src/fetch-patch.js';
 import { Jimp, JimpMime } from '../src/jimp.js';
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../src/net/fetch.js', () => ({
     default: fetchMock,
 }));
 

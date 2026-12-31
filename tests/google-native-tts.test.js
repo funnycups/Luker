@@ -7,7 +7,7 @@ import { setConfigFilePath } from '../src/util.js';
 setConfigFilePath(fileURLToPath(new URL('../default/config.yaml', import.meta.url)));
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: fetchMock }));
 const secretsMock = {
     readSecret: () => 'test-api-key',
     parseRequestedSecretId: () => '',

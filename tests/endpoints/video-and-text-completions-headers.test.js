@@ -12,7 +12,7 @@ import { getUntrustedRequestAgent } from '../../src/private-request-filter.js';
 
 const fetchMock = jest.fn();
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../../src/net/fetch.js', () => ({
     default: (...args) => fetchMock(...args),
 }));
 

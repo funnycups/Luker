@@ -1,18 +1,16 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import express from 'express';
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import fetch from '../net/fetch.js';
+import { destroyResponseBody } from '../net/read-response-body.js';
 import { resolveRequestSecret, SECRET_KEYS } from './secrets.js';
-
-const fetch = guardAbortedFetch(rawFetch);
 
 export const router = express.Router();
 
 const IDENTIFIER = /^[A-Za-z0-9._-]{1,128}$/;
 const DEFAULT_MODEL = 'drama-3';
 const LATENCY_VALUES = ['normal', 'balanced', 'low'];
-// downstream-limit(transport): node-fetch size bound caps single Fish Audio JSON or audio response buffering at 8 MiB
+// downstream-limit(transport): outbound fetch size bound caps single Fish Audio JSON or audio response buffering at 8 MiB
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 // downstream-limit(protocol): caps Fish Audio /model pagination at 50 pages (5,000 items) and reports complete=false if upstream keeps returning has_more=true
 const MAX_VOICE_PAGES = 50;
@@ -51,7 +49,7 @@ function handleRequest(action) {
                 });
 
                 if (!result.ok) {
-                    result.body?.destroy();
+                    destroyResponseBody(result);
                     const retryAfter = result.headers.get('retry-after');
                     const validRetryAfter = retryAfter && /^[\x20-\x7e]{1,64}$/.test(retryAfter)
                         && (/^\d+$/.test(retryAfter) || !Number.isNaN(Date.parse(retryAfter)));
@@ -161,7 +159,7 @@ router.post('/synthesize', handleRequest(async (request, response, upstream) => 
 
     const contentType = result.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     if (!['audio/mpeg', 'audio/mp3'].includes(contentType)) {
-        result.body?.destroy();
+        destroyResponseBody(result);
         fail(502, 'Fish Audio returned a non-audio response.');
     }
     if (!result.body) fail(502, 'Fish Audio returned empty audio.');

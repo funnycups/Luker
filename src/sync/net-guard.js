@@ -1,5 +1,5 @@
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import rawFetch from '../net/fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import { createGuardedHttpAgents, isProhibitedAddress } from '../net/outbound-guard.js';
@@ -87,10 +87,10 @@ export function createSyncAgents({ owner, enableAccounts, allowPrivateAddressesF
 const FETCH_OPTIONS = new Set(['method', 'headers', 'body', 'signal', 'compress', 'size', 'highWaterMark']);
 
 /**
- * Explicit node-fetch keeps the guard identical on normal and jitless Node.
+ * Explicit `src/net/fetch.js` keeps the guard identical on normal and jitless Node.
  * Only request data options are accepted; transport and redirects are owned here.
  * @param {SyncNetworkOptions} args
- * @returns {(url: string|URL, init?: object) => Promise<import('node-fetch').Response>}
+ * @returns {(url: string|URL, init?: object) => Promise<Response>}
  */
 export function createSyncFetch(args) {
     const { httpAgent, httpsAgent } = createSyncAgents(args);

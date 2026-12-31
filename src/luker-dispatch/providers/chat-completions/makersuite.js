@@ -55,7 +55,7 @@ import {
     resolveUpstreamEndpoint,
     resolveVertexBaseUrl,
 } from '../../../util/upstream-endpoint.js';
-import { createFetchAbortError } from '../../../util/node-fetch.js';
+import { createFetchAbortError } from '../../../net/abort.js';
 
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 

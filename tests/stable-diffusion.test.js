@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@
 import { WebSocketServer } from 'ws';
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: fetchMock }));
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => ({
     requireRequestSecret: () => (_req, _res, next) => next(),
     SecretResolutionError: class SecretResolutionError extends Error {},

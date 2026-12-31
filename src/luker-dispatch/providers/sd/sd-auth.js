@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { Buffer } from 'node:buffer';
-import FormData from 'form-data';
 import mime from 'mime-types';
+import { encodeMultipartFormData } from '../../../net/multipart.js';
 
 import { createDispatchHttpError } from '../../context.js';
 import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
@@ -255,8 +255,11 @@ export function stripInternalSdDispatchFields(body) {
     return clone;
 }
 
+export { encodeMultipartFormData };
+
 export function buildMultipartImageEditsPayload({ fields = {}, loadedRefs = [], singleField = false }) {
-    const form = new FormData();
+    /** @type {Array<{ name: string, value: string } | { name: string, buffer: Buffer | Uint8Array, filename: string, contentType?: string }>} */
+    const parts = [];
     const mappingLines = loadedRefs.map((ref, index) => {
         const detail = String(ref.label || ref.role || 'reference').trim();
         return `Reference image ${index + 1} (${ref.role}): ${detail}`;
@@ -275,23 +278,22 @@ export function buildMultipartImageEditsPayload({ fields = {}, loadedRefs = [], 
         if (value === undefined || value === null || value === '') {
             continue;
         }
-        form.append(key, String(value));
+        parts.push({ name: key, value: String(value) });
     }
 
     const imageFieldName = singleField ? 'image' : 'image[]';
     for (let i = 0; i < loadedRefs.length; i++) {
         const ref = loadedRefs[i];
         const ext = mime.extension(ref.mimeType) || 'png';
-        form.append(imageFieldName, ref.buffer, {
+        parts.push({
+            name: imageFieldName,
+            buffer: ref.buffer,
             filename: `ref_${i + 1}.${ext === 'jpeg' ? 'jpg' : ext}`,
             contentType: ref.mimeType,
         });
     }
 
-    return {
-        body: form.getBuffer(),
-        headers: form.getHeaders(),
-    };
+    return encodeMultipartFormData(parts);
 }
 
 function parseDataUrl(value) {

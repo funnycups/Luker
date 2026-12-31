@@ -10,14 +10,14 @@
  * (`---\n` or `---\r\n`); plain HTML pages or arbitrary content are rejected
  * before reaching the repository.
  */
-import nodeFetch from 'node-fetch';
+import nodeFetch from '../net/fetch.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 import {
     ResponseBodyTooLargeError,
     destroyResponseBody,
     readResponseText,
 } from '../net/read-response-body.js';
-import { createFetchAbortError } from '../util/node-fetch.js';
+import { createFetchAbortError } from '../net/abort.js';
 
 // downstream-limit(storage): caps single imported SKILL.md payload buffered in memory (matches repository.js LIMITS.skillMd)
 const MAX_SKILL_MD_BYTES = 512 * 1024;

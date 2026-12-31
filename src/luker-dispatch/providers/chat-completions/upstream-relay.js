@@ -98,7 +98,7 @@ export function emitCapabilityConflict(ctx, conflict, label) {
  * native upstream wire bytes and handling non-2xx error bodies uniformly for
  * both streaming and non-streaming requests.
  * @param {object} ctx DispatchContext
- * @param {import('node-fetch').Response} resp
+ * @param {Response} resp
  * @param {{
  *   label: string,
  *   stream?: boolean,

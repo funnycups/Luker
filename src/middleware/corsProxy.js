@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 import ipaddr from 'ipaddr.js';
 import storage from 'node-persist';
 
+import { guardAbortedFetch } from '../net/abort.js';
 import {
     createDisconnectAbortController,
     destroyResponseBody,
@@ -12,7 +13,6 @@ import {
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 import { getAllUserHandles, getPasswordHash, toKey } from '../users.js';
 import { forwardFetchResponse, getConfigValue } from '../util.js';
-import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
@@ -189,7 +189,7 @@ export default async function corsProxyMiddleware(req, res) {
             delete headers.authorization;
         }
 
-        // Force a set of encodings that node-fetch/undici can transparently decompress.
+        // Force a set of encodings that the outbound Fetch transport can transparently decompress.
         headers['accept-encoding'] = 'gzip, deflate, br';
 
         const bodyMethods = new Set(['POST', 'PUT', 'PATCH']);
@@ -200,13 +200,36 @@ export default async function corsProxyMiddleware(req, res) {
             : undefined;
 
         let upstreamResponse = null;
+        const crossOriginSensitiveHeaders = [
+            'authorization',
+            'proxy-authorization',
+            'cookie',
+            'x-api-key',
+            'api-key',
+            'apikey',
+            'x-goog-api-key',
+            'xi-api-key',
+            'x-api-access-key',
+        ];
+        const bodyEntityHeaders = [
+            'content-encoding',
+            'content-language',
+            'content-length',
+            'content-location',
+            'content-type',
+            'transfer-encoding',
+        ];
         for (let hop = 0; ; hop++) {
             const crossOriginHop = hop > 0 && parsedTarget.origin !== initialOrigin;
             if (crossOriginHop) {
-                delete headers.authorization;
+                for (const key of Object.keys(headers)) {
+                    if (crossOriginSensitiveHeaders.includes(key.toLowerCase())) {
+                        delete headers[key];
+                    }
+                }
             }
 
-            /** @type {import('node-fetch').RequestInit} */
+            /** @type {RequestInit & { agent?: any }} */
             const fetchOptions = {
                 method: currentMethod,
                 headers,
@@ -252,13 +275,16 @@ export default async function corsProxyMiddleware(req, res) {
             }
 
             if (
-                hopResponse.status === 303
+                (hopResponse.status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD')
                 || ((hopResponse.status === 301 || hopResponse.status === 302) && currentMethod === 'POST')
             ) {
                 currentMethod = 'GET';
                 currentBody = undefined;
-                delete headers['content-length'];
-                delete headers['content-type'];
+                for (const key of Object.keys(headers)) {
+                    if (bodyEntityHeaders.includes(key.toLowerCase())) {
+                        delete headers[key];
+                    }
+                }
             }
 
             parsedTarget = nextTarget;

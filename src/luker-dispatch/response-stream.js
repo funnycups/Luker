@@ -5,14 +5,13 @@ import { dispatchLog as console } from './logging.js';
 /**
  * Pipe an upstream fetch response body to ctx.emit.chunk / ctx.emit.end.
  *
- * Handles both node-fetch v3 (which returns a Node Readable / PassThrough for
- * `resp.body`) and Web fetch implementations (undici / bun / whatwg fetch)
- * whose `resp.body` is a WHATWG ReadableStream with `.getReader()`.
+ * Handles both WHATWG `ReadableStream` bodies (`.getReader()`) and Node
+ * `Readable` stream bodies (from synthetic test fixtures).
  *
  * Aborts cleanly on ctx.signal by destroying the Node stream (Web streams
  * abort via the fetch AbortController wired into the request).
  *
- * @param {import('node-fetch').Response} resp
+ * @param {Response} resp
  * @param {import('./context.js').DispatchContext} ctx
  * @returns {Promise<void>}
  */
@@ -49,7 +48,7 @@ export async function pipeResponseBodyToEmit(resp, ctx) {
         return;
     }
 
-    // Node stream case (node-fetch v3 PassThrough / Readable)
+    // Node Readable stream case (synthetic test fixtures)
     if (typeof body.on === 'function') {
         await new Promise((resolve, reject) => {
             if (ctx.signal?.aborted) {

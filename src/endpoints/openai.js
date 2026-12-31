@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 
-import fetch from 'node-fetch';
-import FormData from 'form-data';
 import express from 'express';
+import fetch from '../net/fetch.js';
+import { encodeMultipartFormData } from '../net/multipart.js';
 
 import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../custom-auth.js';
 import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, isValidHostLabel } from '../util.js';
@@ -906,21 +906,23 @@ function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
             }
 
             console.info(`Processing audio file with ${providerName}`, request.file.path);
-            const formData = new FormData();
-            formData.append('file', fs.createReadStream(request.file.path), { filename: 'audio.wav', contentType: 'audio/wav' });
-            formData.append('model', request.body.model);
-
+            const audioBuffer = await fs.promises.readFile(request.file.path);
+            const parts = [
+                { name: 'file', buffer: audioBuffer, filename: 'audio.wav', contentType: 'audio/wav' },
+                { name: 'model', value: String(request.body.model ?? '') },
+            ];
             if (request.body.language) {
-                formData.append('language', request.body.language);
+                parts.push({ name: 'language', value: String(request.body.language) });
             }
+            const multipart = encodeMultipartFormData(parts);
 
             const result = await fetch(apiUrl, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${key}`,
-                    ...formData.getHeaders(),
+                    ...multipart.headers,
                 },
-                body: formData,
+                body: multipart.body,
             });
 
             if (!result.ok) {

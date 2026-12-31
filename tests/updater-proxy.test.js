@@ -206,7 +206,7 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
             quiet: true,
         });
 
-        // 1. Default updater HTTP fetch uses node-fetch and honors global ProxyAgent.
+        // 1. Default updater HTTP fetch uses Luker outbound fetch and honors global proxy configuration.
         const latest = await fetchLatestRelease({ apiBase: 'http://release-api.example' });
         expect(latest?.tagName).toBe('v2.10.0');
         expect(proxy.seen.some(req => req.url === 'http://release-api.example/repos/funnycups/Luker/releases/latest')).toBe(true);

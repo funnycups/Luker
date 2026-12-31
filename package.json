@@ -79,7 +79,6 @@
         "env-paths": "^3.0.0",
         "express": "^4.21.0",
         "fflate": "^0.8.2",
-        "form-data": "^4.0.4",
         "fuse.js": "^7.1.0",
         "google-translate-api-x": "^10.7.2",
         "handlebars": "^4.7.9",
@@ -108,7 +107,6 @@
         "morphdom": "^2.7.7",
         "multer": "^2.1.1",
         "mysql2": "^3.22.5",
-        "node-fetch": "^3.3.2",
         "node-persist": "^4.0.4",
         "open": "^10.2.0",
         "pg": "^8.21.0",
@@ -124,6 +122,7 @@
         "sillytavern-transformers": "2.14.6",
         "simple-git": "^4.3.0",
         "slidetoggle": "^4.0.0",
+        "socks": "^2.8.7",
         "terser": "^5.46.1",
         "tiktoken": "^1.0.22",
         "url-join": "^5.0.0",
@@ -142,9 +141,6 @@
     "overrides": {
         "vectra": {
             "openai": "^4.17.0"
-        },
-        "node-fetch": {
-            "whatwg-url": "^14.0.0"
         }
     },
     "allowScripts": {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
-import fetch from 'node-fetch';
+import fetch from '../src/net/fetch.js';
 
 import { Jimp, JimpMime } from '../src/jimp.js';
 import { resolveRequestSecret, SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';

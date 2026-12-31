@@ -4,9 +4,10 @@
 
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
-import rawFetch, { Response } from 'node-fetch';
-
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { ReadableStream } from 'node:stream/web';
+import rawFetch from '../net/fetch.js';
+import { destroyResponseBody, readResponseJson } from '../net/read-response-body.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import { ChatGPTAuthError, getChatGPTAccessToken } from './runtime.js';
 
 export const CHATGPT_RESPONSES_URL = 'https://api.openai.com/v1/responses';
@@ -194,13 +195,12 @@ async function buildFailureFromHttpResponse(response) {
     try {
         const mime = (response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
         if (mime.includes('json')) {
-            const limited = new Response(response.body, { size: ERROR_BODY_LIMIT_BYTES });
-            parsed = await limited.json();
+            parsed = await readResponseJson(response, { maxBytes: ERROR_BODY_LIMIT_BYTES });
         } else {
-            response.body?.destroy?.();
+            destroyResponseBody(response);
         }
     } catch {
-        response.body?.destroy?.();
+        destroyResponseBody(response);
     }
 
     const upstreamErr = parsed?.error && typeof parsed.error === 'object' ? parsed.error : null;
@@ -238,8 +238,8 @@ async function buildFailureFromHttpResponse(response) {
  * sniff mislabeled SSE vs JSON within a bounded 4 KiB framing prefix without
  * reissuing the request, and preserve upstream metadata headers.
  *
- * @param {import('node-fetch').Response} response
- * @returns {Promise<import('node-fetch').Response>}
+ * @param {Response} response
+ * @returns {Promise<Response>}
  */
 export async function normalizePlanResponse(response) {
     const extraHeaders = pickResponseMetadataHeaders(response.headers);
@@ -254,9 +254,18 @@ export async function normalizePlanResponse(response) {
     let start = '';
     let length = 0;
 
+    const webSource = !source
+        ? null
+        : (typeof source.getReader === 'function'
+            ? /** @type {ReadableStream} */ (source)
+            : Readable.toWeb(/** @type {Readable} */ (source)));
+    const reader = webSource ? webSource.getReader() : null;
+
     try {
-        for await (const part of source.iterator({ destroyOnReturn: false })) {
-            const bytes = Buffer.from(part);
+        while (reader) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const bytes = Buffer.from(value);
             prefix.push(bytes);
             length += bytes.length;
             // downstream-limit(transport): bound MIME sniffing to the 4 KiB framing probe below so large streaming responses are never buffered in memory.
@@ -267,7 +276,11 @@ export async function normalizePlanResponse(response) {
         const isJson = start.startsWith('{');
         console.info(`[ChatGPT] HTTP ${response.status} mime=${kind} format=${isSse ? 'sse' : isJson ? 'json' : start ? 'unknown' : 'empty'}`);
         if (!isSse && !isJson) {
-            source.destroy();
+            if (reader) {
+                try { await reader.cancel(); } catch { /* ignore */ }
+                try { reader.releaseLock(); } catch { /* ignore */ }
+            }
+            destroyResponseBody(response);
             return buildPlanErrorResponse(
                 `Unrecognized ChatGPT response (HTTP ${response.status}, ${kind}). Check your network and proxy settings.`,
                 502,
@@ -275,17 +288,38 @@ export async function normalizePlanResponse(response) {
             );
         }
 
-        const replay = Readable.from((async function* () {
-            try {
-                yield* prefix;
-                yield* source;
-            } finally {
-                source.destroy();
-            }
-        })(), { objectMode: false });
+        const replayStream = new ReadableStream({
+            start(controller) {
+                for (const chunk of prefix) {
+                    controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+                }
+                if (!reader) {
+                    controller.close();
+                }
+            },
+            async pull(controller) {
+                if (!reader) {
+                    controller.close();
+                    return;
+                }
+                const { done, value } = await reader.read();
+                if (done) {
+                    try { reader.releaseLock(); } catch { /* ignore */ }
+                    controller.close();
+                } else if (value) {
+                    controller.enqueue(value instanceof Uint8Array ? value : new Uint8Array(Buffer.from(value)));
+                }
+            },
+            async cancel(reason) {
+                if (reader) {
+                    try { await reader.cancel(reason); } catch { /* ignore */ }
+                    try { reader.releaseLock(); } catch { /* ignore */ }
+                }
+            },
+        });
 
         if (isSse) {
-            return new Response(replay, {
+            return new Response(replayStream, {
                 status: response.status,
                 headers: {
                     ...extraHeaders,
@@ -294,7 +328,7 @@ export async function normalizePlanResponse(response) {
             });
         }
 
-        const result = await new Response(replay, { size: JSON_COLLECT_LIMIT_BYTES }).json();
+        const result = await readResponseJson(new Response(replayStream), { maxBytes: JSON_COLLECT_LIMIT_BYTES });
         const value = result?.type === 'response.completed' ? result.response : result;
         if (
             value?.error
@@ -314,7 +348,11 @@ export async function normalizePlanResponse(response) {
         }
         return buildPlanErrorResponse('The ChatGPT JSON response is missing a complete Responses result.', 502, { extraHeaders });
     } catch (error) {
-        source.destroy();
+        if (reader) {
+            try { await reader.cancel(error); } catch { /* ignore */ }
+            try { reader.releaseLock(); } catch { /* ignore */ }
+        }
+        destroyResponseBody(response);
         if (error?.name === 'AbortError') throw error;
         return buildPlanErrorResponse('ChatGPT returned incomplete or invalid data.', 502, { extraHeaders });
     }
@@ -324,12 +362,15 @@ export async function normalizePlanResponse(response) {
  * Consume an SSE plan stream into a single native Responses JSON object for
  * non-streaming callers. Only the terminal `response.completed` event is authoritative.
  *
- * @param {import('node-fetch').Response} response
- * @returns {Promise<import('node-fetch').Response>}
+ * @param {Response} response
+ * @returns {Promise<Response>}
  */
 export async function collectPlanResponse(response) {
     const extraHeaders = pickResponseMetadataHeaders(response.headers);
-    const lines = createInterface({ input: response.body, crlfDelay: Infinity });
+    const bodyInput = response.body instanceof Readable
+        ? response.body
+        : Readable.fromWeb(/** @type {ReadableStream} */ (response.body));
+    const lines = createInterface({ input: bodyInput, crlfDelay: Infinity });
     let dataLines = [];
 
     function flushEvent() {
@@ -372,7 +413,8 @@ export async function collectPlanResponse(response) {
         return buildPlanErrorResponse('ChatGPT returned malformed streaming data.', 502, { extraHeaders });
     } finally {
         lines.close();
-        response.body?.destroy?.();
+        bodyInput.destroy();
+        destroyResponseBody(response);
     }
 }
 
@@ -380,12 +422,12 @@ export async function collectPlanResponse(response) {
  * Send a ChatGPT-plan inference request to the fixed public Responses endpoint.
  * Never attaches per-profile proxy agents, API keys, custom headers, or redirects.
  * Wraps fetch with `guardAbortedFetch` so an already-aborted `ctx.signal` rejects
- * cleanly instead of crashing `node-fetch@3.3.2`.
+ * cleanly before invoking any injected fetch implementation.
  *
  * @param {object} ctx
  * @param {Record<string, any>} body
  * @param {{ fetchImpl?: typeof rawFetch, getAccessToken?: typeof getChatGPTAccessToken, endpointUrl?: string }} [deps]
- * @returns {Promise<import('node-fetch').Response>}
+ * @returns {Promise<Response>}
  */
 export async function requestPlanResponse(ctx, body, deps = {}) {
     const fetchSafe = guardAbortedFetch(deps.fetchImpl ?? rawFetch);
@@ -409,7 +451,7 @@ export async function requestPlanResponse(ctx, body, deps = {}) {
         const grant = await getAccessToken(ctx.user);
         response = await send(grant.access);
         if (response.status === 401) {
-            response.body?.destroy?.();
+            destroyResponseBody(response);
             const renewed = await getAccessToken(ctx.user, grant);
             if (renewed.access === grant.access) {
                 return buildPlanErrorResponse('ChatGPT authorization expired. Sign in again.', 401);

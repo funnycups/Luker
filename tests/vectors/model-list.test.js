@@ -13,10 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 let fetchMockHandler = async () => {
-    throw new Error('Unexpected node-fetch call');
+    throw new Error('Unexpected outbound fetch call');
 };
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../../src/net/fetch.js', () => ({
     default: async (url, options) => fetchMockHandler(String(url), options),
 }));
 
@@ -86,7 +86,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
     fetchMockHandler = async () => {
-        throw new Error('Unexpected node-fetch call');
+        throw new Error('Unexpected outbound fetch call');
     };
     const secretsPath = path.join(dirs.root, 'secrets.json');
     if (fs.existsSync(secretsPath)) {

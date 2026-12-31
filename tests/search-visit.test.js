@@ -5,7 +5,7 @@ import { describe, test, expect, jest, beforeAll, afterAll, beforeEach } from '@
 process.env.SILLYTAVERN_ALLOWKEYSEXPOSURE = 'false';
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../src/net/fetch.js', () => ({
     default: fetchMock,
 }));
 

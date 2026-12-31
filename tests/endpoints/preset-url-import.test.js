@@ -10,7 +10,7 @@ import tls from 'node:tls';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
-import nodeFetch from 'node-fetch';
+import nodeFetch from '../../src/net/fetch.js';
 import request from 'supertest';
 
 import { router as presetsRouter } from '../../src/endpoints/presets.js';

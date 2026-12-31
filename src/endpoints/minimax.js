@@ -1,5 +1,6 @@
 import express from 'express';
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import {
     ResponseBodyTooLargeError,
     createDisconnectAbortController,
@@ -10,7 +11,6 @@ import {
     readResponseText,
 } from '../net/read-response-body.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
-import { guardAbortedFetch } from '../util/node-fetch.js';
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 
 const fetch = guardAbortedFetch(rawFetch);

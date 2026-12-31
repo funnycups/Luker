@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import fetch, { Response } from 'node-fetch';
+import fetch, { Response } from '../../src/net/fetch.js';
 
 import {
     CHATGPT_API_BASE,

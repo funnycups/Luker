@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
 import isDocker from 'is-docker';
-import rawFetch from 'node-fetch';
+import rawFetch from './net/fetch.js';
 import { CheckRepoActions, simpleGit } from 'simple-git';
 import { serverDirectory } from './server-directory.js';
 import { compareSemver } from './semver.js';
@@ -13,7 +13,7 @@ import { buildProxyEnvFromUrl, resolveConcreteProxyForUrl } from './request-prox
 import { getUpdateRing, normalizeUpdateRing } from './update-settings.js';
 import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 import { isUpdateCheckDisabled } from './util/config.js';
-import { guardAbortedFetch } from './util/node-fetch.js';
+import { guardAbortedFetch } from './net/abort.js';
 import { redactError, redactText, sanitizeUrl } from './util/redact.js';
 import { getVersion } from './util/version.js';
 import {
@@ -32,7 +32,7 @@ import {
     resolveGitRemoteAndDefaultBranch,
 } from './util/version-detect.js';
 
-const defaultUpdaterFetch = /** @type {typeof fetch} */ (/** @type {unknown} */ (guardAbortedFetch(rawFetch)));
+const defaultUpdaterFetch = /** @type {typeof fetch} */ (/** @type {unknown} */ ((...args) => guardAbortedFetch(rawFetch)(...args)));
 
 export {
     getGitHubRepository,

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@
 import express from 'express';
 import request from 'supertest';
 
-const realFetchModule = await import('node-fetch');
+const realFetchModule = await import('../../src/net/fetch.js');
 const realNodeFetch = realFetchModule.default;
 const realGlobalFetch = globalThis.fetch;
 
@@ -44,7 +44,7 @@ function rewriteOrBlockFetch(fetchImpl, url, options) {
     throw new Error(`Blocked unmocked outbound fetch in test: ${rawUrl}`);
 }
 
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../../src/net/fetch.js', () => ({
     ...realFetchModule,
     default: (url, options) => rewriteOrBlockFetch(realNodeFetch, url, options),
 }));
@@ -611,7 +611,7 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits).toHaveLength(1);
         });
 
-        test('POST /api/translate/bing streams bootstrap and translation responses via node-fetch', async () => {
+        test('POST /api/translate/bing streams bootstrap and translation responses via outbound fetch', async () => {
             const okRes = await request(makeApp())
                 .post('/api/translate/bing')
                 .send({ text: 'hello world', lang: 'zh-CN' });

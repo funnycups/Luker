@@ -104,7 +104,7 @@ export {
     resolveExtensionFile,
 } from './util/fs.js';
 
-export { forwardFetchResponse, makeHttp2Request, setUserFileHeaders } from './util/http.js';
+export { forwardFetchResponse, setUserFileHeaders } from './util/http.js';
 
 export { resolveEnvGitMetadata, resolveBuildMetadata, getVersion } from './util/version.js';
 

@@ -68,7 +68,7 @@ describe('src/util/redact', () => {
     });
 
     describe('redactText', () => {
-        test('redacts node-fetch FetchError messages while preserving actionable diagnostics', () => {
+        test('redacts outbound fetch error messages while preserving actionable diagnostics', () => {
             const geminiErr = 'request to https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIzaSyTestSecretKey9876543210&alt=sse failed, reason: connect ETIMEDOUT 142.250.1.95:443';
             const safeGemini = redactText(geminiErr);
 

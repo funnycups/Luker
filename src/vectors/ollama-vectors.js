@@ -1,6 +1,6 @@
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 import urlJoin from 'url-join';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import { setAdditionalHeadersByType } from '../additional-headers.js';

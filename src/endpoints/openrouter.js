@@ -1,5 +1,5 @@
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import { requireRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenrouterImage } from '../luker-dispatch/providers/sd/openrouter-image.js';

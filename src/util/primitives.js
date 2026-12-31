@@ -125,21 +125,36 @@ export function findNameMatch(candidates, target) {
  * @returns {Promise<Buffer[]>} Array of chunks
  */
 export async function readAllChunks(readableStream) {
+    if (!readableStream) {
+        return [];
+    }
+    if (typeof readableStream.getReader === 'function') {
+        const reader = readableStream.getReader();
+        const chunks = [];
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) chunks.push(value);
+            }
+            return chunks;
+        } finally {
+            try { reader.releaseLock(); } catch { /* ignore */ }
+        }
+    }
     return new Promise((resolve, reject) => {
-        // Consume the readable stream
         const chunks = [];
         readableStream.on('data', (chunk) => {
             chunks.push(chunk);
         });
 
         readableStream.on('end', () => {
-            //console.log('Finished reading the stream.');
             resolve(chunks);
         });
 
         readableStream.on('error', (error) => {
             console.error('Error while reading the stream:', error);
-            reject();
+            reject(error);
         });
     });
 }

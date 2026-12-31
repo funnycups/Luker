@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import storage from 'node-persist';
 import bodyParser from 'body-parser';
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.js';
 import { color, Cache, getConfigValue } from '../util.js';

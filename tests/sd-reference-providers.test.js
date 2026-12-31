@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
-import fetch, { Response } from 'node-fetch';
+import fetch, { Response } from '../src/net/fetch.js';
 
 import { resolveRequestSecret, SECRET_KEYS, SecretManager, writeSecret } from '../src/endpoints/secrets.js';
 import { dispatchSdGoogleImage } from '../src/luker-dispatch/providers/sd/google-image.js';

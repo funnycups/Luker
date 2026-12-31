@@ -15,7 +15,7 @@ const fetchMock = jest.fn(async (url, args) => {
     });
 });
 
-jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: fetchMock }));
 
 jest.unstable_mockModule('../src/additional-headers.js', () => ({
     setAdditionalHeaders: jest.fn(),

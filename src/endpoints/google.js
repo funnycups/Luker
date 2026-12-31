@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import express from 'express';
 import util from 'node:util';
 

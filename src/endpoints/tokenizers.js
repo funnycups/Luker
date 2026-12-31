@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { TEXTGEN_TYPES } from '../constants.js';

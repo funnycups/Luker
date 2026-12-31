@@ -8,7 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../src/net/fetch.js';
 import storage from 'node-persist';
 import request from 'supertest';
 

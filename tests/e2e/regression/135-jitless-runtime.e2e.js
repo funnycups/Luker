@@ -33,7 +33,7 @@ test.afterAll(async () => {
     await mock?.stop();
 });
 
-test('jitless: streaming chat completes over the node-fetch base', async ({ page }) => {
+test('jitless: streaming chat completes over the zero-WASM outbound fetch transport', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     await selectCharacterByName(page, 'Seraphina');
     const { text } = await sendMessageAndAwaitReply(page, 'Reply with the jitless test line.');

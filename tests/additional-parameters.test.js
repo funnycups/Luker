@@ -6,7 +6,7 @@ import { setConfigFilePath } from '../src/util.js';
 
 setConfigFilePath(new URL('../default/config.yaml', import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1'));
 const upstream = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({ default: upstream }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: upstream }));
 jest.unstable_mockModule('../src/users.js', () => ({ getCookieSecret: () => 'synthetic-cookie' }));
 const { SecretManager, SECRET_KEYS } = await import('../src/endpoints/secrets.js');
 const { applyAdditionalBodyParameters, getAdditionalHeaders, getAdditionalParameters } = await import('../src/additional-parameters.js');

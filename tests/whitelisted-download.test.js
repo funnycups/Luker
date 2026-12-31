@@ -4,7 +4,7 @@ import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globa
 process.env.SILLYTAVERN_WHITELISTIMPORTDOMAINS = JSON.stringify(['files.example.com', 'cdn.example.com']);
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({
+jest.unstable_mockModule('../src/net/fetch.js', () => ({
     default: fetchMock,
 }));
 

@@ -2,7 +2,7 @@ import { afterEach, describe, test, expect, jest } from '@jest/globals';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import path from 'node:path';
-import { Response } from 'node-fetch';
+import { Response } from '../src/net/fetch.js';
 import { CHAT_COMPLETION_SOURCES } from '../src/constants';
 import {
     buildClaudeTool,

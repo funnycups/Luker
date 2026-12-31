@@ -1,4 +1,5 @@
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
+import { destroyResponseBody } from '../net/read-response-body.js';
 import { Router } from 'express';
 
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
@@ -75,68 +76,59 @@ router.post('/generate-voice', async (req, res) => {
 
         if (!response.ok) {
             const logid = response.headers.get('X-Tt-Logid') || '';
+            destroyResponseBody(response);
             console.warn('Volcengine Request failed', response.status, response.statusText, logid);
             return res.header('X-Tt-Logid', logid).status(500).send(`TTS Generation Failed: ${response.statusText}`);
         }
         const decoder = new TextDecoder();
 
-        const result = await new Promise((resolve, reject) => {
-            let audioChunks_ = [];
-            let buffer = '';
-            if (!response.body) {
-                reject(new Error('Response body is null'));
-                return;
+        if (!response.body) {
+            throw new Error('Response body is null');
+        }
+        const audioChunks = [];
+        let buffer = '';
+        for await (const chunk of response.body) {
+            buffer += decoder.decode(chunk, { stream: true });
+
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+
+            for (const line of lines) {
+                if (!line.trim()) continue;
+
+                let parsedLine;
+                try {
+                    parsedLine = JSON.parse(line);
+                } catch (e) {
+                    throw new Error(`Error parsing Volcengine TTS stream line: ${e}`);
+                }
+                const { data, code, message } = parsedLine;
+                if (code !== 0 && code !== 20000000) {
+                    throw new Error(`Volcengine TTS stream line code ${code}, ${message}`);
+                }
+                if (data) {
+                    audioChunks.push(Buffer.from(data, 'base64'));
+                }
             }
-            response.body.on('data', (chunk) => {
-                buffer += decoder.decode(chunk, { stream: true });
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+            let parsedFinal;
+            try {
+                parsedFinal = JSON.parse(buffer);
+            } catch (e) {
+                throw new Error(`Error parsing final Volcengine TTS stream line: ${e}`);
+            }
+            const { code, data, message } = parsedFinal;
+            if (code !== 0 && code !== 20000000) {
+                throw new Error(`Volcengine TTS stream line code ${code}, ${message}`);
+            }
+            if (data) {
+                audioChunks.push(Buffer.from(data, 'base64'));
+            }
+        }
 
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
-
-                for (const line of lines) {
-                    if (!line.trim()) continue;
-
-                    try {
-                        const { data, code, message } = JSON.parse(line);
-                        if (code !== 0 && code !== 20000000) {
-                            reject(`Volcengine TTS stream line code ${code}, ${message}`);
-                            return;
-                        }
-                        if (data) {
-                            const audioData = Buffer.from(data, 'base64');
-                            audioChunks_.push(audioData);
-                        }
-                    } catch (e) {
-                        console.error('Error parsing Volcengine TTS stream line:', e);
-                    }
-                }
-            });
-
-            response.body.on('end', () => {
-                if (buffer.trim()) {
-                    try {
-                        const { code, data, message } = JSON.parse(buffer);
-                        if (code !== 0 && code !== 20000000) {
-                            reject(`Volcengine TTS stream line code ${code}, ${message}`);
-                            return;
-                        }
-                        if (data) {
-                            const audioData = Buffer.from(data, 'base64');
-                            audioChunks_.push(audioData);
-                        }
-                    } catch (e) {
-                        reject(`Error parsing final Volcengine TTS stream line: ${e}`);
-                    }
-                }
-                resolve(audioChunks_);
-            });
-
-            response.body.on('error', (error) => {
-                reject(`Error reading Volcengine TTS stream: ${error}`);
-            });
-        });
-
-        const finalAudioData = Buffer.concat(result);
+        const finalAudioData = Buffer.concat(audioChunks);
 
         res.set('Content-Type', 'audio/mpeg');
         res.status(200).send(finalAudioData);

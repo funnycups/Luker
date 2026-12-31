@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import express from 'express';
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../../util/node-fetch.js';
+import rawFetch from '../../net/fetch.js';
+import { guardAbortedFetch } from '../../net/abort.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 

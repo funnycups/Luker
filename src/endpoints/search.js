@@ -1,4 +1,4 @@
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 import express from 'express';
 import { load } from 'cheerio';
 
@@ -6,7 +6,7 @@ import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { ProbeError, assertNoUrlCredentials } from './backends/model-list-probe-utils.js';
 import { trimV1 } from '../util.js';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';

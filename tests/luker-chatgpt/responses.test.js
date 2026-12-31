@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 
 import { describe, expect, test } from '@jest/globals';
 import express from 'express';
-import fetch, { Response } from 'node-fetch';
+import fetch, { Response } from '../../src/net/fetch.js';
 
 import { createProtocolStreamParser } from '../../public/scripts/lib/protocol-parser/index.js';
 import { createChatGPTRoutes, isAuthorizedPlanRequest } from '../../src/luker-chatgpt/routes.js';
@@ -203,7 +203,7 @@ describe('ChatGPT plan Responses adapter and local routes', () => {
         const ssePayload = sampleEvents.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
         for (const mime of [null, 'text/plain; charset=UTF-8', 'application/octet-stream', 'application/json']) {
             const resp = new Response(
-                Readable.from(['e', 'v', 'ent', ssePayload.slice(5, 24), ssePayload.slice(24)]),
+                /** @type {any} */ (Readable.toWeb(Readable.from(['e', 'v', 'ent', ssePayload.slice(5, 24), ssePayload.slice(24)]))),
                 { headers: mime ? { 'content-type': mime, 'x-request-id': 'req_mime' } : { 'x-request-id': 'req_mime' } },
             );
             const normalized = await normalizePlanResponse(resp);

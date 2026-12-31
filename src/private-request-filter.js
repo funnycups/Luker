@@ -7,8 +7,9 @@ import ipMatch from 'ip-matching';
 import ipRegex from 'ip-regex';
 import ipaddr from 'ipaddr.js';
 import { Agent } from 'agent-base';
-import { color } from './util.js';
+import { color } from './util/terminal.js';
 import { filterValidIpPatterns } from './express-common.js';
+import { attachNetAgentDescriptor } from './net/agent-descriptor.js';
 import { resolveConcreteProxyForUrl, wrapUntrustedAgentWithGlobalProxy } from './request-proxy.js';
 
 const LOG_HEADER = '[Private Request Filter]';
@@ -151,6 +152,10 @@ class PrivateRequestAgent extends Agent {
         this.allowUnresolvedHosts = options.allowUnresolvedHosts;
         this.logBlocked = options.logBlocked;
         this.logAllowed = options.logAllowed;
+        attachNetAgentDescriptor(this, {
+            kind: 'policy',
+            trustPolicy: 'default',
+        });
     }
 
     /**
@@ -381,6 +386,7 @@ export async function checkPrivateRequestUrl(url) {
  */
 export function getUntrustedRequestAgent() {
     if (configuredOnlyAgent) {
+        attachNetAgentDescriptor(configuredOnlyAgent, { kind: 'policy', trustPolicy: 'untrusted' });
         return wrapUntrustedAgentWithGlobalProxy(configuredOnlyAgent);
     }
     if (untrustedFilteringDelegated) {
@@ -389,7 +395,45 @@ export function getUntrustedRequestAgent() {
     if (!strictAgent) {
         strictAgent = new PrivateRequestAgent({ privateAddressWhitelist: [], logBlocked: true, logAllowed: false, allowUnresolvedHosts: false, enableKeepAlive: false });
     }
+    attachNetAgentDescriptor(strictAgent, { kind: 'policy', trustPolicy: 'untrusted' });
     return wrapUntrustedAgentWithGlobalProxy(strictAgent);
+}
+
+/**
+ * Resolve the active protocol-agnostic private-address filter policy for
+ * `'default'` (normal outbound requests) or `'untrusted'` (user-supplied /
+ * cross-host untrusted URLs). Returns `null` when filtering is inactive for
+ * the requested scope.
+ *
+ * @param {'default' | 'untrusted'} [scope='default']
+ * @returns {{
+ *   isAddressAllowed: (address: string) => boolean,
+ *   allowUnresolvedHosts: boolean,
+ *   logBlocked: boolean,
+ *   logAllowed: boolean,
+ * } | null}
+ */
+export function getActivePrivateFilterPolicy(scope = 'default') {
+    if (scope === 'untrusted') {
+        if (configuredOnlyAgent) {
+            return configuredOnlyAgent;
+        }
+        if (untrustedFilteringDelegated) {
+            return filterAgent;
+        }
+        if (!strictAgent) {
+            strictAgent = new PrivateRequestAgent({
+                privateAddressWhitelist: [],
+                logBlocked: true,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+            });
+            attachNetAgentDescriptor(strictAgent, { kind: 'policy', trustPolicy: 'untrusted' });
+        }
+        return strictAgent;
+    }
+    return filterAgent;
 }
 
 /**
@@ -472,6 +516,7 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
                 allowUnresolvedHosts: Boolean(allowUnresolvedHosts),
                 enableKeepAlive: Boolean(enableKeepAlive),
             });
+            attachNetAgentDescriptor(strictAgent, { kind: 'policy', trustPolicy: 'untrusted' });
         }
         if (http.globalAgent instanceof PrivateRequestAgent && previousHttpGlobalAgent) {
             http.globalAgent = previousHttpGlobalAgent;
@@ -495,6 +540,7 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
 
     if (automaticRanges.length > 0 && !requestProxyEnabled) {
         configuredOnlyAgent = new PrivateRequestAgent(agentOptions);
+        attachNetAgentDescriptor(configuredOnlyAgent, { kind: 'policy', trustPolicy: 'untrusted' });
     }
 
     if (!(http.globalAgent instanceof PrivateRequestAgent)) {

@@ -38,12 +38,12 @@ describe('fetch-patch under --jitless', () => {
         return JSON.parse(out.trim().split('\n').pop());
     }
 
-    test('under --jitless the patched global fetch reaches the network via node-fetch', () => {
+    test('under --jitless the patched global fetch reaches the network with a standard Web Response stream', () => {
         const r = fetchUnder(['--jitless']);
         expect(r.ok).toBe(true);
         expect(r.status).toBe(200);
         expect(r.text).toBe('ok');
-        expect(r.webStream).toBe(false);
+        expect(r.webStream).toBe(true);
     });
 
     test('under --jitless pre-aborted POST fetch rejects cleanly without uncaughtException', () => {

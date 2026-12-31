@@ -22,7 +22,6 @@ import { dispatchLog as console } from '../../logging.js';
 //     base64-encode, and emit `{format, data}` JSON.
 
 import crypto from 'node:crypto';
-import FormData from 'form-data';
 import mime from 'mime-types';
 import urlJoin from 'url-join';
 import WebSocketLib from 'ws';
@@ -30,6 +29,7 @@ import { getBasicAuthHeader, tryParse } from '../../../util.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { encodeMultipartFormData } from '../../../net/multipart.js';
 import { handleSdDispatchError } from './sd-auth.js';
 import path from 'node:path';
 
@@ -51,14 +51,17 @@ export async function uploadComfyReferences({ directories, baseUrl, auth, refere
         const ext = mime.extension(ref.mimeType) || 'png';
         const safeExt = ext === 'jpeg' ? 'jpg' : ext;
         const hashPrefix = String(ref.sha256 || i).slice(0, 12);
-        const form = new FormData();
-        form.append('overwrite', 'true');
-        form.append('image', ref.buffer, {
-            filename: `luker_ref_${hashPrefix}.${safeExt}`,
-            contentType: ref.mimeType,
-        });
+        const { body: multipartBody, headers: multipartHeaders } = encodeMultipartFormData([
+            { name: 'overwrite', value: 'true' },
+            {
+                name: 'image',
+                buffer: ref.buffer,
+                filename: `luker_ref_${hashPrefix}.${safeExt}`,
+                contentType: ref.mimeType,
+            },
+        ]);
 
-        const headers = { ...form.getHeaders() };
+        const headers = { ...multipartHeaders };
         if (authHeader) {
             headers['Authorization'] = authHeader;
         }
@@ -66,7 +69,7 @@ export async function uploadComfyReferences({ directories, baseUrl, auth, refere
         const resp = await fetchFn(uploadUrl, {
             method: 'POST',
             headers,
-            body: form.getBuffer(),
+            body: multipartBody,
             signal,
         });
         if (!resp.ok) {

@@ -48,8 +48,8 @@ describe('createDispatchContext', () => {
     });
 
     describe('emit.head propagates whitelisted upstream headers', () => {
-        // Dispatches SHOULD pass `resp.headers` (Headers instance from
-        // node-fetch) instead of the historical `{}`. The context method
+        // Dispatches SHOULD pass `resp.headers` (standard Web Headers instance)
+        // instead of the historical `{}`. The context method
         // picks a small whitelist so client-side proxied fetch can surface
         // ratelimit / retry-after via Response.headers.get(). Prior to
         // this, request-retry.js (public/scripts/request-retry.js:63,131)
@@ -74,7 +74,7 @@ describe('createDispatchContext', () => {
             });
         });
 
-        test('Headers instance (node-fetch shape) → picked via forEach', () => {
+        test('Headers instance → picked via forEach', () => {
             const { ctx, emitted } = baseFixture();
             // Headers is a WHATWG global in modern Node.
             const h = new Headers();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { dispatchLog as console } from './logging.js';
-import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import lukerFetch from '../net/fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { resolveRequestSecret } from '../secrets/manager.js';
 import { redactText } from '../util/redact.js';
@@ -27,8 +27,7 @@ import {
 //   • `x-request-id` / `x-goog-request-id` — upstream request IDs (support tickets).
 //
 // Everything else (Set-Cookie, auth echo, provider-internal debug hints)
-// is stripped. Match is case-insensitive because node-fetch normalizes to
-// lowercase but `Headers` from other transports may not.
+// is stripped. Match is case-insensitive across all `Headers` and plain-object inputs.
 const HEAD_HEADER_PREFIXES = [
     'ratelimit-',
     'x-ratelimit-',
@@ -55,8 +54,7 @@ function isWhitelistedHeader(name) {
  *   • A plain object (already-picked / caller-controlled) — pass-through
  *     after lowercasing keys and applying the whitelist. Callers passing
  *     `{}` get `{}` back (no-op, back-compat).
- *   • A `Headers` instance (node-fetch / undici / whatwg) — iterate via
- *     `.forEach` and pick whitelisted keys.
+ *   • A `Headers` instance — iterate via `.forEach` and pick whitelisted keys.
  *   • `null` / `undefined` — returns `{}`.
  *
  * Returns a fresh lower-cased plain object suitable for JSON serialization.
@@ -165,7 +163,7 @@ export function createDispatchContext({ request, abortController, onEmit, onStre
             try { abortController.abort(); } catch { /* ignore */ }
         },
         setStreamMode,
-        fetch: createProxyBoundFetch(guardAbortedFetch(rawFetch), createRequestProxyAgent(request.body?.network_proxy)),
+        fetch: createProxyBoundFetch(guardAbortedFetch(lukerFetch), createRequestProxyAgent(request.body?.network_proxy)),
 
         secrets: {
             // Strictly resolve via resolveRequestSecret: explicit `body.secret_id`
@@ -209,7 +207,7 @@ export function createDispatchContext({ request, abortController, onEmit, onStre
             //   • `status` — the HTTP status code from `resp.status`
             //   • `headers` — either a plain object (already picked by the
             //      dispatch) OR a `Headers`-like instance with `.get`/`.forEach`
-            //      (typically `resp.headers` from `node-fetch`). When a
+            //      (typically `resp.headers`). When a
             //      Headers-like instance is passed, this method pulls only
             //      the whitelisted subset so upstream `ratelimit-*`,
             //      `retry-after`, `x-ratelimit-*`, `anthropic-ratelimit-*`,

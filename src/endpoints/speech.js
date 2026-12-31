@@ -2,9 +2,9 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import express from 'express';
 import wavefile from 'wavefile';
-import fetch from 'node-fetch';
-import FormData from 'form-data';
 import mime from 'mime-types';
+import fetch from '../net/fetch.js';
+import { encodeMultipartFormData } from '../net/multipart.js';
 import { getPipeline, isLocalInferenceUnavailable, sendLocalInferenceUnavailable } from '../transformers.js';
 import { forwardFetchResponse } from '../util.js';
 import { uploadAvatarMiddleware } from '../middleware/multerMonkeyPatch.js';
@@ -337,10 +337,11 @@ elevenlabs.post('/voices/add', requireRequestSecret(SECRET_KEYS.ELEVENLABS), asy
 
         const { name, description, labels, files } = req.body;
 
-        const formData = new FormData();
-        formData.append('name', name || 'Custom Voice');
-        formData.append('description', description || 'Uploaded via Luker');
-        formData.append('labels', labels || '');
+        const parts = [
+            { name: 'name', value: name || 'Custom Voice' },
+            { name: 'description', value: description || 'Uploaded via Luker' },
+            { name: 'labels', value: labels || '' },
+        ];
 
         for (const fileData of (files || [])) {
             const [mimeType, base64Data] = /^data:(.+);base64,(.+)$/.exec(fileData)?.slice(1) || [];
@@ -349,11 +350,14 @@ elevenlabs.post('/voices/add', requireRequestSecret(SECRET_KEYS.ELEVENLABS), asy
                 continue;
             }
             const buffer = Buffer.from(base64Data, 'base64');
-            formData.append('files', buffer, {
+            parts.push({
+                name: 'files',
+                buffer,
                 filename: `audio.${mime.extension(mimeType) || 'wav'}`,
                 contentType: mimeType,
             });
         }
+        const multipart = encodeMultipartFormData(parts);
 
         console.debug('ElevenLabs voice upload request:', { name, description, labels, files: files?.length || 0 });
 
@@ -361,8 +365,9 @@ elevenlabs.post('/voices/add', requireRequestSecret(SECRET_KEYS.ELEVENLABS), asy
             method: 'POST',
             headers: {
                 'xi-api-key': apiKey,
+                ...multipart.headers,
             },
-            body: formData,
+            body: multipart.body,
         });
 
         if (!response.ok) {
@@ -389,16 +394,19 @@ elevenlabs.post('/recognize', uploadAvatarMiddleware, async (req, res) => {
         }
 
         console.info('Processing audio file with ElevenLabs', req.file.path);
-        const formData = new FormData();
-        formData.append('file', fs.createReadStream(req.file.path), { filename: 'audio.wav', contentType: 'audio/wav' });
-        formData.append('model_id', req.body.model);
+        const audioBuffer = await fs.promises.readFile(req.file.path);
+        const multipart = encodeMultipartFormData([
+            { name: 'file', buffer: audioBuffer, filename: 'audio.wav', contentType: 'audio/wav' },
+            { name: 'model_id', value: String(req.body.model ?? '') },
+        ]);
 
         const response = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
             method: 'POST',
             headers: {
                 'xi-api-key': apiKey,
+                ...multipart.headers,
             },
-            body: formData,
+            body: multipart.body,
         });
 
         if (!response.ok) {

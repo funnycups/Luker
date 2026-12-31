@@ -9,7 +9,7 @@ const WEBSITE = 'https://nano-gpt.com';
 const DIRECT = 'https://api.nano-gpt.com';
 
 const fetchMock = jest.fn();
-jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
+jest.unstable_mockModule('../src/net/fetch.js', () => ({ default: fetchMock }));
 jest.unstable_mockModule('../src/transformers.js', () => ({
     getPipeline: jest.fn(),
     isLocalInferenceUnavailable: jest.fn(() => false),

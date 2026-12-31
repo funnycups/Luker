@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 
-import rawFetch from 'node-fetch';
+import rawFetch from '../net/fetch.js';
 import writeFileAtomic from 'write-file-atomic';
 
 import { USER_DIRECTORY_TEMPLATE } from '../constants.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { resolveOwnerDirectories, withOptionalSyncGate } from '../trash/service.js';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { guardAbortedFetch } from '../net/abort.js';
 import { isPathUnderParent } from '../util.js';
 import {
     ALLOWED_FONT_EXTENSIONS,

@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import storage from 'node-persist';
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
+import { destroyResponseBody } from '../net/read-response-body.js';
 import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
@@ -57,7 +58,7 @@ import {
     sanitizeGitEntryContent,
 } from '../git/safe-git-archive.js';
 import { getIpAddress, getRequestBaseUrl, retryAfter } from '../express-common.js';
-import { createFetchAbortError } from '../util/node-fetch.js';
+import { createFetchAbortError } from '../net/abort.js';
 import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { isPrivateSyncPermitted } from '../sync/net-guard.js';
@@ -407,12 +408,12 @@ async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAdd
         }
 
         if (response.status === 404 || response.status === 410) {
-            response.body?.destroy?.();
+            destroyResponseBody(response);
             throw new Error('Migration link expired or already used.');
         }
 
         if (!response.ok || !response.body) {
-            response.body?.destroy?.();
+            destroyResponseBody(response);
             throw new Error(`Failed to download migration archive (${response.status}).`);
         }
 
@@ -426,13 +427,16 @@ async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAdd
         if (enforceQuota) {
             const declaredHeader = Number(response.headers?.get?.('content-length') || '');
             if (Number.isFinite(declaredHeader) && declaredHeader > downloadBudget) {
-                response.body?.destroy?.();
+                destroyResponseBody(response);
                 throw new QuotaExceededError(quotaStatus.usedBytes, quotaStatus.quotaBytes);
             }
         }
 
         let downloadedBytes = 0;
-        const streams = [response.body];
+        const sourceStream = response.body instanceof Readable
+            ? response.body
+            : Readable.fromWeb(/** @type {import('node:stream/web').ReadableStream} */ (response.body));
+        const streams = [sourceStream];
         if (enforceQuota) {
             streams.push(new Transform({
                 transform(chunk, _encoding, callback) {

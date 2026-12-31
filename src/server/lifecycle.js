@@ -278,7 +278,7 @@ export function createServerLifecycle({
         }
         console.log();
         if (!HAS_WASM) {
-            console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). HTTP uses node-fetch; local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
+            console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). Local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
         }
         try {
             cleanupStaleScratchDirsFn();

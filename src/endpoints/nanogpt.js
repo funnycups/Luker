@@ -1,5 +1,5 @@
 import express from 'express';
-import fetch from 'node-fetch';
+import fetch from '../net/fetch.js';
 import { requireRequestSecret, SECRET_KEYS } from './secrets.js';
 import { NANOGPT_HOST } from '../nanogpt-host.js';
 
