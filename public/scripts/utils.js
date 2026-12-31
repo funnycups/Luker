@@ -575,12 +575,8 @@ export function getBase64Async(file) {
  * @returns {Promise<any>} A promise that resolves to the parsed JSON object.
  */
 export async function parseJsonFile(file) {
-    return new Promise((resolve, reject) => {
-        const fileReader = new FileReader();
-        fileReader.readAsText(file);
-        fileReader.onload = event => resolve(JSON.parse(String(event.target.result)));
-        fileReader.onerror = error => reject(error);
-    });
+    const text = await getFileText(file);
+    return JSON.parse(text);
 }
 
 /**
