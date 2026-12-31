@@ -1,20 +1,14 @@
 import path from 'node:path';
 import { color, getConfigValue, safeReadFileSync } from '../util.js';
-import { isHostAllowed, hostValidationMiddleware } from 'host-validation-middleware';
+import { isHostHeaderAllowed } from '../express-common.js';
 import { isPrivateLanSyncProtocolRequest } from './lanSyncWhitelistBypass.js';
 
-const knownHosts = new Set();
-const maxKnownHosts = 1000;
+let loggedScanGuidance = false;
 
 const hostWhitelistEnabled = getConfigValue('hostWhitelist.enabled', false, 'boolean');
-const hostWhitelist = Object.freeze(getConfigValue('hostWhitelist.hosts', []));
+const configuredHosts = getConfigValue('hostWhitelist.hosts', []);
+const hostWhitelist = Array.isArray(configuredHosts) ? [...configuredHosts] : [];
 const hostWhitelistScan = !!getConfigValue('hostWhitelist.scan', true, 'boolean');
-
-const validationMiddleware = hostValidationMiddleware({
-    allowedHosts: hostWhitelist,
-    generateErrorMessage: () => safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'host-not-allowed.html'))?.toString() ?? '',
-    errorResponseContentType: 'text/html',
-});
 
 /**
  * Middleware to validate remote hosts.
@@ -28,22 +22,30 @@ export default function hostWhitelistMiddleware(req, res, next) {
         return next();
     }
     const hostValue = req.headers.host;
-    if (hostWhitelistScan && !isHostAllowed(hostValue, hostWhitelist) && !knownHosts.has(hostValue) && knownHosts.size < maxKnownHosts) {
-        const isFirstWarning = knownHosts.size === 0;
-        console.warn(color.red('Request from untrusted host:'), hostValue);
-        console.warn(`If you trust this host, you can add it to ${color.yellow('hostWhitelist.hosts')} in config.yaml`);
-        if (!hostWhitelistEnabled && isFirstWarning) {
-            console.warn(`To protect against host spoofing, consider setting ${color.yellow('hostWhitelist.enabled')} to true`);
-        }
-        if (isFirstWarning) {
+    const allowed = isHostHeaderAllowed(hostValue, hostWhitelist);
+    if (hostWhitelistScan && !allowed) {
+        const sanitizedHost = String(hostValue ?? '').replace(/[\r\n\x00-\x1F\x7F]/g, '');
+        console.warn(color.red('Request from untrusted host:'), sanitizedHost);
+        if (!loggedScanGuidance) {
+            loggedScanGuidance = true;
+            console.warn(`If you trust this host, you can add it to ${color.yellow('hostWhitelist.hosts')} in config.yaml`);
+            if (!hostWhitelistEnabled) {
+                console.warn(`To protect against host spoofing, consider setting ${color.yellow('hostWhitelist.enabled')} to true`);
+            }
             console.warn(`To disable this warning, set ${color.yellow('hostWhitelist.scan')} to false`);
         }
-        knownHosts.add(hostValue);
     }
 
     if (!hostWhitelistEnabled) {
         return next();
     }
 
-    return validationMiddleware(req, res, next);
+    if (!allowed) {
+        const errorMessage = safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'host-not-allowed.html'))?.toString() ?? '';
+        res.writeHead(403, { 'Content-Type': 'text/html' });
+        res.end(errorMessage);
+        return;
+    }
+
+    return next();
 }

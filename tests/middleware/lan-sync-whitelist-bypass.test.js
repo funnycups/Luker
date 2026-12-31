@@ -1,135 +1,35 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 
 const VALID_BEARER = `Bearer ${'a'.repeat(64)}`;
 const VALID_TRANSFER_TOKEN = 'a1b2c3d4'.repeat(8);
 const VALID_TRANSFER_PATH = `/api/users/transfer/backup/${VALID_TRANSFER_TOKEN}`;
 
-function createRequest({ method = 'GET', requestPath = '/api/sync/v1/health', headers = {}, remoteAddress = '192.168.1.20' }) {
+function buildPredicateInput({ method = 'GET', requestPath = '/api/sync/v1/health', headers = {}, remoteAddress = '192.168.1.20', omitPath = false }) {
     const normalizedHeaders = Object.fromEntries(
         Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
     );
     if (!('host' in normalizedHeaders)) {
         normalizedHeaders.host = '192.168.1.10:8000';
     }
-    return {
+    const req = {
         method,
-        path: requestPath,
         originalUrl: requestPath,
         url: requestPath,
         headers: normalizedHeaders,
         socket: { remoteAddress },
-        connection: { remoteAddress },
         get(name) {
             return normalizedHeaders[String(name).toLowerCase()];
         },
-        header(name) {
-            return normalizedHeaders[String(name).toLowerCase()];
-        },
     };
-}
-
-function createResponse() {
-    const res = {
-        statusCode: 200,
-        headers: {},
-        body: undefined,
-        setHeader(name, value) {
-            res.headers[String(name).toLowerCase()] = value;
-            return res;
-        },
-        set(name, value) {
-            res.headers[String(name).toLowerCase()] = value;
-            return res;
-        },
-        type(value) {
-            res.headers['content-type'] = value;
-            return res;
-        },
-        writeHead(code, headers = {}) {
-            res.statusCode = code;
-            for (const [name, value] of Object.entries(headers)) {
-                res.headers[String(name).toLowerCase()] = value;
-            }
-            return res;
-        },
-        status(code) {
-            res.statusCode = code;
-            return res;
-        },
-        send(body) {
-            res.body = body;
-            return res;
-        },
-        end(body) {
-            if (body !== undefined) {
-                res.body = body;
-            }
-            return res;
-        },
-    };
-    return res;
-}
-
-function runMiddlewareChain(middlewares, req) {
-    const res = createResponse();
-    let index = 0;
-
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const finish = (result) => {
-            if (!settled) {
-                settled = true;
-                resolve(result);
-            }
-        };
-        const origSend = res.send.bind(res);
-        res.send = (body) => {
-            const ret = origSend(body);
-            finish({ nextCalled: false, statusCode: res.statusCode, body: res.body });
-            return ret;
-        };
-        const origEnd = res.end.bind(res);
-        res.end = (body) => {
-            const ret = origEnd(body);
-            finish({ nextCalled: false, statusCode: res.statusCode, body: res.body });
-            return ret;
-        };
-
-        const next = (err) => {
-            if (err) {
-                if (!settled) {
-                    settled = true;
-                    reject(err);
-                }
-                return;
-            }
-            const mw = middlewares[index++];
-            if (!mw) {
-                finish({ nextCalled: true, statusCode: res.statusCode, body: res.body });
-                return;
-            }
-            try {
-                const maybePromise = mw(req, res, next);
-                if (maybePromise && typeof maybePromise.then === 'function') {
-                    maybePromise.catch((error) => {
-                        if (!settled) {
-                            settled = true;
-                            reject(error);
-                        }
-                    });
-                }
-            } catch (error) {
-                if (!settled) {
-                    settled = true;
-                    reject(error);
-                }
-            }
-        };
-        next();
-    });
+    if (!omitPath) {
+        req.path = requestPath;
+    }
+    return req;
 }
 
 describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', () => {
@@ -137,8 +37,42 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
     let prevDataRoot;
     const prevEnv = {};
     let isPrivateLanSyncProtocolRequest;
-    let whitelistMiddleware;
-    let hostWhitelistMiddleware;
+    let combinedServer;
+    let combinedPort;
+    let hostOnlyServer;
+    let hostOnlyPort;
+
+    function sendRawHttp(port, { method = 'GET', requestPath = '/api/sync/v1/health', headers = {}, remoteAddress = '192.168.1.20' }) {
+        return new Promise((resolve, reject) => {
+            const reqHeaders = {
+                Host: headers.host ?? headers.Host ?? '192.168.1.10:8000',
+                'x-test-remote-ip': remoteAddress,
+            };
+            for (const [k, v] of Object.entries(headers)) {
+                if (k.toLowerCase() !== 'host') {
+                    reqHeaders[k] = v;
+                }
+            }
+            const req = http.request({
+                host: '127.0.0.1',
+                port,
+                method,
+                path: requestPath,
+                headers: reqHeaders,
+            }, (res) => {
+                const chunks = [];
+                res.on('data', c => chunks.push(c));
+                res.on('end', () => {
+                    resolve({
+                        status: res.statusCode,
+                        text: Buffer.concat(chunks).toString('utf8'),
+                    });
+                });
+            });
+            req.on('error', reject);
+            req.end();
+        });
+    }
 
     beforeAll(async () => {
         tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-wl-bypass-'));
@@ -165,11 +99,42 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
 
         ({ isPrivateLanSyncProtocolRequest } = await import('../../src/middleware/lanSyncWhitelistBypass.js'));
         const { default: getWhitelistMiddleware } = await import('../../src/middleware/whitelist.js');
-        ({ default: hostWhitelistMiddleware } = await import('../../src/middleware/hostWhitelist.js'));
-        whitelistMiddleware = await getWhitelistMiddleware();
+        const { default: hostWhitelistMiddleware } = await import('../../src/middleware/hostWhitelist.js');
+        const whitelistMiddleware = await getWhitelistMiddleware();
+
+        const attachTestRemoteIp = (req, _res, next) => {
+            const overrideIp = req.headers['x-test-remote-ip'];
+            if (typeof overrideIp === 'string' && overrideIp) {
+                Object.defineProperty(req.socket, 'remoteAddress', {
+                    value: overrideIp,
+                    configurable: true,
+                });
+            }
+            next();
+        };
+
+        const combinedApp = express();
+        combinedApp.use(attachTestRemoteIp, whitelistMiddleware, hostWhitelistMiddleware, (_req, res) => {
+            res.status(200).send('ok');
+        });
+        combinedServer = http.createServer(combinedApp);
+        await new Promise((resolve) => combinedServer.listen(0, '127.0.0.1', resolve));
+        combinedPort = combinedServer.address().port;
+
+        const hostOnlyApp = express();
+        hostOnlyApp.use(attachTestRemoteIp, hostWhitelistMiddleware, (_req, res) => {
+            res.status(200).send('ok');
+        });
+        hostOnlyServer = http.createServer(hostOnlyApp);
+        await new Promise((resolve) => hostOnlyServer.listen(0, '127.0.0.1', resolve));
+        hostOnlyPort = hostOnlyServer.address().port;
     });
 
-    afterAll(() => {
+    afterAll(async () => {
+        await Promise.all([
+            combinedServer ? new Promise(resolve => combinedServer.close(resolve)) : Promise.resolve(),
+            hostOnlyServer ? new Promise(resolve => hostOnlyServer.close(resolve)) : Promise.resolve(),
+        ]);
         globalThis.DATA_ROOT = prevDataRoot;
         for (const [key, value] of Object.entries(prevEnv)) {
             if (value === undefined) {
@@ -203,24 +168,18 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         ];
 
         for (const spec of allowedRequests) {
-            const req = createRequest({ ...spec, remoteAddress });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(true);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(true);
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput({ ...spec, remoteAddress }))).toBe(true);
+            const res = await sendRawHttp(combinedPort, { ...spec, remoteAddress });
+            expect(res.status).toBe(200);
         }
     });
 
-    test('blocks public socket IPs through both predicate and whitelist middleware', async () => {
+    test('blocks public socket IPs through both predicate and real Express middleware', async () => {
         for (const remoteAddress of ['203.0.113.9', '2001:db8::1']) {
-            const req = createRequest({
-                method: 'GET',
-                requestPath: '/api/sync/v1/health',
-                remoteAddress,
-            });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(false);
-            expect(result.statusCode).toBe(403);
+            const spec = { method: 'GET', requestPath: '/api/sync/v1/health', remoteAddress };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(spec))).toBe(false);
+            const res = await sendRawHttp(combinedPort, spec);
+            expect(res.status).toBe(403);
         }
     });
 
@@ -231,43 +190,65 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         ['forwarded', 'for=192.168.1.50'],
     ])('rejects private/loopback sockets carrying forwarding header %s', async (headerName, headerValue) => {
         for (const remoteAddress of ['127.0.0.1', '172.17.0.1']) {
-            const req = createRequest({
+            const spec = {
                 method: 'GET',
                 requestPath: '/api/sync/v1/health',
                 headers: { [headerName]: headerValue },
                 remoteAddress,
-            });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(false);
-            expect(result.statusCode).toBe(403);
+            };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(spec))).toBe(false);
+            const res = await sendRawHttp(combinedPort, spec);
+            expect(res.status).toBe(403);
         }
     });
 
-    test('hostWhitelistMiddleware allows direct private protocol requests with non-listed Host and blocks proxied or non-protocol requests', async () => {
-        const allowedReq = createRequest({
+    test('hostWhitelistMiddleware allows configured and *.localhost hosts while blocking unlisted or proxied non-listed hosts', async () => {
+        expect((await sendRawHttp(hostOnlyPort, {
             method: 'GET',
             requestPath: '/api/sync/v1/health',
             headers: { host: 'my-pc.local:8000' },
             remoteAddress: '192.168.1.20',
-        });
-        expect((await runMiddlewareChain([hostWhitelistMiddleware], allowedReq)).nextCalled).toBe(true);
+        })).status).toBe(200);
 
-        const proxiedReq = createRequest({
+        expect((await sendRawHttp(hostOnlyPort, {
             method: 'GET',
             requestPath: '/api/sync/v1/health',
             headers: { host: 'my-pc.local:8000', 'x-forwarded-for': '192.168.1.50' },
             remoteAddress: '127.0.0.1',
-        });
-        expect((await runMiddlewareChain([hostWhitelistMiddleware], proxiedReq)).statusCode).toBe(403);
+        })).status).toBe(403);
 
-        const rootReq = createRequest({
+        expect((await sendRawHttp(hostOnlyPort, {
             method: 'GET',
             requestPath: '/',
             headers: { host: 'my-pc.local:8000' },
             remoteAddress: '192.168.1.20',
+        })).status).toBe(403);
+
+        expect((await sendRawHttp(hostOnlyPort, {
+            method: 'GET',
+            requestPath: '/',
+            headers: { host: 'ALLOWED.EXAMPLE:443' },
+            remoteAddress: '192.168.1.20',
+        })).status).toBe(200);
+
+        const rejectedRes = await sendRawHttp(hostOnlyPort, {
+            method: 'GET',
+            requestPath: '/',
+            headers: { host: 'unlisted.example' },
+            remoteAddress: '192.168.1.20',
         });
-        expect((await runMiddlewareChain([hostWhitelistMiddleware], rootReq)).statusCode).toBe(403);
+        expect(rejectedRes.status).toBe(403);
+        expect(rejectedRes.text).toBe('host-not-allowed');
+
+        for (const host of ['localhost:8000', 'sub.localhost:8000', '127.0.0.1:8000']) {
+            const res = await sendRawHttp(hostOnlyPort, {
+                method: 'GET',
+                requestPath: '/',
+                headers: { host },
+                remoteAddress: '127.0.0.1',
+            });
+            expect(res.status).toBe(200);
+        }
     });
 
     test('blocks non-protocol paths, unauthenticated offer, and malformed session requests from private sockets', async () => {
@@ -286,11 +267,9 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         ];
 
         for (const spec of blockedSpecs) {
-            const req = createRequest({ ...spec, remoteAddress: '192.168.1.20' });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(false);
-            expect(result.statusCode).toBe(403);
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput({ ...spec, remoteAddress: '192.168.1.20' }))).toBe(false);
+            const res = await sendRawHttp(combinedPort, { ...spec, remoteAddress: '192.168.1.20' });
+            expect(res.status).toBe(403);
         }
     });
 
@@ -305,38 +284,32 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         'fe80::1',
     ])('allows direct private/loopback socket %s on GET LAN migration transfer backup with 64-hex token', async (remoteAddress) => {
         for (const token of [VALID_TRANSFER_TOKEN, VALID_TRANSFER_TOKEN.toUpperCase()]) {
-            const req = createRequest({
+            const spec = {
                 method: 'GET',
                 requestPath: `/api/users/transfer/backup/${token}`,
                 headers: { host: 'source-device.local:8000' },
                 remoteAddress,
-            });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(true);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(true);
+            };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(spec))).toBe(true);
+            expect((await sendRawHttp(combinedPort, spec)).status).toBe(200);
         }
 
-        // Also works when Express has not populated req.path yet (pre-router middleware reading originalUrl).
-        const preRouterReq = createRequest({
+        const preRouterSpec = {
             method: 'GET',
             requestPath: `${VALID_TRANSFER_PATH}?download=1`,
             headers: { host: 'source-device.local:8000' },
             remoteAddress,
-        });
-        delete preRouterReq.path;
-        expect(isPrivateLanSyncProtocolRequest(preRouterReq)).toBe(true);
-        expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], preRouterReq)).nextCalled).toBe(true);
+            omitPath: true,
+        };
+        expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(preRouterSpec))).toBe(true);
+        expect((await sendRawHttp(combinedPort, preRouterSpec)).status).toBe(200);
     });
 
     test('rejects LAN migration transfer bypass on public sockets, proxied requests, non-GET methods, invalid tokens, and traversal paths', async () => {
         for (const remoteAddress of ['203.0.113.9', '2001:db8::1']) {
-            const req = createRequest({
-                method: 'GET',
-                requestPath: VALID_TRANSFER_PATH,
-                remoteAddress,
-            });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req)).statusCode).toBe(403);
+            const spec = { method: 'GET', requestPath: VALID_TRANSFER_PATH, remoteAddress };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(spec))).toBe(false);
+            expect((await sendRawHttp(combinedPort, spec)).status).toBe(403);
         }
 
         for (const [headerName, headerValue] of [
@@ -345,14 +318,14 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
             ['cf-connecting-ip', '203.0.113.9'],
             ['forwarded', 'for=192.168.1.50'],
         ]) {
-            const req = createRequest({
+            const spec = {
                 method: 'GET',
                 requestPath: VALID_TRANSFER_PATH,
                 headers: { [headerName]: headerValue },
                 remoteAddress: '192.168.1.20',
-            });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req)).statusCode).toBe(403);
+            };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(spec))).toBe(false);
+            expect((await sendRawHttp(combinedPort, spec)).status).toBe(403);
         }
 
         const rejectedSpecs = [
@@ -373,11 +346,10 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         ];
 
         for (const spec of rejectedSpecs) {
-            const req = createRequest({ ...spec, remoteAddress: '192.168.1.20' });
-            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
-            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
-            expect(result.nextCalled).toBe(false);
-            expect(result.statusCode).toBe(403);
+            const fullSpec = { ...spec, remoteAddress: '192.168.1.20' };
+            expect(isPrivateLanSyncProtocolRequest(buildPredicateInput(fullSpec))).toBe(false);
+            const res = await sendRawHttp(combinedPort, fullSpec);
+            expect(res.status).toBe(403);
         }
     });
 });
