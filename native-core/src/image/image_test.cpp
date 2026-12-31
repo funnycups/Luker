@@ -241,6 +241,85 @@ LUKER_TEST(webp_encode_opaque_and_transparent_rgba_with_resize_roundtrip) {
     LUKER_EXPECT_EQ(decoded_alpha.height, 8);
 }
 
+LUKER_TEST(decode_rejects_oversized_pixel_bomb_before_allocation) {
+    // Patch a valid 2x2 PNG IHDR width/height to 12000x12000 (144M pixels > 100M pixel ceiling)
+    // and recompute the IHDR CRC so header probing accepts it while decode_to_rgba must reject it
+    // before allocating ~576 MiB of RGBA pixel memory.
+    std::vector<uint8_t> oversized_png(kTransparentPng2x2.begin(), kTransparentPng2x2.end());
+    auto write_be32 = [](uint8_t* p, uint32_t v) {
+        p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+        p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        p[3] = static_cast<uint8_t>(v & 0xFFu);
+    };
+    write_be32(oversized_png.data() + 16, 12000u);
+    write_be32(oversized_png.data() + 20, 12000u);
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 12; i < 29; ++i) {
+        crc ^= oversized_png[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+        }
+    }
+    write_be32(oversized_png.data() + 29, crc ^ 0xFFFFFFFFu);
+
+    const auto probed = probe_image(oversized_png);
+    LUKER_EXPECT_EQ(probed.format, std::string("png"));
+    LUKER_EXPECT_EQ(probed.width, 12000);
+    LUKER_EXPECT_EQ(probed.height, 12000);
+
+    bool avg_rejected = false;
+    try {
+        (void)average_color_hex(oversized_png);
+    } catch (const ImageError& err) {
+        avg_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(avg_rejected);
+
+    bool process_rejected = false;
+    try {
+        ProcessOptions opts;
+        opts.format = OutputFormat::Png;
+        (void)process_image(oversized_png, opts);
+    } catch (const ImageError& err) {
+        process_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(process_rejected);
+
+    // Oversized VP8X WebP header (12000x12000) must also be rejected before WebPDecodeRGBA.
+    const std::array<uint8_t, 30> oversized_webp = {
+        'R', 'I', 'F', 'F', 22, 0, 0, 0,
+        'W', 'E', 'B', 'P',
+        'V', 'P', '8', 'X', 10, 0, 0, 0,
+        0x00, 0x00, 0x00, 0x00,
+        0xDF, 0x2E, 0x00,  // canvas width - 1 = 11999 (0x002EDF)
+        0xDF, 0x2E, 0x00,  // canvas height - 1 = 11999 (0x002EDF)
+    };
+    const auto probed_webp = probe_image(oversized_webp);
+    LUKER_EXPECT_EQ(probed_webp.width, 12000);
+    LUKER_EXPECT_EQ(probed_webp.height, 12000);
+
+    bool webp_rejected = false;
+    try {
+        (void)average_color_hex(oversized_webp);
+    } catch (const ImageError& err) {
+        webp_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(webp_rejected);
+
+    // Oversized resize target from a tiny valid image must also be rejected.
+    bool resize_rejected = false;
+    try {
+        ProcessOptions resize_opts;
+        resize_opts.resize = ResizeSpec{true, 12000, 12000, ResizeMode::Exact};
+        resize_opts.format = OutputFormat::Png;
+        (void)process_image(kWebp8x6, resize_opts);
+    } catch (const ImageError& err) {
+        resize_rejected = (err.code() == "IMAGE_TOO_LARGE");
+    }
+    LUKER_EXPECT_TRUE(resize_rejected);
+}
+
 int main() {
     return luker::test::run_all();
 }

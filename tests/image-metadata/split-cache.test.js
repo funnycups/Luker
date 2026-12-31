@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import express from 'express';
 import request from 'supertest';
@@ -18,6 +19,29 @@ import { router as backgroundsRouter } from '../../src/endpoints/backgrounds.js'
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PNG = fs.readFileSync(path.join(REPO_ROOT, 'default/content/backgrounds/__transparent.png'));
 const CACHE_FIELDS = ['hash', 'aspectRatio', 'isAnimated', 'dominantColor', 'thumbnailResolution', 'mtime'];
+
+function makeSolidGrayscalePng(width, height) {
+    const chunk = (type, data) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 1;
+    ihdr[9] = 0;
+    const rawScanlines = Buffer.alloc((1 + Math.ceil(width / 8)) * height);
+    return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', zlib.deflateSync(rawScanlines, { level: 9 })),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+}
 
 describe('image metadata keeps the device-local cache out of the synced file', () => {
     let root;
@@ -233,5 +257,25 @@ describe('image metadata keeps the device-local cache out of the synced file', (
         expect((await request(app).post('/api/backgrounds/delete').send({ bg: 'river.png' })).status).toBe(200);
         expect(synced().images).toEqual({});
         expect(cache().images).toEqual({});
+    });
+
+    test('oversized 12000x12000 PNG preserves header metadata and skips average color calculation without decoding', async () => {
+        addBackground('normal.png');
+        fs.writeFileSync(path.join(root, 'backgrounds', 'pixel-bomb.png'), makeSolidGrayscalePng(12000, 12000));
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect((await listBackgrounds()).status).toBe(200);
+            const all = await request(app).post('/api/image-metadata/all').send({ prefix: 'backgrounds/' }).expect(200);
+            expect(all.body.images['backgrounds/pixel-bomb.png']).toMatchObject({
+                aspectRatio: 1,
+                isAnimated: false,
+                dominantColor: null,
+            });
+            expect(all.body.images['backgrounds/pixel-bomb.png'].hash).toMatch(/^[0-9a-f]{64}$/);
+            expect(all.body.images['backgrounds/normal.png'].dominantColor).toMatch(/^#[0-9a-f]{6}$/);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

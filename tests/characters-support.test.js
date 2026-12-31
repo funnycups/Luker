@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globa
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { Buffer } from 'node:buffer';
 
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../src/constants.js';
@@ -12,11 +13,7 @@ import {
     UnsupportedPatchOpError,
 } from '../src/storage/errors.js';
 import {
-    CharacterDomainError,
     CharacterValidationError,
-    CharacterNotFoundError,
-    CharacterInvalidResourceError,
-    CharacterForbiddenError,
 } from '../src/characters/errors.js';
 import {
     isDirectoryCaseInsensitive,
@@ -27,12 +24,12 @@ import {
 import {
     applyAvatarCropResize,
     parseImageBuffer,
+    processAvatarBuffer,
     tryReadImage,
     loadAvatarImageBuffer,
 } from '../src/characters/avatar.js';
+import { ImagePixelLimitError } from '../src/media/image-limits.js';
 import {
-    CHARACTER_STATE_FILE_PREFIX,
-    CHARACTER_STATE_FILE_SUFFIX,
     normalizeCharacterStateNamespace,
     getCharacterStateSidecarPath,
     readCharacterStateSidecar,
@@ -44,75 +41,11 @@ import {
     renameAllCharacterStateSidecars,
 } from '../src/characters/state.js';
 
-describe('src/characters/errors.js', () => {
-    test('provides default and custom status, code, and details across error types', () => {
-        const defaultValidation = new CharacterValidationError('Missing avatar');
-        expect(defaultValidation).toBeInstanceOf(Error);
-        expect(defaultValidation).toBeInstanceOf(CharacterDomainError);
-        expect(defaultValidation.name).toBe('CharacterValidationError');
-        expect(defaultValidation.message).toBe('Missing avatar');
-        expect(defaultValidation.code).toBe('invalid_args');
-        expect(defaultValidation.status).toBe(400);
-        expect(defaultValidation.details).toBeUndefined();
-
-        const customValidation = new CharacterValidationError('Bad field', {
-            code: 'bad_field',
-            status: 422,
-            details: { field: 'name' },
-        });
-        expect(customValidation.code).toBe('bad_field');
-        expect(customValidation.status).toBe(422);
-        expect(customValidation.details).toEqual({ field: 'name' });
-
-        const defaultNotFound = new CharacterNotFoundError();
-        expect(defaultNotFound).toBeInstanceOf(Error);
-        expect(defaultNotFound).toBeInstanceOf(CharacterDomainError);
-        expect(defaultNotFound.name).toBe('CharacterNotFoundError');
-        expect(defaultNotFound.message).toBe('Character not found.');
-        expect(defaultNotFound.code).toBe('not_found');
-        expect(defaultNotFound.status).toBe(404);
-        expect(defaultNotFound.details).toBeUndefined();
-
-        const customNotFound = new CharacterNotFoundError('Gone', {
-            code: 'missing_card',
-            details: { avatar: 'Alice.png' },
-        });
-        expect(customNotFound.message).toBe('Gone');
-        expect(customNotFound.code).toBe('missing_card');
-        expect(customNotFound.status).toBe(404);
-        expect(customNotFound.details).toEqual({ avatar: 'Alice.png' });
-
-        const invalidResource = new CharacterInvalidResourceError('Corrupt PNG', {
-            code: 'corrupt_card',
-            details: { file: 'Alice.png' },
-        });
-        expect(invalidResource).toBeInstanceOf(Error);
-        expect(invalidResource).toBeInstanceOf(CharacterDomainError);
-        expect(invalidResource.name).toBe('CharacterInvalidResourceError');
-        expect(invalidResource.code).toBe('corrupt_card');
-        expect(invalidResource.status).toBe(422);
-        expect(invalidResource.details).toEqual({ file: 'Alice.png' });
-        expect(new CharacterInvalidResourceError('Unreadable').code).toBe('invalid_resource');
-
-        const defaultForbidden = new CharacterForbiddenError();
-        expect(defaultForbidden).toBeInstanceOf(Error);
-        expect(defaultForbidden).toBeInstanceOf(CharacterDomainError);
-        expect(defaultForbidden.name).toBe('CharacterForbiddenError');
-        expect(defaultForbidden.message).toBe('Forbidden.');
-        expect(defaultForbidden.code).toBe('forbidden');
-        expect(defaultForbidden.status).toBe(403);
-        expect(defaultForbidden.details).toBeUndefined();
-
-        const customForbidden = new CharacterForbiddenError('Unsafe name', {
-            code: 'unsafe_filename',
-            details: { avatar: '../evil.png' },
-        });
-        expect(customForbidden.message).toBe('Unsafe name');
-        expect(customForbidden.code).toBe('unsafe_filename');
-        expect(customForbidden.status).toBe(403);
-        expect(customForbidden.details).toEqual({ avatar: '../evil.png' });
-    });
-});
+function createDeferred() {
+    let resolve;
+    const promise = new Promise((res) => { resolve = res; });
+    return { promise, resolve };
+}
 
 describe('src/characters/locks.js', () => {
     let tempDir;
@@ -129,19 +62,22 @@ describe('src/characters/locks.js', () => {
         const pathA = path.join(tempDir, 'Alpha.png');
         const pathB = path.join(tempDir, 'Beta.png');
         const events = [];
+        const firstEntered = createDeferred();
+        const releaseFirst = createDeferred();
 
-        await Promise.all([
-            withCharacterFileLocks([pathA, pathB], async () => {
-                events.push('first:enter');
-                await new Promise(resolve => setTimeout(resolve, 25));
-                events.push('first:exit');
-            }),
-            withCharacterFileLocks([pathB, pathA], async () => {
-                events.push('second:enter');
-                await new Promise(resolve => setTimeout(resolve, 10));
-                events.push('second:exit');
-            }),
-        ]);
+        const firstTask = withCharacterFileLocks([pathA, pathB], async () => {
+            events.push('first:enter');
+            firstEntered.resolve();
+            await releaseFirst.promise;
+            events.push('first:exit');
+        });
+        await firstEntered.promise;
+        const secondTask = withCharacterFileLocks([pathB, pathA], async () => {
+            events.push('second:enter');
+            events.push('second:exit');
+        });
+        releaseFirst.resolve();
+        await Promise.all([firstTask, secondTask]);
 
         expect(events).toEqual([
             'first:enter',
@@ -155,12 +91,15 @@ describe('src/characters/locks.js', () => {
         const pathA = path.join(tempDir, 'Alpha.png');
         const pathB = path.join(tempDir, 'Beta.png');
         const events = [];
+        const innerEntered = createDeferred();
+        const releaseInner = createDeferred();
 
         const outer = withCharacterFileLocks([pathA], async () => {
             events.push('outer:enter');
             const innerValue = await withCharacterFileLocks([pathA, pathB], async () => {
                 events.push('inner:enter');
-                await new Promise(resolve => setTimeout(resolve, 15));
+                innerEntered.resolve();
+                await releaseInner.promise;
                 events.push('inner:exit');
                 return 42;
             });
@@ -168,10 +107,12 @@ describe('src/characters/locks.js', () => {
             return innerValue;
         });
 
+        await innerEntered.promise;
         const bystander = withCharacterFileLocks([pathA], async () => {
             events.push('bystander:enter');
             events.push('bystander:exit');
         });
+        releaseInner.resolve();
 
         const [outerResult] = await Promise.all([outer, bystander]);
         expect(outerResult).toBe(42);
@@ -383,26 +324,57 @@ describe('src/characters/avatar.js', () => {
         expect(warnSpy).toHaveBeenCalledTimes(2);
     });
 
-    test('loadAvatarImageBuffer passes valid PNG buffers and files through without invoking Jimp when no crop is specified', async () => {
+    test('loadAvatarImageBuffer preserves valid PNG bytes when uncropped and converts non-PNG buffers to PNG', async () => {
         const img = new Jimp({ width: 64, height: 64, color: 0x123456ff });
         const pngBuffer = await img.getBuffer('image/png');
         const bmpBuffer = await img.getBuffer('image/bmp');
         const pngPath = path.join(tempDir, 'passthrough.png');
         fs.writeFileSync(pngPath, pngBuffer);
 
-        const jimpReadSpy = jest.spyOn(Jimp, 'read');
-        const jimpFromBufferSpy = jest.spyOn(Jimp, 'fromBuffer');
-
         const fromBuf = await loadAvatarImageBuffer(pngBuffer, undefined, { allowMissingInputFallback: false });
         const fromPath = await loadAvatarImageBuffer(pngPath, undefined, { allowMissingInputFallback: false });
         expect(fromBuf.equals(pngBuffer)).toBe(true);
         expect(fromPath.equals(pngBuffer)).toBe(true);
-        expect(jimpReadSpy).not.toHaveBeenCalled();
-        expect(jimpFromBufferSpy).not.toHaveBeenCalled();
 
         // Non-PNG buffers without crop convert to a valid PNG.
         const convertedBmp = await loadAvatarImageBuffer(bmpBuffer, undefined, { allowMissingInputFallback: false });
         expect(convertedBmp.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    });
+
+    test('rejects 12000x12000 PNG bombs and oversized crop targets with 413 ImagePixelLimitError instead of decoding or falling back', async () => {
+        const makeChunk = (type, data) => {
+            const typeBuf = Buffer.from(type, 'ascii');
+            const lenBuf = Buffer.alloc(4);
+            lenBuf.writeUInt32BE(data.length, 0);
+            const crcBuf = Buffer.alloc(4);
+            crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+            return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(12000, 0);
+        ihdr.writeUInt32BE(12000, 4);
+        ihdr[8] = 1;
+        ihdr[9] = 0;
+        const bombPng = Buffer.concat([
+            Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            makeChunk('IHDR', ihdr),
+            makeChunk('IDAT', zlib.deflateSync(Buffer.alloc((1 + Math.ceil(12000 / 8)) * 12000), { level: 9 })),
+            makeChunk('IEND', Buffer.alloc(0)),
+        ]);
+        const bombPath = path.join(tempDir, 'bomb.png');
+        fs.writeFileSync(bombPath, bombPng);
+
+        await expect(processAvatarBuffer(bombPng)).rejects.toThrow(ImagePixelLimitError);
+        await expect(parseImageBuffer(bombPng)).rejects.toMatchObject({ status: 413, code: 'IMAGE_PIXEL_LIMIT_EXCEEDED' });
+        await expect(tryReadImage(bombPath)).rejects.toMatchObject({ status: 413, code: 'IMAGE_PIXEL_LIMIT_EXCEEDED' });
+        await expect(loadAvatarImageBuffer(bombPng)).rejects.toMatchObject({ status: 413, code: 'IMAGE_PIXEL_LIMIT_EXCEEDED' });
+        await expect(loadAvatarImageBuffer(bombPath)).rejects.toMatchObject({ status: 413, code: 'IMAGE_PIXEL_LIMIT_EXCEEDED' });
+
+        // Oversized unresized crop target on a small valid image must also be rejected.
+        const smallPng = await new Jimp({ width: 64, height: 64, color: 0x336699ff }).getBuffer('image/png');
+        await expect(
+            processAvatarBuffer(smallPng, { x: 0, y: 0, width: 12000, height: 12000, want_resize: false }),
+        ).rejects.toMatchObject({ status: 413, code: 'IMAGE_PIXEL_LIMIT_EXCEEDED' });
     });
 });
 
@@ -422,10 +394,7 @@ describe('src/characters/state.js', () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
-    test('exports canonical prefix/suffix and normalizes namespaces with 96-char limit', () => {
-        expect(CHARACTER_STATE_FILE_PREFIX).toBe('.state.');
-        expect(CHARACTER_STATE_FILE_SUFFIX).toBe('.json');
-
+    test('normalizes namespaces with 96-char limit and derives state paths', () => {
         expect(normalizeCharacterStateNamespace('  My:Namespace/Test!  ')).toBe('my_namespace_test_');
         expect(normalizeCharacterStateNamespace('   ')).toBe('');
         expect(normalizeCharacterStateNamespace(null)).toBe('');

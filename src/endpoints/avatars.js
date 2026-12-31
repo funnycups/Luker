@@ -12,6 +12,7 @@ import { getFileNameValidationFunction } from '../middleware/validateFileName.js
 import { processAvatarBuffer } from '../characters/avatar.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
+import { assertImageWithinPixelBudget, isImagePixelLimitError } from '../media/image-limits.js';
 import { hasPngSignature, isValidPngBuffer } from '../png/extract.js';
 import { serverDirectory } from '../server-directory.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
@@ -132,13 +133,16 @@ router.post('/delete', getFileNameValidationFunction('avatar'), function (reques
 });
 
 router.post('/upload', getFileNameValidationFunction('overwrite_name'), async (request, response, next) => {
+    const pathToUpload = request.file?.destination && request.file?.filename
+        ? path.join(request.file.destination, request.file.filename)
+        : null;
     try {
         assertWritable();
-        if (!request.file) return response.sendStatus(400);
+        if (!request.file || !pathToUpload) return response.sendStatus(400);
 
-        const pathToUpload = path.join(request.file.destination, request.file.filename);
         const crop = tryParse(request.query.crop);
         const uploadedBytes = await fs.promises.readFile(pathToUpload);
+        assertImageWithinPixelBudget(uploadedBytes);
         const image = await processAvatarBuffer(uploadedBytes, crop);
 
         // Remove previous thumbnail and bust cache if overwriting
@@ -152,11 +156,18 @@ router.post('/upload', getFileNameValidationFunction('overwrite_name'), async (r
         fs.unlinkSync(pathToUpload);
         return response.send({ path: filename });
     } catch (err) {
+        if (pathToUpload) {
+            fs.promises.unlink(pathToUpload).catch(() => {});
+        }
         if (err instanceof StorageReadOnlyError) {
-            if (request.file?.destination && request.file?.filename) {
-                fs.promises.unlink(path.join(request.file.destination, request.file.filename)).catch(() => {});
-            }
             return next(err);
+        }
+        if (isImagePixelLimitError(err)) {
+            console.warn('Rejected oversized user avatar upload:', err.message);
+            return response.status(413).json({
+                error: err.message,
+                code: err.code || 'IMAGE_PIXEL_LIMIT_EXCEEDED',
+            });
         }
         console.error('Error uploading user avatar:', err);
         return response.status(400).send('Is not a valid image');
@@ -281,6 +292,7 @@ router.post('/copy', async (request, response, next) => {
         if (sourceType === 'character' && isPng) {
             buffer = stripCharacterMetadata(buffer);
         } else if (sourceType === 'thumbnail' && path.extname(finalFileName).toLowerCase() === '.png' && !hasPngSignature(buffer)) {
+            assertImageWithinPixelBudget(buffer, { nativeImage });
             if (nativeImage && sniffNativeImageFormat(buffer)) {
                 buffer = (await nativeImage.processImageAsync(buffer, { format: 'png' })).buffer;
             } else {
@@ -296,6 +308,13 @@ router.post('/copy', async (request, response, next) => {
     } catch (err) {
         if (err instanceof StorageReadOnlyError) {
             return next(err);
+        }
+        if (isImagePixelLimitError(err)) {
+            console.warn('Rejected oversized avatar copy:', err.message);
+            return response.status(413).json({
+                error: err.message,
+                code: err.code || 'IMAGE_PIXEL_LIMIT_EXCEEDED',
+            });
         }
         console.error('Error copying user avatar:', err);
         return response.status(500).json({ error: 'Failed to copy avatar.' });

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import express from 'express';
 import request from 'supertest';
@@ -61,6 +62,12 @@ describe('POST /api/avatars/copy, POST /api/backgrounds/copy, and safe /api/file
                 profile: { handle: 'alice', admin: true },
                 directories: dirs,
             };
+            if (req.path === '/api/avatars/upload' && req.headers['x-test-upload-file']) {
+                req.file = {
+                    destination: outsideDir,
+                    filename: String(req.headers['x-test-upload-file']),
+                };
+            }
             next();
         });
         app.use(syncWriteGateMiddleware());
@@ -219,6 +226,62 @@ describe('POST /api/avatars/copy, POST /api/backgrounds/copy, and safe /api/file
                 .send({ overwrite_name: 'valid.png' })
                 .expect(503);
             expect(uploadRes.body).toMatchObject({ error: 'storage_read_only' });
+        });
+
+        test('rejects 12000x12000 pixel bombs on /upload and thumbnail transcode /copy with HTTP 413', async () => {
+            const makeChunk = (type, data) => {
+                const typeBuf = Buffer.from(type, 'ascii');
+                const lenBuf = Buffer.alloc(4);
+                lenBuf.writeUInt32BE(data.length, 0);
+                const crcBuf = Buffer.alloc(4);
+                crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+                return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+            };
+            const ihdr = Buffer.alloc(13);
+            ihdr.writeUInt32BE(12000, 0);
+            ihdr.writeUInt32BE(12000, 4);
+            ihdr[8] = 1;
+            ihdr[9] = 0;
+            const bombPng = Buffer.concat([
+                Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+                makeChunk('IHDR', ihdr),
+                makeChunk('IDAT', zlib.deflateSync(Buffer.alloc((1 + Math.ceil(12000 / 8)) * 12000), { level: 9 })),
+                makeChunk('IEND', Buffer.alloc(0)),
+            ]);
+
+            const tempUploadPath = path.join(outsideDir, 'bomb-upload.png');
+            fs.writeFileSync(tempUploadPath, bombPng);
+            const uploadRes = await request(app)
+                .post('/api/avatars/upload')
+                .set('x-test-upload-file', 'bomb-upload.png')
+                .send({ overwrite_name: 'bomb-avatar.png' })
+                .expect(413);
+            expect(uploadRes.body.code).toBe('IMAGE_PIXEL_LIMIT_EXCEEDED');
+            expect(fs.existsSync(path.join(dirs.avatars, 'bomb-avatar.png'))).toBe(false);
+            expect(fs.existsSync(tempUploadPath)).toBe(false);
+
+            // Minimal 54-byte BMP header declaring 12000x12000 for thumbnail->PNG transcode path.
+            const bombBmp = Buffer.alloc(54);
+            bombBmp.write('BM', 0, 'ascii');
+            bombBmp.writeUInt32LE(54, 2);
+            bombBmp.writeUInt32LE(54, 10);
+            bombBmp.writeUInt32LE(40, 14);
+            bombBmp.writeInt32LE(12000, 18);
+            bombBmp.writeInt32LE(12000, 22);
+            bombBmp.writeUInt16LE(1, 26);
+            bombBmp.writeUInt16LE(24, 28);
+            fs.writeFileSync(path.join(dirs.thumbnailsPersona, 'bomb-thumb.bmp'), bombBmp);
+
+            const copyRes = await request(app)
+                .post('/api/avatars/copy')
+                .send({
+                    sourceType: 'thumbnail',
+                    sourceFileName: 'bomb-thumb.bmp',
+                    targetBaseName: 'bomb-from-thumb.png',
+                })
+                .expect(413);
+            expect(copyRes.body.code).toBe('IMAGE_PIXEL_LIMIT_EXCEEDED');
+            expect(fs.existsSync(path.join(dirs.avatars, 'bomb-from-thumb.png'))).toBe(false);
         });
     });
 

@@ -406,6 +406,28 @@ struct RgbaImage {
     int32_t height = 0;
 };
 
+// downstream-limit(hardware): 100M pixels expands to ~381 MiB per RGBA buffer (~1.15-1.5 GiB peak across decoder, RgbaImage copy, and resize/encode buffers), keeping single-image native allocations below container/mobile RAM limits.
+constexpr uint64_t kMaxDecodePixels = 100'000'000ull;
+constexpr uint64_t kMaxDecodeRgbaBytes = kMaxDecodePixels * 4ull;
+
+void validate_decode_dimensions(int32_t width, int32_t height) {
+    if (width <= 0 || height <= 0) {
+        throw ImageError("IMAGE_INVALID_DIMENSIONS", "Image dimensions must be positive");
+    }
+    const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (pixels > kMaxDecodePixels) {
+        throw ImageError(
+            "IMAGE_TOO_LARGE",
+            "Image dimensions " + std::to_string(width) + "x" + std::to_string(height)
+                + " (" + std::to_string(pixels) + " pixels) exceed maximum safe decode limit of "
+                + std::to_string(kMaxDecodePixels) + " pixels");
+    }
+    const uint64_t rgba_bytes = pixels * 4ull;
+    if (rgba_bytes > kMaxDecodeRgbaBytes || rgba_bytes > std::numeric_limits<size_t>::max()) {
+        throw ImageError("IMAGE_TOO_LARGE", "Decoded RGBA image exceeds maximum allocation size");
+    }
+}
+
 // Safely compute width * height * channels without 32-bit overflow.
 size_t checked_pixel_bytes(int32_t width, int32_t height, size_t channels) {
     if (width <= 0 || height <= 0) {
@@ -427,6 +449,14 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
     }
 
     if (has_webp_signature(data)) {
+        int info_width = 0;
+        int info_height = 0;
+        if (WebPGetInfo(data.data(), data.size(), &info_width, &info_height) == 0
+            || info_width <= 0 || info_height <= 0) {
+            throw ImageError("IMAGE_DECODE_FAILED", "Failed to read WebP image header");
+        }
+        validate_decode_dimensions(info_width, info_height);
+
         int width = 0;
         int height = 0;
         uint8_t* decoded = WebPDecodeRGBA(data.data(), data.size(), &width, &height);
@@ -436,14 +466,31 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             }
             throw ImageError("IMAGE_DECODE_FAILED", "Failed to decode WebP image");
         }
+        std::unique_ptr<uint8_t, decltype(&WebPFree)> decoded_guard(decoded, &WebPFree);
+        validate_decode_dimensions(width, height);
         const size_t total = checked_pixel_bytes(width, height, 4);
         RgbaImage out;
         out.width = width;
         out.height = height;
         out.pixels.assign(decoded, decoded + total);
-        WebPFree(decoded);
         return out;
     }
+
+    int info_width = 0;
+    int info_height = 0;
+    int info_channels = 0;
+    if (stbi_info_from_memory(
+            data.data(),
+            static_cast<int>(data.size()),
+            &info_width,
+            &info_height,
+            &info_channels) == 0) {
+        const char* reason = stbi_failure_reason();
+        throw ImageError(
+            "IMAGE_DECODE_FAILED",
+            std::string("Failed to decode image: ") + (reason != nullptr ? reason : "unsupported or corrupt format"));
+    }
+    validate_decode_dimensions(info_width, info_height);
 
     int width = 0;
     int height = 0;
@@ -461,12 +508,13 @@ RgbaImage decode_to_rgba(std::span<const uint8_t> data) {
             "IMAGE_DECODE_FAILED",
             std::string("Failed to decode image: ") + (reason != nullptr ? reason : "unsupported or corrupt format"));
     }
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> decoded_guard(decoded, &stbi_image_free);
+    validate_decode_dimensions(width, height);
     const size_t total = checked_pixel_bytes(width, height, 4);
     RgbaImage out;
     out.width = width;
     out.height = height;
     out.pixels.assign(decoded, decoded + total);
-    stbi_image_free(decoded);
     return out;
 }
 
@@ -665,6 +713,7 @@ RgbaImage resize_rgba_region(
     if (dst_w <= 0 || dst_h <= 0) {
         throw ImageError("IMAGE_INVALID_RESIZE", "Target resize dimensions must be positive");
     }
+    validate_decode_dimensions(dst_w, dst_h);
     RgbaImage dst;
     dst.width = dst_w;
     dst.height = dst_h;

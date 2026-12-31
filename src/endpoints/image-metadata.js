@@ -13,6 +13,7 @@ import writeFileAtomic from 'write-file-atomic';
 import express from 'express';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
+import { inspectImagePixelBudget, isImagePixelLimitError } from '../media/image-limits.js';
 import { getConfigValue, getImages, isPathUnderParent, uuidv4 } from '../util.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
@@ -32,7 +33,7 @@ export const METADATA_CACHE_FILE = path.join('thumbnails', 'image-metadata-cache
  * @property {string} [hash] - SHA-256 hash of the image file.
  * @property {number} [aspectRatio] - Aspect ratio (width / height) of the image.
  * @property {boolean} [isAnimated] - Whether the image is animated.
- * @property {string} [dominantColor] - Dominant color in hex format (e.g., '#RRGGBB').
+ * @property {string|null} [dominantColor] - Dominant color in hex format (e.g., '#RRGGBB'), or null when skipped.
  * @property {string[]} folderIds - Array of virtual folder IDs the image belongs to.
  * @property {number} [addedTimestamp] - Timestamp when the image was added.
  * @property {number} [thumbnailResolution] - Thumbnail resolution (width * height) for cache invalidation.
@@ -44,7 +45,7 @@ export const METADATA_CACHE_FILE = path.join('thumbnails', 'image-metadata-cache
  * @property {string} hash
  * @property {number} aspectRatio
  * @property {boolean} isAnimated
- * @property {string} dominantColor
+ * @property {string|null} dominantColor
  * @property {number} thumbnailResolution
  * @property {number} mtime
  */
@@ -103,9 +104,18 @@ export function isAnimatedWebP(buffer) {
  * Calculate average color using Jimp.
  * Resizes the image to 1x1 to efficiently get the average color.
  * @param {Buffer} buffer The image buffer.
- * @returns {Promise<string>} The average color as a hex string (e.g., '#RRGGBB').
+ * @returns {Promise<string|null>} The average color as a hex string (e.g., '#RRGGBB'), or null when pixel budget is exceeded.
  */
 async function getAverageColorWithJimp(buffer) {
+    const pixelBudget = inspectImagePixelBudget(buffer);
+    if (pixelBudget.known && !pixelBudget.withinBudget) {
+        console.warn(
+            `[Jimp] Skipping average color calculation: ${pixelBudget.width}x${pixelBudget.height} `
+            + `(${pixelBudget.pixels} pixels) exceeds decode budget (${pixelBudget.maxPixels} pixels).`,
+        );
+        return null;
+    }
+
     try {
         const { Jimp } = await import('../jimp.js');
         const image = await Jimp.read(buffer);
@@ -174,17 +184,24 @@ export async function generateImageMetadata(filePath, type) {
     }
 
     const aspectRatio = width / height;
+    const pixelBudget = inspectImagePixelBudget(buffer, { dimensions: { width, height } });
 
     let dominantColor;
     if (isAnimated) {
         // Animated images have no single frame to sample.
         dominantColor = '#808080';
+    } else if (!pixelBudget.withinBudget) {
+        console.warn(
+            `[ImageMetadata] Skipping average color calculation for ${filePath}: `
+            + `${width}x${height} (${pixelBudget.pixels} pixels) exceeds decode budget (${pixelBudget.maxPixels} pixels).`,
+        );
+        dominantColor = null;
     } else if (probedWithNative) {
         try {
             dominantColor = nativeImage.averageColorHex(buffer);
         } catch (error) {
             console.warn('[NativeImage] Failed to calculate average color:', error.message);
-            dominantColor = '#808080';
+            dominantColor = isImagePixelLimitError(error) ? null : '#808080';
         }
     } else if (!HAS_WASM) {
         // On jitless runtimes without native image support, WASM image codecs

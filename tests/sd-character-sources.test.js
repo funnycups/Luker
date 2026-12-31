@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 import { describe, test, expect, jest, beforeAll, afterAll, beforeEach } from '@jest/globals';
 
 import '../src/fetch-patch.js';
@@ -21,6 +23,30 @@ let tempRoot;
 let directories;
 let validPortraitPng;
 let tinyIconPng;
+let pixelBombPng;
+
+function makeSolidGrayscalePng(width, height) {
+    const chunk = (type, data) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 1;
+    ihdr[9] = 0;
+    const rawScanlines = Buffer.alloc((1 + Math.ceil(width / 8)) * height);
+    return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', zlib.deflateSync(rawScanlines, { level: 9 })),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+}
 
 beforeAll(async () => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-char-sources-'));
@@ -41,6 +67,8 @@ beforeAll(async () => {
     tinyIconPng = Buffer.from(await img16.getBuffer(JimpMime.png));
 
     fs.writeFileSync(path.join(directories.userImages, '_studio', 'draft_oc.png'), validPortraitPng);
+    pixelBombPng = makeSolidGrayscalePng(12000, 12000);
+    fs.writeFileSync(path.join(directories.userImages, '_studio', 'pixel_bomb.png'), pixelBombPng);
 
     ({ router } = await import('../src/endpoints/sd-character-sources.js'));
     ({ getUntrustedRequestAgent } = await import('../src/private-request-filter.js'));
@@ -342,6 +370,114 @@ describe('POST /api/sd/character-sources/fetch-image and /promote-local-image', 
         expect(promoted.width).toBe(128);
         expect(promoted.height).toBe(192);
         expect(fs.existsSync(path.join(tempRoot, promoted.imagePath.replace(/^\//, '')))).toBe(true);
+    });
+
+    test('enforces streaming 25 MiB cap (including gzip expansion) with early stream destruction/abort and rejects 12000x12000 PNG pixel bombs with 413', async () => {
+        // 1. Streaming valid portrait succeeds via response.body stream
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) },
+            body: Readable.from([validPortraitPng.subarray(0, 64), validPortraitPng.subarray(64)]),
+        });
+        const streamOkRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://img.example.org/stream-ok.png',
+            profileId: 'char_stream',
+        });
+        expect(streamOkRes.status).toBe(200);
+
+        // 2. Oversized Content-Length is rejected before consuming any body chunks
+        let headerRejectReadCount = 0;
+        const unreadStream = new Readable({
+            read() {
+                headerRejectReadCount++;
+                this.push(Buffer.alloc(64 * 1024));
+            },
+        });
+        let capturedHeaderSignal = null;
+        fetchMock.mockImplementationOnce(async (_url, init) => {
+            capturedHeaderSignal = init?.signal ?? null;
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(30 * 1024 * 1024) : null) },
+                body: unreadStream,
+            };
+        });
+        const headerRejectRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://img.example.org/huge-header.png',
+            profileId: 'char_stream',
+        });
+        expect(headerRejectRes.status).toBe(413);
+        expect((await headerRejectRes.json()).code).toBe('IMAGE_TOO_LARGE');
+        expect(unreadStream.destroyed).toBe(true);
+        expect(headerRejectReadCount).toBe(0);
+        expect(capturedHeaderSignal?.aborted).toBe(true);
+
+        // 3. Gzip bomb: tiny compressed payload expanding past 25 MiB aborts and destroys stream early
+        const oneMiB = Buffer.alloc(1024 * 1024, 0x41);
+        const compressed40MiB = zlib.gzipSync(Buffer.concat(Array.from({ length: 40 }, () => oneMiB)));
+        expect(compressed40MiB.length).toBeLessThan(256 * 1024);
+
+        const gunzipStream = zlib.createGunzip();
+        const gzipSource = Readable.from(
+            Array.from({ length: Math.ceil(compressed40MiB.length / 4096) }, (_, i) =>
+                compressed40MiB.subarray(i * 4096, (i + 1) * 4096)),
+        );
+        gzipSource.pipe(gunzipStream);
+        let emittedDecompressedBytes = 0;
+        gunzipStream.on('data', (chunk) => {
+            emittedDecompressedBytes += chunk.length;
+        });
+
+        let capturedGzipSignal = null;
+        fetchMock.mockImplementationOnce(async (_url, init) => {
+            capturedGzipSignal = init?.signal ?? null;
+            return {
+                ok: true,
+                status: 200,
+                headers: {
+                    get: (k) => {
+                        const lower = k.toLowerCase();
+                        if (lower === 'content-length') return String(compressed40MiB.length);
+                        if (lower === 'content-encoding') return 'gzip';
+                        return 'image/png';
+                    },
+                },
+                body: gunzipStream,
+            };
+        });
+
+        const gzipBombRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://img.example.org/gzip-bomb.png',
+            profileId: 'char_stream',
+        });
+        expect(gzipBombRes.status).toBe(413);
+        expect((await gzipBombRes.json()).code).toBe('IMAGE_TOO_LARGE');
+        expect(gunzipStream.destroyed).toBe(true);
+        expect(capturedGzipSignal?.aborted).toBe(true);
+        expect(emittedDecompressedBytes).toBeLessThan(32 * 1024 * 1024);
+
+        // 4. Compact 12000x12000 PNG pixel bomb is rejected with 413 on both /fetch-image and /promote-local-image
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'image/png' },
+            body: Readable.from([pixelBombPng]),
+        });
+        const fetchBombRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://img.example.org/pixel-bomb.png',
+            profileId: 'char_bomb',
+        });
+        expect(fetchBombRes.status).toBe(413);
+        expect((await fetchBombRes.json()).code).toBe('IMAGE_PIXEL_LIMIT_EXCEEDED');
+
+        const promoteBombRes = await postJson('/api/sd/character-sources/promote-local-image', {
+            sourcePath: '/user/images/_studio/pixel_bomb.png',
+            profileId: 'char_bomb',
+        });
+        expect(promoteBombRes.status).toBe(413);
+        expect((await promoteBombRes.json()).code).toBe('IMAGE_PIXEL_LIMIT_EXCEEDED');
     });
 
     test('character-sources-client bridges web source through getExtensionApi("search-tools") without cross-plugin imports', async () => {

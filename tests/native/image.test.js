@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import express from 'express';
@@ -209,6 +210,51 @@ describe('native C++20 image engine parity and integration', () => {
         const pngMeta = await generateImageMetadata(path.join(directories.backgrounds, 'trans.png'), 'bg');
         expect(pngMeta.aspectRatio).toBe(1);
         expect(pngMeta.dominantColor).toBe('#000000');
+
+        // Compact 12000x12000 valid PNG: probeImage succeeds, decode paths throw IMAGE_TOO_LARGE natively,
+        // and image-metadata skips average color while preserving aspectRatio.
+        const makeChunk = (type, data) => {
+            const typeBuf = Buffer.from(type, 'ascii');
+            const lenBuf = Buffer.alloc(4);
+            lenBuf.writeUInt32BE(data.length, 0);
+            const crcBuf = Buffer.alloc(4);
+            crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+            return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(12000, 0);
+        ihdr.writeUInt32BE(12000, 4);
+        ihdr[8] = 1;
+        ihdr[9] = 0;
+        const bombPng = Buffer.concat([
+            Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            makeChunk('IHDR', ihdr),
+            makeChunk('IDAT', zlib.deflateSync(Buffer.alloc((1 + Math.ceil(12000 / 8)) * 12000), { level: 9 })),
+            makeChunk('IEND', Buffer.alloc(0)),
+        ]);
+        expect(nativeImage.probeImage(bombPng)).toEqual({
+            format: 'png',
+            width: 12000,
+            height: 12000,
+            isAnimated: false,
+        });
+        expect(() => nativeImage.averageColorHex(bombPng)).toThrow(/exceed maximum safe decode limit/i);
+        let nativeLimitError = null;
+        try {
+            nativeImage.averageColorHex(bombPng);
+        } catch (err) {
+            nativeLimitError = err;
+        }
+        expect(nativeLimitError).toMatchObject({ code: 'IMAGE_TOO_LARGE' });
+        await expect(nativeImage.processImageAsync(bombPng, { format: 'webp' })).rejects.toMatchObject({
+            code: 'IMAGE_TOO_LARGE',
+        });
+
+        const bombBgFile = path.join(directories.backgrounds, 'pixel-bomb.png');
+        fs.writeFileSync(bombBgFile, bombPng);
+        const bombMeta = await generateImageMetadata(bombBgFile, 'bg');
+        expect(bombMeta.aspectRatio).toBe(1);
+        expect(bombMeta.dominantColor).toBeNull();
     });
 
     test('Express /api/avatars upload and copy routes process WebP, corrupt uploads, character cards, and thumbnails natively', async () => {

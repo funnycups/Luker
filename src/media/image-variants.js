@@ -6,6 +6,7 @@ import path from 'node:path';
 import { imageSize as sizeOf } from 'image-size';
 
 import { getRequestAccountScope } from '../http-resource-cache.js';
+import { inspectImagePixelBudget } from './image-limits.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getConfigValue } from '../util.js';
@@ -377,6 +378,25 @@ export async function encodeImageBuffer(sourceBuffer, {
     resize = null,
     nativeImage = getNativeImageEngine(),
 }) {
+    const pixelBudget = inspectImagePixelBudget(sourceBuffer, { nativeImage });
+    if (pixelBudget.known && !pixelBudget.withinBudget) {
+        console.warn(
+            `[ImageVariants] Skipping ${format} encode: source dimensions ${pixelBudget.width}x${pixelBudget.height} `
+            + `(${pixelBudget.pixels} pixels) exceed decode budget (${pixelBudget.maxPixels} pixels).`,
+        );
+        return null;
+    }
+    if (resize && resize.width > 0 && resize.height > 0) {
+        const targetBudget = inspectImagePixelBudget(null, { dimensions: resize });
+        if (targetBudget.known && !targetBudget.withinBudget) {
+            console.warn(
+                `[ImageVariants] Skipping ${format} encode: target dimensions ${resize.width}x${resize.height} `
+                + `exceed decode budget (${targetBudget.maxPixels} pixels).`,
+            );
+            return null;
+        }
+    }
+
     const nativeFormat = nativeImage ? sniffNativeImageFormat(sourceBuffer) : null;
     if (nativeImage && nativeFormat) {
         /** @type {Record<string, any>} */
@@ -538,6 +558,14 @@ export async function tryServeImageVariant(req, res, { fullPath, relPath = '', s
             const sourceBuffer = await fs.promises.readFile(fullPath);
             const probed = await probeBuffer(sourceBuffer, ext, nativeImage);
             if (!probed || probed.isAnimated || probed.width <= 0 || probed.height <= 0) {
+                return null;
+            }
+            const pixelBudget = inspectImagePixelBudget(sourceBuffer, { dimensions: probed });
+            if (!pixelBudget.withinBudget) {
+                console.warn(
+                    `[ImageVariants] Skipping ${targetFormat} variant for "${relPath || fullPath}": `
+                    + `${probed.width}x${probed.height} (${pixelBudget.pixels} pixels) exceeds decode budget (${pixelBudget.maxPixels} pixels).`,
+                );
                 return null;
             }
 

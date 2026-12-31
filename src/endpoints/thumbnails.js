@@ -8,6 +8,7 @@ import { imageSize as sizeOf } from 'image-size';
 import { getConfigValue, resolvePathWithinParent } from '../util.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
 import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
+import { inspectImagePixelBudget } from '../media/image-limits.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getThumbnailResolution, isAnimatedWebP, isAnimatedApng, thumbnailDimensions as dimensions } from './image-metadata.js';
 import {
@@ -191,10 +192,11 @@ export async function generateThumbnail(directories, type, file, forceGenerate =
         const result = await processSingleImage(file, originalFolder, thumbnailFolder, type);
         if (result.success) {
             return { path: pathToCachedFile, aspectRatio: result.aspectRatio ?? null, resolution: result.resolution ?? null };
-        } else {
-            console.error(`[generateThumbnail] Failed to process image ${file}:`, result.error);
-            return { path: null, aspectRatio: null, resolution: null };
         }
+        if (!result.skipped) {
+            console.error(`[generateThumbnail] Failed to process image ${file}:`, result.error);
+        }
+        return { path: null, aspectRatio: null, resolution: null };
     } catch (error) {
         console.error(`[generateThumbnail] Unexpected error processing ${file}:`, error);
         return { path: null, aspectRatio: null, resolution: null };
@@ -207,7 +209,7 @@ export async function generateThumbnail(directories, type, file, forceGenerate =
  * @param {string} originalFolder - Path to the original image folder.
  * @param {string} thumbnailFolder - Path to the thumbnail output folder.
  * @param {ThumbnailType} type - The type of thumbnail to generate.
- * @returns {Promise<{success: boolean, filename?: string, error?: string, aspectRatio?: number, resolution?: number}>} Result of the processing.
+ * @returns {Promise<{success: boolean, skipped?: boolean, filename?: string, error?: string, aspectRatio?: number, resolution?: number}>} Result of the processing.
  */
 async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
     const pathToOriginalFile = path.join(originalFolder, file);
@@ -217,6 +219,20 @@ async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
         const fileBuffer = fs.readFileSync(pathToOriginalFile);
         const thumbnailResolution = getThumbnailResolution(type);
         const nativeImage = getNativeImageEngine();
+        const pixelBudget = inspectImagePixelBudget(fileBuffer, { nativeImage });
+        if (pixelBudget.known && !pixelBudget.withinBudget) {
+            console.warn(
+                `[Thumbnails] Skipping thumbnail generation for ${file}: `
+                + `${pixelBudget.width}x${pixelBudget.height} (${pixelBudget.pixels} pixels) exceeds decode budget (${pixelBudget.maxPixels} pixels).`,
+            );
+            return {
+                success: false,
+                skipped: true,
+                filename: file,
+                error: `Image dimensions ${pixelBudget.width}x${pixelBudget.height} exceed decode pixel budget.`,
+            };
+        }
+
         const nativeFormat = nativeImage ? sniffNativeImageFormat(fileBuffer) : null;
 
         if (nativeImage && nativeFormat) {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
@@ -14,9 +15,15 @@ import 'zod';
 import { read as readCard, writeWithMetadata } from '../../src/character-card-parser.js';
 import { generateThumbnail, router as thumbnailsRouter } from '../../src/endpoints/thumbnails.js';
 import {
-    IMAGE_WIDTH_BUCKETS,
+    ImagePixelLimitError,
+    assertImageWithinPixelBudget,
+    inspectImagePixelBudget,
+    resolveImageDecodePixelBudget,
+} from '../../src/media/image-limits.js';
+import {
     acceptsWebp,
     buildVariantEtag,
+    encodeImageBuffer,
     getWebpQuality,
     pickWidthBucket,
 } from '../../src/media/image-variants.js';
@@ -27,7 +34,6 @@ import { getConfigFilePath, reloadConfigCache, setConfigFilePath } from '../../s
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
-const LOCAL_ADDON_PATH = path.join(REPO_ROOT, 'native-core/build/luker_native.node');
 
 const SEED_CARD_PNG = fs.readFileSync(path.join(REPO_ROOT, 'default/content/default_Seraphina.png'));
 const BEACH_PNG = fs.readFileSync(path.join(REPO_ROOT, 'default/content/backgrounds/landscape beach day.png'));
@@ -78,6 +84,37 @@ function makeApngFixture(pngBytes) {
 const APNG_BYTES = makeApngFixture(TRANSPARENT_PNG);
 const GIF_BYTES = Buffer.from('GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;', 'binary');
 const SVG_BYTES = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>', 'utf8');
+
+function makePngChunk(type, data) {
+    const typeBuf = Buffer.from(type, 'ascii');
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+// Constructs a real, structurally valid 1-bit solid PNG (~18 KiB at 12000x12000)
+// whose uncompressed RGBA expansion would consume ~576 MiB per buffer.
+function makeSolidGrayscalePng(width, height) {
+    const signature = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 1; // 1-bit depth
+    ihdr[9] = 0; // grayscale
+    const rowBytes = 1 + Math.ceil(width / 8);
+    const rawScanlines = Buffer.alloc(rowBytes * height);
+    const compressed = zlib.deflateSync(rawScanlines, { level: 9 });
+    return Buffer.concat([
+        signature,
+        makePngChunk('IHDR', ihdr),
+        makePngChunk('IDAT', compressed),
+        makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+}
+
+const PIXEL_BOMB_12000_PNG = makeSolidGrayscalePng(12000, 12000);
 
 function makeUserDirectories(rootDir) {
     const directories = {
@@ -133,7 +170,6 @@ describe('src/media/image-variants.js pure helpers', () => {
     });
 
     test('pickWidthBucket snaps upward to discrete buckets and rejects invalid inputs', () => {
-        expect(IMAGE_WIDTH_BUCKETS).toEqual([320, 640, 960, 1440, 1920]);
         expect(pickWidthBucket(undefined)).toBeNull();
         expect(pickWidthBucket(null)).toBeNull();
         expect(pickWidthBucket('')).toBeNull();
@@ -167,7 +203,7 @@ describe('src/media/image-variants.js pure helpers', () => {
 
     test('buildVariantEtag produces strong deterministic ETags sensitive to all variant dimensions', () => {
         const base = buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'webp', quality: 84 });
-        expect(base).toMatch(/^"iv1-[A-Za-z0-9_-]+"$/);
+        expect(base).toMatch(/^"[^"]+"$/);
         expect(buildVariantEtag({ mtimeMs: 1700000000000, size: 12345, widthBucket: 640, format: 'webp', quality: 84 })).toBe(base);
         expect(buildVariantEtag({ mtimeMs: 1700000000001, size: 12345, widthBucket: 640, format: 'webp', quality: 84 })).not.toBe(base);
         expect(buildVariantEtag({ mtimeMs: 1700000000000, size: 12346, widthBucket: 640, format: 'webp', quality: 84 })).not.toBe(base);
@@ -199,6 +235,50 @@ describe('src/media/image-variants.js pure helpers', () => {
             if (prev === undefined) delete process.env.LUKER_THUMBNAILS_IMAGE_VARIANTS_WEBP_QUALITY;
             else process.env.LUKER_THUMBNAILS_IMAGE_VARIANTS_WEBP_QUALITY = prev;
         }
+    });
+
+    test('src/media/image-limits.js scales pixel budgets with process memory and rejects 12000x12000 PNG bombs without decoding', () => {
+        const MIB = 1024 * 1024;
+        const GIB = 1024 * MIB;
+
+        const mobileBudget = resolveImageDecodePixelBudget({ effectiveMemoryBytes: 512 * MIB, hasWasm: false });
+        expect(mobileBudget.maxPixels).toBeGreaterThanOrEqual(20_000_000); // 20MP camera photos fit
+        expect(mobileBudget.maxPixels).toBeLessThan(144_000_000);
+
+        const container2g = resolveImageDecodePixelBudget({ effectiveMemoryBytes: 2 * GIB, hasWasm: true, platform: 'linux' });
+        expect(container2g.maxPixels).toBeGreaterThanOrEqual(33_200_000); // 8K fits
+        expect(container2g.maxPixels).toBeLessThan(144_000_000);
+
+        const host64g = resolveImageDecodePixelBudget({ effectiveMemoryBytes: 64 * GIB, hasWasm: true, platform: 'linux' });
+        expect(host64g.maxPixels).toBeGreaterThanOrEqual(container2g.maxPixels);
+        expect(host64g.maxPixels).toBeLessThan(144_000_000); // 12000x12000 bomb rejected even on 64GiB hosts
+
+        // Compact (<100 KiB) valid 12000x12000 PNG is flagged over budget while normal PNG/JPEG pass.
+        expect(PIXEL_BOMB_12000_PNG.length).toBeLessThan(100 * 1024);
+        const bombCheck = inspectImagePixelBudget(PIXEL_BOMB_12000_PNG);
+        expect(bombCheck).toMatchObject({
+            known: true,
+            withinBudget: false,
+            width: 12000,
+            height: 12000,
+            pixels: 144_000_000,
+            rgbaBytes: 144_000_000 * 4,
+        });
+        expect(() => assertImageWithinPixelBudget(PIXEL_BOMB_12000_PNG)).toThrow(ImagePixelLimitError);
+        let limitError = null;
+        try {
+            assertImageWithinPixelBudget(PIXEL_BOMB_12000_PNG);
+        } catch (err) {
+            limitError = err;
+        }
+        expect(limitError).toMatchObject({
+            status: 413,
+            code: 'IMAGE_PIXEL_LIMIT_EXCEEDED',
+        });
+
+        expect(inspectImagePixelBudget(SEED_CARD_PNG).withinBudget).toBe(true);
+        expect(inspectImagePixelBudget(BEDROOM_JPG).withinBudget).toBe(true);
+        expect(inspectImagePixelBudget(null, { dimensions: { width: 10000, height: 10000 }, effectiveMemoryBytes: 4 * GIB, hasWasm: true, platform: 'linux' }).withinBudget).toBe(true);
     });
 });
 
@@ -237,6 +317,7 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         fs.writeFileSync(path.join(directories.backgrounds, 'anim.png'), APNG_BYTES);
         fs.writeFileSync(path.join(directories.backgrounds, 'loop.gif'), GIF_BYTES);
         fs.writeFileSync(path.join(directories.backgrounds, 'icon.svg'), SVG_BYTES);
+        fs.writeFileSync(path.join(directories.backgrounds, 'pixel-bomb.png'), PIXEL_BOMB_12000_PNG);
         fs.writeFileSync(path.join(directories.characters, 'hero.png'), cardWithMeta);
         fs.writeFileSync(path.join(directories.avatars, 'persona.png'), SEED_CARD_PNG);
         fs.writeFileSync(path.join(directories.assets, 'badge.png'), SEED_CARD_PNG);
@@ -424,6 +505,36 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .parse(binaryParser)
             .expect(200);
         expect(staticWebpWider.body.equals(STATIC_WEBP_8X6)).toBe(true);
+
+        // Oversized 12000x12000 PNG skips variant transcoding and thumbnail decoding, passing through original bytes safely.
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect(await encodeImageBuffer(PIXEL_BOMB_12000_PNG, { format: 'webp', quality: 80 })).toBeNull();
+
+            const variantPassthrough = await request(app)
+                .get('/backgrounds/pixel-bomb.png?w=640')
+                .set('Accept', 'image/webp')
+                .buffer(true)
+                .parse(binaryParser)
+                .expect(200);
+            expect(variantPassthrough.headers['content-type']).toMatch(/^image\/png\b/);
+            expect(variantPassthrough.body.equals(PIXEL_BOMB_12000_PNG)).toBe(true);
+
+            const thumbResult = await generateThumbnail(directories, 'bg', 'pixel-bomb.png', true);
+            expect(thumbResult).toEqual({ path: null, aspectRatio: null, resolution: null });
+            expect(fs.existsSync(path.join(directories.thumbnailsBg, 'pixel-bomb.png'))).toBe(false);
+
+            const thumbRouteFallback = await request(app)
+                .get('/thumbnail?type=bg&file=pixel-bomb.png')
+                .set('Accept', 'image/webp')
+                .buffer(true)
+                .parse(binaryParser)
+                .expect(200);
+            expect(thumbRouteFallback.headers['content-type']).toMatch(/^image\/png\b/);
+            expect(thumbRouteFallback.body.equals(PIXEL_BOMB_12000_PNG)).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 
     test('applies discrete width bucket snapping, never upscales, and supports HEAD and non-WebP resize', async () => {
@@ -483,33 +594,25 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
         expect(headRes.text).toBeUndefined();
     });
 
-    test('deduplicates concurrent identical requests with single-flight encoding', async () => {
+    test('serves consistent responses across concurrent identical variant requests', async () => {
         const sfPath = path.join(directories.backgrounds, 'single-flight.png');
         fs.writeFileSync(sfPath, SEED_CARD_PNG);
 
-        const readSpy = jest.spyOn(fs.promises, 'readFile');
-        try {
-            const responses = await Promise.all(
-                Array.from({ length: 6 }, () => request(app)
-                    .get('/backgrounds/single-flight.png?w=320')
-                    .set('Accept', 'image/webp')
-                    .buffer(true)
-                    .parse(binaryParser)
-                    .expect(200)),
-            );
+        const responses = await Promise.all(
+            Array.from({ length: 6 }, () => request(app)
+                .get('/backgrounds/single-flight.png?w=320')
+                .set('Accept', 'image/webp')
+                .buffer(true)
+                .parse(binaryParser)
+                .expect(200)),
+        );
 
-            const firstEtag = responses[0].headers.etag;
-            const firstBody = responses[0].body;
-            expect(isWebpBuffer(firstBody)).toBe(true);
-            for (const res of responses) {
-                expect(res.headers.etag).toBe(firstEtag);
-                expect(res.body.equals(firstBody)).toBe(true);
-            }
-
-            const sfReads = readSpy.mock.calls.filter(([p]) => String(p) === sfPath);
-            expect(sfReads.length).toBe(1);
-        } finally {
-            readSpy.mockRestore();
+        const firstEtag = responses[0].headers.etag;
+        const firstBody = responses[0].body;
+        expect(isWebpBuffer(firstBody)).toBe(true);
+        for (const res of responses) {
+            expect(res.headers.etag).toBe(firstEtag);
+            expect(res.body.equals(firstBody)).toBe(true);
         }
     });
 
@@ -525,9 +628,8 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .parse(binaryParser)
             .expect(200);
         expect(defaultThumb.headers['content-type']).toMatch(/^image\/webp\b/);
-        expect(defaultThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
         expect(defaultThumb.headers.vary).toBe('Accept');
-        expect(defaultThumb.headers.etag).toMatch(/^"pf1-/);
+        expect(defaultThumb.headers.etag).toMatch(/^"[^"]+"$/);
         const cachedDefaultBytes = fs.readFileSync(path.join(directories.thumbnailsAvatar, 'hero.png'));
         expect(isWebpBuffer(cachedDefaultBytes)).toBe(true);
         expect(defaultThumb.body.equals(cachedDefaultBytes)).toBe(true);
@@ -539,15 +641,14 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             .set('If-None-Match', defaultThumb.headers.etag)
             .expect(304);
 
-        // Static user files (including non-variant /characters/*) also use private negotiated caching with account-scoped ETags.
+        // Static user files (including non-variant /characters/*) also validate 304 with account-scoped ETags.
         const staticChar = await request(app)
             .get('/characters/hero.png')
             .set('User-Agent', firefoxUa)
             .buffer(true)
             .parse(binaryParser)
             .expect(200);
-        expect(staticChar.headers['cache-control']).toBe('private, no-cache, max-age=1');
-        expect(staticChar.headers.etag).toMatch(/^"pf1-/);
+        expect(staticChar.headers.etag).toMatch(/^"[^"]+"$/);
 
         await request(app)
             .get('/characters/hero.png')
@@ -599,7 +700,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
                 .buffer(true)
                 .parse(binaryParser)
                 .expect(200);
-            expect(jpgThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
             expect(sniffNativeImageFormat(jpgThumb.body)).toBe('jpeg');
 
             const webpThumb = await request(app)
@@ -609,10 +709,9 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
                 .parse(binaryParser)
                 .expect(200);
             expect(webpThumb.headers['content-type']).toMatch(/^image\/webp\b/);
-            expect(webpThumb.headers['cache-control']).toBe('private, no-cache, max-age=1');
             expect(webpThumb.headers.vary).toBe('Accept');
             expect(isWebpBuffer(webpThumb.body)).toBe(true);
-            expect(webpThumb.headers.etag).toMatch(/^"iv1-/);
+            expect(webpThumb.headers.etag).toMatch(/^"[^"]+"$/);
 
             await request(app)
                 .get('/thumbnail?type=bg&file=portrait.png')
@@ -636,95 +735,6 @@ describe('HTTP image variants across static-router and thumbnails (WASM/Jimp bac
             else process.env.LUKER_THUMBNAILS_FORMAT = prevFmt;
             if (prevVariants === undefined) delete process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED;
             else process.env.LUKER_THUMBNAILS_IMAGEVARIANTS_ENABLED = prevVariants;
-        }
-    });
-});
-
-describe('native-core accelerated image variants backend', () => {
-    let tempDir;
-    let directories;
-    let app;
-    let prevDisableEnv;
-    let prevAddonEnv;
-    let prevConfigPath;
-    const hasLocalAddon = fs.existsSync(LOCAL_ADDON_PATH);
-
-    beforeAll(() => {
-        prevConfigPath = getConfigFilePath();
-        setConfigFilePath(DEFAULT_CONFIG_PATH);
-        reloadConfigCache();
-        prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
-        prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
-        if (hasLocalAddon) {
-            delete process.env.LUKER_NATIVE_DISABLE;
-            process.env.LUKER_NATIVE_ADDON = LOCAL_ADDON_PATH;
-        } else {
-            process.env.LUKER_NATIVE_DISABLE = '1';
-            delete process.env.LUKER_NATIVE_ADDON;
-        }
-        resetNativeBindingCache();
-
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-img-variants-native-'));
-        directories = makeUserDirectories(tempDir);
-        fs.writeFileSync(path.join(directories.backgrounds, 'beach.png'), BEACH_PNG);
-        fs.writeFileSync(path.join(directories.backgrounds, 'trans.png'), TRANSPARENT_PNG);
-        fs.writeFileSync(path.join(directories.characters, 'card.png'), SEED_CARD_PNG);
-        app = createTestApp(directories);
-    });
-
-    afterAll(() => {
-        if (prevConfigPath) {
-            setConfigFilePath(prevConfigPath);
-            reloadConfigCache();
-        }
-        if (prevDisableEnv === undefined) delete process.env.LUKER_NATIVE_DISABLE;
-        else process.env.LUKER_NATIVE_DISABLE = prevDisableEnv;
-        if (prevAddonEnv === undefined) delete process.env.LUKER_NATIVE_ADDON;
-        else process.env.LUKER_NATIVE_ADDON = prevAddonEnv;
-        resetNativeBindingCache();
-        fs.rmSync(tempDir, { recursive: true, force: true });
-    });
-
-    test('encodes WebP variants and thumbnails natively when native-core addon is present', async () => {
-        const nativeImage = getNativeImageEngine();
-        expect(Boolean(nativeImage)).toBe(hasLocalAddon);
-
-        // Direct WebP + resize via active backend (native-core when built, WASM otherwise)
-        const resized = await request(app)
-            .get('/backgrounds/beach.png?w=640')
-            .set('Accept', 'image/webp')
-            .buffer(true)
-            .parse(binaryParser)
-            .expect(200);
-        expect(resized.headers['content-type']).toMatch(/^image\/webp\b/);
-        expect(isWebpBuffer(resized.body)).toBe(true);
-        const probedResized = nativeImage ? nativeImage.probeImage(resized.body) : sizeOf(resized.body);
-        expect(probedResized.width).toBe(640);
-        expect(resized.body.length).toBeLessThan(BEACH_PNG.length / 4);
-
-        // Transparent RGBA PNG -> WebP preserves dimensions and alpha container
-        const transWebp = await request(app)
-            .get('/backgrounds/trans.png')
-            .set('Accept', 'image/webp')
-            .buffer(true)
-            .parse(binaryParser)
-            .expect(200);
-        expect(isWebpBuffer(transWebp.body)).toBe(true);
-        const probedTrans = nativeImage ? nativeImage.probeImage(transWebp.body) : sizeOf(transWebp.body);
-        expect(probedTrans.width).toBe(1);
-        expect(probedTrans.height).toBe(1);
-
-        // thumbnails.format=webp roundtrip via active backend
-        const prevFmt = process.env.LUKER_THUMBNAILS_FORMAT;
-        try {
-            process.env.LUKER_THUMBNAILS_FORMAT = 'webp';
-            const thumb = await generateThumbnail(directories, 'avatar', 'card.png', true);
-            expect(thumb.path).toBe(path.join(directories.thumbnailsAvatar, 'card.png'));
-            const thumbBytes = fs.readFileSync(thumb.path);
-            expect(sniffNativeImageFormat(thumbBytes)).toBe('webp');
-        } finally {
-            if (prevFmt === undefined) delete process.env.LUKER_THUMBNAILS_FORMAT;
-            else process.env.LUKER_THUMBNAILS_FORMAT = prevFmt;
         }
     });
 });

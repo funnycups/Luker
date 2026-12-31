@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import express from 'express';
 import rawFetch from 'node-fetch';
-import { guardAbortedFetch } from '../util/node-fetch.js';
+import { createFetchAbortError, guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import sanitize from 'sanitize-filename';
@@ -14,6 +14,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import '../fetch-patch.js';
 import { Jimp, JimpMime } from '../jimp.js';
+import { assertImageWithinPixelBudget, isImagePixelLimitError } from '../media/image-limits.js';
 import { loadManagedMediaInput } from '../media-input-loader.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
@@ -328,14 +329,163 @@ function extensionFromMime(mimeType) {
     return 'png';
 }
 
+function destroyResponseStream(body) {
+    if (!body) return;
+    try {
+        if (typeof body.on === 'function') {
+            body.on('error', () => {});
+        }
+        if (typeof body.destroy === 'function') {
+            body.destroy();
+        } else if (typeof body.cancel === 'function') {
+            Promise.resolve(body.cancel()).catch(() => {});
+        }
+    } catch {
+        // Ignore stream cleanup failures after abort/limit enforcement.
+    }
+}
+
+async function readResponseBytesWithLimit(response, maxBytes, { clientSignal, fetchController } = {}) {
+    const contentLengthHeader = response?.headers?.get?.('content-length');
+    if (contentLengthHeader !== null && contentLengthHeader !== undefined && contentLengthHeader !== '') {
+        const declaredBytes = Number(contentLengthHeader);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+            destroyResponseStream(response.body);
+            fetchController?.abort();
+            throw new CharacterSourceError(413, 'IMAGE_TOO_LARGE', 'Downloaded image exceeds 25 MiB limit.');
+        }
+    }
+
+    const body = response?.body;
+    if (body && typeof body[Symbol.asyncIterator] === 'function') {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        let totalBytes = 0;
+        let exceededLimit = false;
+
+        const onClientAbort = () => {
+            destroyResponseStream(body);
+        };
+        if (clientSignal) {
+            if (clientSignal.aborted) {
+                destroyResponseStream(body);
+                throw createFetchAbortError(clientSignal.reason);
+            }
+            clientSignal.addEventListener('abort', onClientAbort, { once: true });
+        }
+
+        try {
+            for await (const chunk of body) {
+                if (clientSignal?.aborted) {
+                    destroyResponseStream(body);
+                    throw createFetchAbortError(clientSignal.reason);
+                }
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                if (buf.length === 0) continue;
+                totalBytes += buf.length;
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true;
+                    chunks.length = 0;
+                    destroyResponseStream(body);
+                    fetchController?.abort();
+                    throw new CharacterSourceError(413, 'IMAGE_TOO_LARGE', 'Downloaded image exceeds 25 MiB limit.');
+                }
+                chunks.push(buf);
+            }
+        } catch (err) {
+            if (exceededLimit || err instanceof CharacterSourceError) {
+                throw err;
+            }
+            if (clientSignal?.aborted) {
+                throw createFetchAbortError(clientSignal.reason);
+            }
+            throw err;
+        } finally {
+            clientSignal?.removeEventListener('abort', onClientAbort);
+        }
+
+        return Buffer.concat(chunks, totalBytes);
+    }
+
+    if (body && typeof body.getReader === 'function') {
+        const reader = body.getReader();
+        /** @type {Buffer[]} */
+        const chunks = [];
+        let totalBytes = 0;
+        let exceededLimit = false;
+
+        const onClientAbort = () => {
+            reader.cancel().catch(() => {});
+        };
+        if (clientSignal) {
+            if (clientSignal.aborted) {
+                await reader.cancel().catch(() => {});
+                throw createFetchAbortError(clientSignal.reason);
+            }
+            clientSignal.addEventListener('abort', onClientAbort, { once: true });
+        }
+
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (clientSignal?.aborted) {
+                    await reader.cancel().catch(() => {});
+                    throw createFetchAbortError(clientSignal.reason);
+                }
+                const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+                if (buf.length === 0) continue;
+                totalBytes += buf.length;
+                if (totalBytes > maxBytes) {
+                    exceededLimit = true;
+                    chunks.length = 0;
+                    await reader.cancel().catch(() => {});
+                    fetchController?.abort();
+                    throw new CharacterSourceError(413, 'IMAGE_TOO_LARGE', 'Downloaded image exceeds 25 MiB limit.');
+                }
+                chunks.push(buf);
+            }
+        } catch (err) {
+            if (exceededLimit || err instanceof CharacterSourceError) {
+                throw err;
+            }
+            if (clientSignal?.aborted) {
+                throw createFetchAbortError(clientSignal.reason);
+            }
+            throw err;
+        } finally {
+            clientSignal?.removeEventListener('abort', onClientAbort);
+            reader.releaseLock();
+        }
+
+        return Buffer.concat(chunks, totalBytes);
+    }
+
+    const rawBytes = Buffer.from(await response.arrayBuffer());
+    if (rawBytes.length > maxBytes) {
+        throw new CharacterSourceError(413, 'IMAGE_TOO_LARGE', 'Downloaded image exceeds 25 MiB limit.');
+    }
+    return rawBytes;
+}
+
 async function decodeAndPersistReferenceImage({ directories, buffer, profileId, transientSession = null }) {
     if (!directories?.userImages) {
         throw new CharacterSourceError(500, 'USER_IMAGES_DIR_UNAVAILABLE', 'User images directory is unavailable.');
     }
 
+    const inputBuffer = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    try {
+        assertImageWithinPixelBudget(inputBuffer);
+    } catch (err) {
+        if (isImagePixelLimitError(err)) {
+            throw new CharacterSourceError(413, 'IMAGE_PIXEL_LIMIT_EXCEEDED', err.message);
+        }
+        throw err;
+    }
+
     let decoded;
     try {
-        decoded = await Jimp.read(Buffer.from(buffer));
+        decoded = await Jimp.read(inputBuffer);
     } catch {
         throw new CharacterSourceError(422, 'INVALID_IMAGE_DATA', 'Resource is not a valid decodable image.');
     }
@@ -429,7 +579,7 @@ router.post('/search', async (req, res) => {
     }
 });
 
-function runReferenceOperation(request, run) {
+function runReferenceOperation(request, response, run) {
     const session = getTransientSession(request);
     if (request.body.staging !== undefined && typeof request.body.staging !== 'boolean') {
         throw new TransientSessionError(400, 'INVALID_STAGING_MODE', 'staging must be a boolean.');
@@ -441,7 +591,23 @@ function runReferenceOperation(request, run) {
         throw new TransientSessionError(400, 'INVALID_STAGING_MODE', 'A temporary session cannot save a formal reference image.');
     }
     const controller = new AbortController();
-    const pending = run(session, controller.signal);
+    const onClientAbort = () => controller.abort(new Error('Client aborted request'));
+    const onResponseClose = () => {
+        if (!response.writableEnded) {
+            controller.abort(new Error('Client disconnected'));
+        }
+    };
+    request.on('aborted', onClientAbort);
+    response.on('close', onResponseClose);
+
+    const cleanup = () => {
+        request.off('aborted', onClientAbort);
+        response.off('close', onResponseClose);
+    };
+
+    const pending = Promise.resolve()
+        .then(() => run(session, controller.signal))
+        .finally(cleanup);
     return session
         ? trackTransientOperation(session, pending, { abort: () => controller.abort() })
         : pending;
@@ -450,7 +616,7 @@ function runReferenceOperation(request, run) {
 router.post('/fetch-image', async (req, res, next) => {
     try {
         assertWritable();
-        return await runReferenceOperation(req, async (session, signal) => {
+        return await runReferenceOperation(req, res, async (session, signal) => {
             const imageUrl = String(req.body?.imageUrl || '').trim();
             const refererUrl = String(req.body?.refererUrl || '').trim();
             const profileId = String(req.body?.profileId || 'char').trim();
@@ -468,50 +634,65 @@ router.post('/fetch-image', async (req, res, next) => {
                 return res.status(400).json({ error: `Invalid URL: ${err.message}`, code: 'INVALID_URL' });
             }
 
-            const response = await fetch(imageUrl, {
-                method: 'GET',
-                headers: {
-                    'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
-                    'User-Agent': SOURCE_USER_AGENT,
-                    ...(refererUrl ? { Referer: refererUrl } : {}),
-                },
-                agent: getUntrustedRequestAgent(),
-                signal,
-            });
+            const fetchController = new AbortController();
+            const forwardAbort = () => fetchController.abort(signal.reason);
+            if (signal.aborted) {
+                fetchController.abort(signal.reason);
+            } else {
+                signal.addEventListener('abort', forwardAbort, { once: true });
+            }
 
-            if (!response.ok) {
-                const errText = await response.text().catch(() => '');
-                if (looksLikeAntiBotChallenge(response.status, errText)) {
+            try {
+                const response = await fetch(imageUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8',
+                        'User-Agent': SOURCE_USER_AGENT,
+                        ...(refererUrl ? { Referer: refererUrl } : {}),
+                    },
+                    agent: getUntrustedRequestAgent(),
+                    signal: fetchController.signal,
+                });
+
+                if (!response.ok) {
+                    const errText = await response.text().catch(() => '');
+                    if (looksLikeAntiBotChallenge(response.status, errText)) {
+                        return res.status(502).json({
+                            error: `Upstream image host returned HTTP ${response.status} or anti-bot challenge; pick another image URL.`,
+                            code: 'UPSTREAM_CHALLENGE_OR_FORBIDDEN',
+                        });
+                    }
                     return res.status(502).json({
-                        error: `Upstream image host returned HTTP ${response.status} or anti-bot challenge; pick another image URL.`,
-                        code: 'UPSTREAM_CHALLENGE_OR_FORBIDDEN',
+                        error: `Image download failed with HTTP ${response.status}.`,
+                        code: 'IMAGE_DOWNLOAD_FAILED',
                     });
                 }
-                return res.status(502).json({
-                    error: `Image download failed with HTTP ${response.status}.`,
-                    code: 'IMAGE_DOWNLOAD_FAILED',
+
+                const rawBytes = await readResponseBytesWithLimit(response, MAX_REFERENCE_DOWNLOAD_BYTES, {
+                    clientSignal: signal,
+                    fetchController,
                 });
-            }
+                if (rawBytes.length === 0) {
+                    return res.status(422).json({ error: 'Downloaded image body is empty.', code: 'INVALID_IMAGE_DATA' });
+                }
 
-            const rawBytes = Buffer.from(await response.arrayBuffer());
-            if (rawBytes.length === 0) {
-                return res.status(422).json({ error: 'Downloaded image body is empty.', code: 'INVALID_IMAGE_DATA' });
+                const saved = await decodeAndPersistReferenceImage({
+                    directories: req.user?.directories,
+                    buffer: rawBytes,
+                    profileId,
+                    transientSession: session,
+                });
+                return res.json(saved);
+            } finally {
+                signal.removeEventListener('abort', forwardAbort);
             }
-            if (rawBytes.length > MAX_REFERENCE_DOWNLOAD_BYTES) {
-                return res.status(413).json({ error: 'Downloaded image exceeds 25 MiB limit.', code: 'IMAGE_TOO_LARGE' });
-            }
-
-            const saved = await decodeAndPersistReferenceImage({
-                directories: req.user?.directories,
-                buffer: rawBytes,
-                profileId,
-                transientSession: session,
-            });
-            return res.json(saved);
         });
     } catch (error) {
         if (isForwardedStorageError(error)) {
             return next(error);
+        }
+        if (res.headersSent || res.writableEnded) {
+            return;
         }
         const status = Number(error?.status) || 500;
         return res.status(status).json({
@@ -524,7 +705,7 @@ router.post('/fetch-image', async (req, res, next) => {
 router.post('/promote-local-image', async (req, res, next) => {
     try {
         assertWritable();
-        return await runReferenceOperation(req, async (session) => {
+        return await runReferenceOperation(req, res, async (session) => {
             const sourcePath = String(req.body?.sourcePath || '').trim();
             const profileId = String(req.body?.profileId || 'char').trim();
             if (!sourcePath) {
