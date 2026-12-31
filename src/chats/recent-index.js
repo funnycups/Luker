@@ -103,31 +103,41 @@ async function listRecentChatDescriptors(directories, handle) {
     return allChatFiles;
 }
 
-async function resolveGroupIdForChatId(handle, chatId) {
-    const normalizedChatId = String(chatId || '').trim();
-    if (!normalizedChatId) {
-        return '';
-    }
+// A single build visits chats sequentially. Resume the group scan on a miss so
+// we retain the first matching owner without reading unrelated later groups.
+function createGroupIdResolver(handle) {
+    const owners = new Map();
+    let refs;
+    let next = 0;
 
-    const groupRepo = getGroupRepo();
-    const groupRefs = await groupRepo.list(handle);
-    for (const ref of groupRefs) {
-        const id = ref?.key?.id;
-        if (!id) continue;
-        const groupData = await groupRepo.get(handle, id);
-        if (!groupData) continue;
-        const chats = Array.isArray(groupData?.chats) ? groupData.chats.map(chat => String(chat || '')) : [];
-        if (chats.includes(normalizedChatId) || String(groupData?.chat_id || '') === normalizedChatId) {
-            return String(groupData?.id || id);
+    return async function resolveGroupId(chatId) {
+        const name = String(chatId || '').trim();
+        if (!name) return '';
+
+        const groupRepo = getGroupRepo();
+        refs ??= await groupRepo.list(handle);
+        while (!owners.has(name) && next < refs.length) {
+            const id = refs[next++]?.key?.id;
+            if (!id) continue;
+            const group = await groupRepo.get(handle, id);
+            if (!group) continue;
+
+            const owner = String(group.id || id);
+            const chats = Array.isArray(group.chats) ? group.chats : [];
+            for (const chat of [...chats, group.chat_id]) {
+                const key = String(chat || '');
+                if (key && !owners.has(key)) owners.set(key, owner);
+            }
         }
-    }
-    return '';
+        return owners.get(name) || '';
+    };
 }
 
 async function buildRecentChatIndexEntries(owner) {
     const handle = String(owner?.handle || '').trim();
     const directories = owner?.directories || {};
     const descriptors = await listRecentChatDescriptors(directories, handle);
+    const resolveGroupId = createGroupIdResolver(handle);
     const entries = new Map();
 
     const repo = getChatRepo();
@@ -151,7 +161,7 @@ async function buildRecentChatIndexEntries(owner) {
         }
         if (!info) continue;
         const groupTag = isGroup
-            ? (await resolveGroupIdForChatId(handle, name)) || descriptor.group
+            ? (await resolveGroupId(name)) || descriptor.group
             : '';
         entries.set(
             path.resolve(descriptor.filePath),
@@ -250,7 +260,8 @@ async function buildRecentChatDescriptor(owner, filePath, overrides = {}) {
     }
 
     const chatId = path.parse(path.basename(resolvedFilePath)).name;
-    const groupId = await resolveGroupIdForChatId(String(owner?.handle || '').trim(), chatId);
+    const resolveGroupId = createGroupIdResolver(String(owner?.handle || '').trim());
+    const groupId = await resolveGroupId(chatId);
     return groupId ? { ...descriptor, group: groupId } : descriptor;
 }
 
