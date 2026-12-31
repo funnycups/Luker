@@ -32,11 +32,13 @@
 #include "napi/native_api.h"
 #include "cdp_capture_napi.h"
 
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <link.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -46,6 +48,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -614,13 +617,18 @@ static int patchIouringSyscall(struct dl_phdr_info *info, size_t size,
       continue;
 
     void **got = (void **)(info->dlpi_addr + jmprel[i].r_offset);
+    if (*got == (void *)lukerSyscall) {
+      return 1;
+    }
     long page = sysconf(_SC_PAGESIZE);
     void *pageStart = (void *)((uintptr_t)got & ~(uintptr_t)(page - 1));
     if (mprotect(pageStart, (size_t)page, PROT_READ | PROT_WRITE) != 0) {
       logWrite("[embed] io_uring patch: mprotect failed: %s", strerror(errno));
       return 0;
     }
-    g_realSyscall = (long (*)(long, long, long, long, long, long, long))*got;
+    if (g_realSyscall == NULL) {
+      g_realSyscall = (long (*)(long, long, long, long, long, long, long))*got;
+    }
     *got = (void *)lukerSyscall;
     logWrite("[embed] io_uring patch: syscall GOT %p -> %p (was %p)",
              (void *)got, (void *)lukerSyscall, (void *)g_realSyscall);
@@ -657,8 +665,9 @@ static const char *startEmbeddedNode(const char *params) {
     if (access(logPath, F_OK) == 0) {
       rename(logPath, prevPath);
     }
-    g_logFd = open(logPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (g_logFd < 0) {
+    int oldLogFd = g_logFd;
+    int nextLogFd = open(logPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (nextLogFd < 0) {
       snprintf(logPath, sizeof(logPath),
                "/data/storage/el2/base/files/luker-data/node-boot.log");
       snprintf(prevPath, sizeof(prevPath),
@@ -666,7 +675,11 @@ static const char *startEmbeddedNode(const char *params) {
       if (access(logPath, F_OK) == 0) {
         rename(logPath, prevPath);
       }
-      g_logFd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+      nextLogFd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    g_logFd = nextLogFd;
+    if (oldLogFd > 2 && oldLogFd != nextLogFd) {
+      close(oldLogFd);
     }
     if (g_logFd >= 0) {
       snprintf(g_logPath, sizeof(g_logPath), "%s", logPath);
@@ -829,7 +842,7 @@ static const char *startEmbeddedNode(const char *params) {
    * printf traffic (ArkWeb config spam) can never block a writer. */
   installCrashMarkers();
   setenv("UV_USE_IO_URING", "0", 1); /* covers the SQPOLL path; the ctl ring is GOT-patched below */
-  if (g_logFd > 2) {
+  if (g_logFd > 2 && g_pipeOut < 0) {
     int fds[2];
     if (pipe(fds) == 0) {
       /* 1MB, up from the default 64KB: ArkWeb/Chromium shares this pipe and
@@ -1030,6 +1043,90 @@ static napi_value GetBackendStatus(napi_env env, napi_callback_info info) {
   return napiResult;
 }
 
+static int isIpv6UnavailableErrno(int err) {
+  return err == EAFNOSUPPORT || err == EPROTONOSUPPORT || err == EADDRNOTAVAIL;
+}
+
+static int isLocalPortAvailable(int port) {
+  if (port < 1 || port > 65535) {
+    return 0;
+  }
+  int fd4 = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd4 < 0) {
+    return 0;
+  }
+  int reuse = 1;
+  (void)setsockopt(fd4, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  struct sockaddr_in addr4;
+  memset(&addr4, 0, sizeof(addr4));
+  addr4.sin_family = AF_INET;
+  addr4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr4.sin_port = htons((uint16_t)port);
+  int ok4 = (bind(fd4, (struct sockaddr *)&addr4, sizeof(addr4)) == 0) &&
+            (listen(fd4, 1) == 0);
+  close(fd4);
+  if (!ok4) {
+    return 0;
+  }
+
+  int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
+  if (fd6 < 0) {
+    return isIpv6UnavailableErrno(errno) ? 1 : 0;
+  }
+  int v6only = 1;
+  (void)setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+  (void)setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  struct sockaddr_in6 addr6;
+  memset(&addr6, 0, sizeof(addr6));
+  addr6.sin6_family = AF_INET6;
+  addr6.sin6_addr = in6addr_loopback;
+  addr6.sin6_port = htons((uint16_t)port);
+  int ok6 = 1;
+  if (bind(fd6, (struct sockaddr *)&addr6, sizeof(addr6)) != 0) {
+    ok6 = (errno != EADDRINUSE && isIpv6UnavailableErrno(errno)) ? 1 : 0;
+  } else if (listen(fd6, 1) != 0) {
+    ok6 = (errno != EADDRINUSE && isIpv6UnavailableErrno(errno)) ? 1 : 0;
+  }
+  close(fd6);
+  return ok6;
+}
+
+static int findAvailablePortRange(int basePort, int maxAttempts) {
+  if (basePort < 1 || maxAttempts < 1) {
+    return -1;
+  }
+  for (int offset = 0; offset < maxAttempts; offset++) {
+    int candidate = basePort + offset;
+    if (candidate > 65535) {
+      break;
+    }
+    if (isLocalPortAvailable(candidate)) {
+      return candidate;
+    }
+  }
+  return -1;
+}
+
+static napi_value FindAvailablePort(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+
+  int32_t basePort = 8000;
+  int32_t maxAttempts = 50;
+  if (argc >= 1) {
+    napi_get_value_int32(env, args[0], &basePort);
+  }
+  if (argc >= 2) {
+    napi_get_value_int32(env, args[1], &maxAttempts);
+  }
+
+  int32_t selected = (int32_t)findAvailablePortRange(basePort, maxAttempts);
+  napi_value napiResult = NULL;
+  napi_create_int32(env, selected, &napiResult);
+  return napiResult;
+}
+
 static napi_value KillNode(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value args[1];
@@ -1059,7 +1156,8 @@ static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
       {"killNode", NULL, KillNode, NULL, NULL, NULL, napi_default, NULL},
       {"startBackend", NULL, StartBackend, NULL, NULL, NULL, napi_default, NULL},
-      {"getBackendStatus", NULL, GetBackendStatus, NULL, NULL, NULL, napi_default, NULL}};
+      {"getBackendStatus", NULL, GetBackendStatus, NULL, NULL, NULL, napi_default, NULL},
+      {"findAvailablePort", NULL, FindAvailablePort, NULL, NULL, NULL, napi_default, NULL}};
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
   registerCdpCaptureExports(env, exports);
   return exports;

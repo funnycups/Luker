@@ -1,4 +1,14 @@
+export const DEFAULT_LOCAL_PORT: number = 8000;
+// Match Android/iOS dynamic local port range 8000..8049.
+export const MAX_LOCAL_PORT_PROBE_ATTEMPTS: number = 50;
 export const DEFAULT_LOCAL_BASE_URL: string = 'http://127.0.0.1:8000';
+
+export function localBaseUrlForPort(port: number): string {
+  const safePort: number = Number.isInteger(port) && port >= 1 && port <= 65535
+    ? port
+    : DEFAULT_LOCAL_PORT;
+  return `http://127.0.0.1:${safePort}`;
+}
 
 function hasHostCharacter(host: string): boolean {
   for (let i = 0; i < host.length; i++) {
@@ -80,7 +90,7 @@ export function normalizeCustomBaseUrl(raw: string): string | null {
   return trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
 }
 
-export function isLocalBaseUrl(raw: string): boolean {
+export function isLocalBaseUrl(raw: string, activeLocalPort: number = DEFAULT_LOCAL_PORT): boolean {
   const normalized: string | null = normalizeCustomBaseUrl(raw);
   if (normalized === null) {
     return false;
@@ -105,13 +115,19 @@ export function isLocalBaseUrl(raw: string): boolean {
   while (host.endsWith('.')) {
     host = host.substring(0, host.length - 1);
   }
-  return (host === '127.0.0.1' || host === 'localhost') && Number(port) === 8000;
+  const portNumber: number = Number(port);
+  return (host === '127.0.0.1' || host === 'localhost')
+    && (portNumber === DEFAULT_LOCAL_PORT || portNumber === activeLocalPort);
 }
 
-export function resolveBaseUrl(customBaseUrl: string | null, isLite: boolean = false): string {
+export function resolveBaseUrl(
+  customBaseUrl: string | null,
+  isLite: boolean = false,
+  localPort: number = DEFAULT_LOCAL_PORT,
+): string {
   const trimmed: string = customBaseUrl !== null ? customBaseUrl.trim() : '';
   if (trimmed.length > 0) {
     return trimmed;
   }
-  return isLite ? '' : DEFAULT_LOCAL_BASE_URL;
+  return isLite ? '' : localBaseUrlForPort(localPort);
 }

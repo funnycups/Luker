@@ -10,6 +10,7 @@ import safeAreaPolicyTest from './SafeAreaPolicy.test';
 import litePolicyTest from './LitePolicy.test';
 import mediaPermissionPolicyTest from './MediaPermissionPolicy.test';
 import nativeHealthStoreTest from './NativeHealthStore.test';
+import bridgeSecurityPolicyTest from './BridgeSecurityPolicy.test';
 
 export default function testsuite(): void {
   crashSummaryTest();
@@ -24,4 +25,5 @@ export default function testsuite(): void {
   litePolicyTest();
   mediaPermissionPolicyTest();
   nativeHealthStoreTest();
+  bridgeSecurityPolicyTest();
 }

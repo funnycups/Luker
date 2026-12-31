@@ -29,7 +29,17 @@ import { buildCrashSummary, isArkWebCrashReason } from '../crash/CrashSummary';
 import { exportTo } from '../crash/DiagnosticsExporter';
 import { writeArkWebExit } from '../crash/CrashCapture';
 import { LastExit } from '../crash/LastExit';
-import { KeepAliveManager, LukerHarmonyBridge } from '../KeepAliveManager';
+import {
+  KeepAliveManager,
+  LukerHarmonyBridge,
+  openExternalUrlInSystemBrowser,
+} from '../KeepAliveManager';
+import {
+  isAllowedAppOrigin,
+  isAuthorizedBridgeCaller,
+  nextTrackedMainFrameUrl,
+  sanitizeDownloadFileName,
+} from '../BridgeSecurityPolicy';
 import { ImmersiveManager } from '../ImmersiveManager';
 import { DEFAULT_PAGE_BACKGROUND, PAGE_THEME_REPORTER, SafeAreaManager } from '../SafeAreaManager';
 import {
@@ -137,6 +147,7 @@ struct Index {
   private pendingTraceFinalize: Promise<string> | null = null;
   private captureSequence: number = 0;
   private pageDisappeared: boolean = false;
+  private currentMainFrameUrl: string = '';
 
   private isLite(): boolean {
     return AppConfig.isLiteBuild();
@@ -156,6 +167,7 @@ struct Index {
 
   aboutToAppear(): void {
     this.pageDisappeared = false;
+    this.bridge.onAuthorizePrivilegedCall = () => this.authorizePrivilegedBridgeCall();
     this.bridge.onOpenEndpointSettings = () => this.requestEndpointDialog();
     this.bridge.onReloadWebView = () => this.reloadWeb();
     this.bridge.onGetEndpoint = () => this.currentBridgeEndpointInfo();
@@ -285,6 +297,29 @@ struct Index {
       }
     }
     return resolveCaptureOrigin(liveUrl, this.serverUrl);
+  }
+
+  private authorizePrivilegedBridgeCall(): boolean {
+    let liveUrl: string = '';
+    let callingFrameUrl: string = '';
+    if (this.controllerAttached) {
+      try {
+        liveUrl = this.controller.getUrl();
+      } catch {
+        liveUrl = '';
+      }
+      try {
+        callingFrameUrl = this.controller.getLastJavascriptProxyCallingFrameUrl();
+      } catch {
+        callingFrameUrl = '';
+      }
+    }
+    return isAuthorizedBridgeCaller(
+      this.currentMainFrameUrl,
+      this.serverUrl,
+      liveUrl,
+      callingFrameUrl,
+    );
   }
 
   private notifyDebugCapture(fn: string, kind?: string, message?: string): void {
@@ -506,18 +541,33 @@ struct Index {
     const context = getContext(this) as common.UIAbilityContext;
     if (shouldStartLocalBackend(isLite, customEndpoint)) {
       if (getBackendStatusSafe().startsWith('failed:')) {
-        BackendManager.launchAttempted = false;
+        BackendManager.resetLaunchState();
       }
       if (!BackendManager.launchAttempted) {
-        launchInProcessEarly(context);
+        const launched: boolean = await launchInProcessEarly(context);
+        if (token !== this.startToken) {
+          return;
+        }
+        if (!launched && BackendManager.lastLaunchError.length > 0) {
+          ImmersiveManager.setKeepScreenOn(false);
+          this.startupFailed = true;
+          this.statusMessage = this.res($r('app.string.engine_failed').id, BackendManager.lastLaunchError);
+          return;
+        }
       }
+    }
+    const targetUrl: string = shouldStartLocalBackend(isLite, customEndpoint)
+      ? BackendManager.serverUrl()
+      : serverUrl;
+    if (shouldStartLocalBackend(isLite, customEndpoint) && this.serverUrl !== targetUrl) {
+      this.serverUrl = targetUrl;
     }
     const startedAt: number = Date.now();
     while (Date.now() - startedAt < BOOT_TIMEOUT_MS) {
       if (token !== this.startToken) {
         return;
       }
-      const result: ProbeResult = await this.probe(serverUrl, readyLimit);
+      const result: ProbeResult = await this.probe(targetUrl, readyLimit);
       if (token !== this.startToken) {
         return;
       }
@@ -907,7 +957,7 @@ struct Index {
     }
     const nextUrl: string = customBaseUrl !== null
       ? customBaseUrl
-      : clearedEndpointTargetUrl(isLite);
+      : clearedEndpointTargetUrl(isLite, BackendManager.port);
     const nextCustom: boolean = customBaseUrl !== null;
     promptAction.showToast({
       message: this.res(customBaseUrl === null
@@ -945,6 +995,7 @@ struct Index {
     }
     this.serverUrl = nextUrl;
     this.customEndpoint = nextCustom;
+    this.currentMainFrameUrl = nextTrackedMainFrameUrl(this.currentMainFrameUrl, 'reset');
     this.controller = new webview.WebviewController();
     this.webInstanceKey += 1;
     this.serverReady = false;
@@ -1017,7 +1068,7 @@ struct Index {
     const delegate = new webview.WebDownloadDelegate();
     const context = getContext(this) as common.UIAbilityContext;
     delegate.onBeforeDownload((item: webview.WebDownloadItem) => {
-      const fileName: string = item.getSuggestedFileName() || 'luker-download';
+      const fileName: string = sanitizeDownloadFileName(item.getSuggestedFileName());
       // The download stays PENDING until start() is called, so it is safe to
       // await the picker first.
       this.pickSavePath(fileName).then((targetUri: string) => {
@@ -1205,7 +1256,7 @@ struct Index {
       String(event.isAlert), event.navigationPolicy, String(openExternally), route);
     if (route === LinkRoute.SystemBrowser) {
       event.handler.setWebController(null);
-      this.bridge.openExternalUrl(target);
+      openExternalUrlInSystemBrowser(target);
       return;
     }
     const popupController: webview.WebviewController = new webview.WebviewController();
@@ -1293,15 +1344,15 @@ struct Index {
             })
             .onLoadIntercept((event) => {
               const request = event.data;
-              if (!request.isMainFrame() || request.isRedirect()) {
+              if (!request.isMainFrame()) {
                 return false;
               }
               const target: string = request.getRequestUrl();
-              if (routeTopLevelNavigation(
+              if (!request.isRedirect() && routeTopLevelNavigation(
                 target, this.controller.getUrl(), originOf(this.serverUrl),
                 ExternalLinkSettings.isOpenExternally(),
               ) === LinkRoute.SystemBrowser) {
-                this.bridge.openExternalUrl(target);
+                openExternalUrlInSystemBrowser(target);
                 return true;
               }
               return false;
@@ -1320,7 +1371,12 @@ struct Index {
             // A reload or renderer exit drops the page's generation state and
             // leaves any popup on top of a page that no longer opened it, so the
             // native flags must not outlive it.
-            .onPageBegin(() => {
+            .onPageBegin((event) => {
+              this.currentMainFrameUrl = nextTrackedMainFrameUrl(
+                this.currentMainFrameUrl,
+                'page_begin',
+                event ? event.url : '',
+              );
               this.closePopupDialog();
               KeepAliveManager.setGenerationActive(false);
               this.endpointFailureShown = false;
@@ -1369,13 +1425,19 @@ struct Index {
             .onPageEnd((event) => {
               // A finished page proves the accepted credentials work; the next
               // navigation may reuse them without treating them as a failed attempt.
+              this.currentMainFrameUrl = nextTrackedMainFrameUrl(
+                this.currentMainFrameUrl,
+                'page_end',
+                event ? event.url : '',
+              );
               this.recentHttpAuthAttempts.clear();
               const pageOrigin: string = originOf(event ? event.url : '');
-              if (pageOrigin.length > 0 && pageOrigin === originOf(this.serverUrl)) {
+              if (isAllowedAppOrigin(pageOrigin, originOf(this.serverUrl))) {
                 this.reportPageTheme();
               }
             })
             .onRenderExited((event) => {
+              this.currentMainFrameUrl = nextTrackedMainFrameUrl(this.currentMainFrameUrl, 'reset');
               this.closePopupDialog();
               KeepAliveManager.setGenerationActive(false);
               SafeAreaManager.resetToNativeChrome();
@@ -1741,7 +1803,7 @@ struct EndpointDialog {
       this.error = this.res($r('app.string.endpoint_invalid_url').id);
       return;
     }
-    if (treatsLoopbackAsLocalRuntime(this.isLite) && isLocalBaseUrl(normalized)) {
+    if (treatsLoopbackAsLocalRuntime(this.isLite) && isLocalBaseUrl(normalized, BackendManager.port)) {
       if (this.onReset?.() === false) {
         return;
       }

@@ -3,9 +3,15 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { startBackend } from 'libnode_ctl.so';
+import { findAvailablePort, startBackend } from 'libnode_ctl.so';
+import { STORAGE_SERVER_URL } from './AppActions';
 import { AppConfig } from './AppConfig';
 import { BackendManager } from './BackendManager';
+import {
+  DEFAULT_LOCAL_PORT,
+  localBaseUrlForPort,
+  MAX_LOCAL_PORT_PROBE_ATTEMPTS,
+} from './EndpointUrl';
 import {
   assembleEntryParams,
   formatSystemProxyEnv,
@@ -16,7 +22,6 @@ import {
 
 const TAG: string = 'luker.boot';
 const DOMAIN: number = 0xE1EC;
-const BACKEND_PORT: number = 8000;
 const EL2_APP_FILES: string = '/data/storage/el2/base/files';
 const DATA_SUBDIR: string = 'luker-data';
 const SYSTEM_PROXY_STATE_FILE: string = 'system-proxy.json';
@@ -281,11 +286,30 @@ function prepareCompileCacheDir(context: common.Context, scriptPath: string): st
   }
 }
 
+export function selectLocalBackendPort(): number {
+  if (BackendManager.portSelected && BackendManager.inProcess) {
+    return BackendManager.port;
+  }
+  const selected: number = findAvailablePort(DEFAULT_LOCAL_PORT, MAX_LOCAL_PORT_PROBE_ATTEMPTS);
+  const maxPort: number = DEFAULT_LOCAL_PORT + MAX_LOCAL_PORT_PROBE_ATTEMPTS - 1;
+  if (selected < DEFAULT_LOCAL_PORT || selected > maxPort) {
+    throw new Error(`No available local port in ${DEFAULT_LOCAL_PORT}..${maxPort}`);
+  }
+  BackendManager.port = selected;
+  BackendManager.portSelected = true;
+  if (AppConfig.usesLocalRuntime()) {
+    AppStorage.setOrCreate(STORAGE_SERVER_URL, localBaseUrlForPort(selected));
+  }
+  hilog.info(DOMAIN, TAG, 'selected local backend port: %{public}d', selected);
+  return selected;
+}
+
 export function buildEntryParams(
   context: common.Context,
   systemProxy?: SystemProxyEnv,
   systemProxyFile?: string,
-  resolvedDataDir?: string
+  resolvedDataDir?: string,
+  port?: number
 ): string {
   const dataDir: string = resolvedDataDir !== undefined && resolvedDataDir.length > 0
     ? resolvedDataDir
@@ -293,10 +317,11 @@ export function buildEntryParams(
   BackendManager.dataDir = dataDir;
   const scriptPath: string = resolveScriptPath(context.bundleCodeDir);
   const compileCacheDir: string | undefined = prepareCompileCacheDir(context, scriptPath);
+  const resolvedPort: number = port !== undefined ? port : BackendManager.port;
   const entryParams: string = assembleEntryParams(
     dataDir,
     scriptPath,
-    BACKEND_PORT,
+    resolvedPort,
     systemProxy,
     compileCacheDir,
     systemProxyFile
@@ -314,22 +339,29 @@ export async function launchInProcessEarly(context: common.Context): Promise<boo
     return BackendManager.inProcess;
   }
   BackendManager.launchAttempted = true;
+  BackendManager.lastLaunchError = '';
   try {
+    const port: number = selectLocalBackendPort();
     const dataDir: string = pickDataDir(context);
     BackendManager.dataDir = dataDir;
     const proxyStatePath: string = pickSystemProxyStatePath(context, dataDir);
     await startSystemProxyMonitoring(proxyStatePath);
     hilog.info(DOMAIN, TAG, 'forwarding live system HTTP proxy state file: %{public}s', proxyStatePath);
-    const entryParams: string = buildEntryParams(context, undefined, proxyStatePath, dataDir);
+    const entryParams: string = buildEntryParams(context, undefined, proxyStatePath, dataDir, port);
     const rc: string = startBackend(entryParams);
-    hilog.info(DOMAIN, TAG, 'startBackend -> %{public}s', rc);
+    hilog.info(DOMAIN, TAG, 'startBackend(port=%{public}d) -> %{public}s', port, rc);
     if (rc.startsWith('err:')) {
+      BackendManager.lastLaunchError = rc;
+      BackendManager.resetLaunchState();
       return false;
     }
     BackendManager.setInProcess();
     return true;
   } catch (e) {
-    hilog.error(DOMAIN, TAG, 'startBackend threw: %{public}s', JSON.stringify(e));
+    const detail: string = e instanceof Error ? e.message : String(e);
+    BackendManager.lastLaunchError = `failed:${detail}`;
+    BackendManager.resetLaunchState();
+    hilog.error(DOMAIN, TAG, 'startBackend threw: %{public}s', detail);
     return false;
   }
 }

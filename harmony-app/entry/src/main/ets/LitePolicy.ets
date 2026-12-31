@@ -1,4 +1,4 @@
-import { resolveBaseUrl } from './EndpointUrl';
+import { DEFAULT_LOCAL_PORT, resolveBaseUrl } from './EndpointUrl';
 
 const DEFAULT_BUNDLE_SCOPE: string = 'com.luker.hmos';
 
@@ -31,8 +31,8 @@ export function treatsLoopbackAsLocalRuntime(isLite: boolean): boolean {
   return !isLite;
 }
 
-export function clearedEndpointTargetUrl(isLite: boolean): string {
-  return resolveBaseUrl(null, isLite);
+export function clearedEndpointTargetUrl(isLite: boolean, localPort: number = DEFAULT_LOCAL_PORT): string {
+  return resolveBaseUrl(null, isLite, localPort);
 }
 
 function scopeForBundle(bundleName: string): string {

@@ -256,9 +256,34 @@ function formatElapsed(ms: number): string {
 }
 
 /**
+ * Opens an external `http(s)` URL in the system browser directly from native
+ * navigation callbacks without going through the JS bridge origin gate.
+ */
+export function openExternalUrlInSystemBrowser(url: string): void {
+  const lowerUrl: string = url.toLowerCase();
+  if (!lowerUrl.startsWith('http://') && !lowerUrl.startsWith('https://')) {
+    return;
+  }
+  const want: Want = {
+    action: 'ohos.want.action.viewData',
+    uri: url,
+  };
+  KeepAliveManager.getAbilityContext().startAbility(want).catch((err: BusinessError) => {
+    hilog.error(DOMAIN, TAG, 'openExternalUrl failed: %{public}d %{public}s', err.code, err.message);
+  });
+}
+
+/**
  * Object exposed to the page as `window.LukerHarmony`.
+ *
+ * Public presentation methods (`setImmersiveModeEnabled`,
+ * `setPageBackgroundColor`, `setSystemBarsColor`) remain accessible so
+ * embedded HTML fullscreen and theming continue to work. All privileged
+ * methods require `onAuthorizePrivilegedCall` to verify the active page
+ * origin matches the configured app origin.
  */
 export class LukerHarmonyBridge {
+  onAuthorizePrivilegedCall: (() => boolean) | null = null;
   onOpenEndpointSettings: (() => void) | null = null;
   onReloadWebView: (() => void) | null = null;
   onGetEndpoint: (() => BridgeEndpointInfo) | null = null;
@@ -270,7 +295,22 @@ export class LukerHarmonyBridge {
   onConsumePendingRendererExit: (() => string) | null = null;
   onExportDiagnosticsBundle: (() => void) | null = null;
 
+  private isPrivilegedCallAuthorized(method: string): boolean {
+    if (this.onAuthorizePrivilegedCall === null) {
+      hilog.warn(DOMAIN, TAG, 'blocked privileged bridge call %{public}s: authorizer not attached', method);
+      return false;
+    }
+    const allowed: boolean = this.onAuthorizePrivilegedCall();
+    if (!allowed) {
+      hilog.warn(DOMAIN, TAG, 'blocked privileged bridge call %{public}s: origin mismatch', method);
+    }
+    return allowed;
+  }
+
   setGenerationActive(active: boolean): void {
+    if (!this.isPrivilegedCallAuthorized('setGenerationActive')) {
+      return;
+    }
     KeepAliveManager.setGenerationActive(active === true);
   }
 
@@ -292,32 +332,37 @@ export class LukerHarmonyBridge {
   }
 
   setOpenExternalLinksInBrowser(enabled: boolean): void {
+    if (!this.isPrivilegedCallAuthorized('setOpenExternalLinksInBrowser')) {
+      return;
+    }
     ExternalLinkSettings.setOpenExternally(enabled === true);
   }
 
   openExternalUrl(url: string): void {
-    const lowerUrl: string = url.toLowerCase();
-    if (!lowerUrl.startsWith('http://') && !lowerUrl.startsWith('https://')) {
+    if (!this.isPrivilegedCallAuthorized('openExternalUrl')) {
       return;
     }
-    const want: Want = {
-      action: 'ohos.want.action.viewData',
-      uri: url,
-    };
-    KeepAliveManager.getAbilityContext().startAbility(want).catch((err: BusinessError) => {
-      hilog.error(DOMAIN, TAG, 'openExternalUrl failed: %{public}d %{public}s', err.code, err.message);
-    });
+    openExternalUrlInSystemBrowser(url);
   }
 
   openEndpointSettings(): void {
+    if (!this.isPrivilegedCallAuthorized('openEndpointSettings')) {
+      return;
+    }
     this.onOpenEndpointSettings?.();
   }
 
   reloadWebView(): void {
+    if (!this.isPrivilegedCallAuthorized('reloadWebView')) {
+      return;
+    }
     this.onReloadWebView?.();
   }
 
-  getEndpoint(): BridgeEndpointInfo {
+  getEndpoint(): BridgeEndpointInfo | null {
+    if (!this.isPrivilegedCallAuthorized('getEndpoint')) {
+      return null;
+    }
     if (this.onGetEndpoint !== null) {
       return this.onGetEndpoint();
     }
@@ -329,6 +374,9 @@ export class LukerHarmonyBridge {
   }
 
   writeStartupDiagnostics(json: string): void {
+    if (!this.isPrivilegedCallAuthorized('writeStartupDiagnostics')) {
+      return;
+    }
     try {
       const filesDir: string = KeepAliveManager.getAbilityContext().filesDir;
       persistStartupDiagnostics(filesDir, String(json ?? ''));
@@ -338,30 +386,51 @@ export class LukerHarmonyBridge {
   }
 
   captureHeapSnapshot(): boolean {
+    if (!this.isPrivilegedCallAuthorized('captureHeapSnapshot')) {
+      return false;
+    }
     return this.onCaptureHeapSnapshot !== null ? this.onCaptureHeapSnapshot() : false;
   }
 
   startPerformanceTrace(): boolean {
+    if (!this.isPrivilegedCallAuthorized('startPerformanceTrace')) {
+      return false;
+    }
     return this.onStartPerformanceTrace !== null ? this.onStartPerformanceTrace() : false;
   }
 
   stopPerformanceTrace(): boolean {
+    if (!this.isPrivilegedCallAuthorized('stopPerformanceTrace')) {
+      return false;
+    }
     return this.onStopPerformanceTrace !== null ? this.onStopPerformanceTrace() : false;
   }
 
   isPerformanceTraceRecording(): boolean {
+    if (!this.isPrivilegedCallAuthorized('isPerformanceTraceRecording')) {
+      return false;
+    }
     return this.onIsPerformanceTraceRecording !== null ? this.onIsPerformanceTraceRecording() : false;
   }
 
   getNativeHealthSnapshot(): string {
+    if (!this.isPrivilegedCallAuthorized('getNativeHealthSnapshot')) {
+      return '';
+    }
     return this.onGetNativeHealthSnapshot !== null ? this.onGetNativeHealthSnapshot() : '';
   }
 
   consumePendingRendererExit(): string {
+    if (!this.isPrivilegedCallAuthorized('consumePendingRendererExit')) {
+      return '';
+    }
     return this.onConsumePendingRendererExit !== null ? this.onConsumePendingRendererExit() : '';
   }
 
   exportDiagnosticsBundle(): void {
+    if (!this.isPrivilegedCallAuthorized('exportDiagnosticsBundle')) {
+      return;
+    }
     this.onExportDiagnosticsBundle?.();
   }
 }

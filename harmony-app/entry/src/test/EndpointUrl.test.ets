@@ -2,6 +2,7 @@ import { describe, it, expect } from '@ohos/hypium';
 import {
   DEFAULT_LOCAL_BASE_URL,
   isLocalBaseUrl,
+  localBaseUrlForPort,
   normalizeCustomBaseUrl,
   resolveBaseUrl,
 } from '../main/ets/EndpointUrl';
@@ -88,6 +89,16 @@ export default function endpointUrlTest(): void {
       expect(resolveBaseUrl('', true)).assertEqual('');
       expect(resolveBaseUrl('   ', true)).assertEqual('');
       expect(resolveBaseUrl('http://127.0.0.1:8000', true)).assertEqual('http://127.0.0.1:8000');
+    });
+
+    it('resolves and recognises dynamic local backend ports in 8000..8049', 0, () => {
+      expect(localBaseUrlForPort(8007)).assertEqual('http://127.0.0.1:8007');
+      expect(resolveBaseUrl(null, false, 8007)).assertEqual('http://127.0.0.1:8007');
+      expect(resolveBaseUrl(null, true, 8007)).assertEqual('');
+      expect(isLocalBaseUrl('http://127.0.0.1:8007', 8007)).assertTrue();
+      expect(isLocalBaseUrl('http://localhost:8007', 8007)).assertTrue();
+      expect(isLocalBaseUrl('http://127.0.0.1:8000', 8007)).assertTrue();
+      expect(isLocalBaseUrl('http://127.0.0.1:8008', 8007)).assertFalse();
     });
   });
 }

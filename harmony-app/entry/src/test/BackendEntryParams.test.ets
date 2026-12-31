@@ -76,5 +76,28 @@ export default function backendEntryParamsTest(): void {
       expect(params.includes('LUKER_SYSTEM_PROXY_URL=')).assertFalse();
       expect(params.split('\n').length).assertEqual(4);
     });
+
+    it('drops proxy exclusion entries containing newlines, control characters, or internal whitespace', 0, () => {
+      const proxy: SystemProxyEnv | undefined = formatSystemProxyEnv('127.0.0.1', 7890, [
+        'localhost',
+        'evil\nNODE_OPTIONS=--eval=1',
+        'bad\r\nLD_PRELOAD=/tmp/x.so',
+        'has space',
+        'ctrl\u0007host',
+        '*.ok.local',
+      ]);
+      expect(proxy !== undefined).assertTrue();
+      expect(proxy?.bypass.join(',')).assertEqual('localhost,*.ok.local');
+
+      // Defense-in-depth inside assembleEntryParams even when callers bypass formatSystemProxyEnv.
+      const crafted: SystemProxyEnv = {
+        url: 'http://127.0.0.1:7890',
+        bypass: ['localhost', 'injected\nEVIL=1', 'also\rbad'],
+      };
+      const params: string = assembleEntryParams('/data/x', '/bootstrap.js', 8000, crafted);
+      expect(params.includes('EVIL=1')).assertFalse();
+      expect(params.includes('LUKER_SYSTEM_PROXY_BYPASS=localhost')).assertTrue();
+      expect(params.split('\n').length).assertEqual(5);
+    });
   });
 }

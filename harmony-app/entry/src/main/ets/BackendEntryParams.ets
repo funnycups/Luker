@@ -8,6 +8,16 @@ export interface SystemProxyStatePayload {
   bypass: string[];
 }
 
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasControlOrWhitespace(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code: number = text.charCodeAt(i);
@@ -42,10 +52,13 @@ export function formatSystemProxyEnv(
   const bypass: string[] = [];
   for (let i = 0; i < exclusionList.length; i++) {
     const raw: string = exclusionList[i];
+    if (hasControlChar(raw)) {
+      continue;
+    }
     const parts: string[] = raw.split(/[,;|]/);
     for (let j = 0; j < parts.length; j++) {
       const item: string = parts[j].trim();
-      if (item.length > 0 && !bypass.includes(item)) {
+      if (item.length > 0 && !hasControlOrWhitespace(item) && !bypass.includes(item)) {
         bypass.push(item);
       }
     }
@@ -105,10 +118,21 @@ export function assembleEntryParams(
   const trimmedProxyFile: string = systemProxyFile !== undefined ? systemProxyFile.trim() : '';
   if (trimmedProxyFile.length > 0) {
     lines.push(`LUKER_SYSTEM_PROXY_FILE=${trimmedProxyFile}`);
-  } else if (systemProxy !== undefined && systemProxy.url.length > 0) {
+  } else if (
+    systemProxy !== undefined
+    && systemProxy.url.length > 0
+    && !hasControlOrWhitespace(systemProxy.url)
+  ) {
     lines.push(`LUKER_SYSTEM_PROXY_URL=${systemProxy.url}`);
-    if (systemProxy.bypass.length > 0) {
-      lines.push(`LUKER_SYSTEM_PROXY_BYPASS=${systemProxy.bypass.join(',')}`);
+    const safeBypass: string[] = [];
+    for (let i = 0; i < systemProxy.bypass.length; i++) {
+      const item: string = systemProxy.bypass[i].trim();
+      if (item.length > 0 && !hasControlOrWhitespace(item) && !safeBypass.includes(item)) {
+        safeBypass.push(item);
+      }
+    }
+    if (safeBypass.length > 0) {
+      lines.push(`LUKER_SYSTEM_PROXY_BYPASS=${safeBypass.join(',')}`);
     }
   }
   const trimmedCacheDir: string = compileCacheDir !== undefined ? compileCacheDir.trim() : '';

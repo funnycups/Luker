@@ -11,6 +11,11 @@ import { readAll, StoredReport } from './CrashReportStore';
 import { readStartupDiagnostics, STARTUP_DIAGNOSTICS_FILE } from './StartupDiagnosticsStore';
 import { AppConfig } from '../AppConfig';
 import { BackendManager } from '../BackendManager';
+import {
+  DIAGNOSTICS_ZIP_RETENTION_COUNT,
+  DiagnosticZipEntry,
+  selectDiagnosticZipsToPrune,
+} from '../BridgeSecurityPolicy';
 import { originOf } from '../ExternalLinkPolicy';
 import { flavorName, formatDiagnosticsEndpoint } from '../LitePolicy';
 
@@ -140,6 +145,41 @@ function buildSummary(filesDir: string): string {
   return lines.join('\n');
 }
 
+function pruneOldDiagnosticZips(cacheDir: string, protectedZipName: string): void {
+  let names: string[] = [];
+  try {
+    names = fs.listFileSync(cacheDir);
+  } catch {
+    return;
+  }
+  const entries: Array<DiagnosticZipEntry> = [];
+  for (let i = 0; i < names.length; i++) {
+    const name: string = names[i];
+    if (!name.startsWith('luker-diagnostics-') || !name.endsWith('.zip')) {
+      continue;
+    }
+    let mtime: number = 0;
+    try {
+      mtime = fs.statSync(cacheDir + '/' + name).mtime;
+    } catch {
+      continue;
+    }
+    entries.push({ name: name, mtime: mtime });
+  }
+  const stale: Array<string> = selectDiagnosticZipsToPrune(
+    entries,
+    DIAGNOSTICS_ZIP_RETENTION_COUNT,
+    protectedZipName,
+  );
+  for (let i = 0; i < stale.length; i++) {
+    try {
+      fs.unlinkSync(cacheDir + '/' + stale[i]);
+    } catch {
+      // ignore already removed file
+    }
+  }
+}
+
 export async function exportTo(context: common.UIAbilityContext): Promise<string> {
   const isLite: boolean = AppConfig.isLiteBuild();
   const filesDir: string = context.filesDir;
@@ -181,12 +221,14 @@ export async function exportTo(context: common.UIAbilityContext): Promise<string
   clearDirFiles(staging + '/traces');
   copyNewestTrace(filesDir + '/cdp', staging + '/traces');
 
-  const zipPath: string = context.cacheDir + '/luker-diagnostics-' + Date.now() + '.zip';
+  const zipName: string = 'luker-diagnostics-' + Date.now() + '.zip';
+  const zipPath: string = context.cacheDir + '/' + zipName;
   await zlib.compressFile(staging, zipPath, {
     level: zlib.CompressLevel.COMPRESS_LEVEL_DEFAULT_COMPRESSION,
     memLevel: zlib.MemLevel.MEM_LEVEL_DEFAULT,
     strategy: zlib.CompressStrategy.COMPRESS_STRATEGY_DEFAULT_STRATEGY
   });
+  pruneOldDiagnosticZips(context.cacheDir, zipName);
 
   const record: systemShare.SharedRecord = {
     utd: utd.UniformDataType.ARCHIVE,

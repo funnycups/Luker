@@ -2,6 +2,7 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import BuildProfile from 'BuildProfile';
+import { BackendManager } from './BackendManager';
 import { isLocalBaseUrl, normalizeCustomBaseUrl, resolveBaseUrl } from './EndpointUrl';
 import { treatsLoopbackAsLocalRuntime } from './LitePolicy';
 
@@ -73,14 +74,14 @@ export class AppConfig {
       hilog.error(DOMAIN, TAG, 'invalid custom_base_url: %{public}s', raw);
       return null;
     }
-    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized)) {
+    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized, BackendManager.port)) {
       return null;
     }
     return normalized;
   }
 
   static resolveBaseUrl(): string {
-    return resolveBaseUrl(AppConfig.customBaseUrl(), AppConfig.isLiteBuild());
+    return resolveBaseUrl(AppConfig.customBaseUrl(), AppConfig.isLiteBuild(), BackendManager.port);
   }
 
   static usesCustomEndpoint(): boolean {
@@ -92,7 +93,7 @@ export class AppConfig {
     if (normalized === null) {
       throw new Error('invalid custom endpoint: ' + url);
     }
-    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized)) {
+    if (treatsLoopbackAsLocalRuntime(AppConfig.isLiteBuild()) && isLocalBaseUrl(normalized, BackendManager.port)) {
       AppConfig.resetCustomBaseUrl();
       return;
     }
