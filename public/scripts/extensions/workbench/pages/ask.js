@@ -28,6 +28,7 @@ import {
     extractAskProcessRounds,
     fetchAiVfsTurnSummary,
     formatAskTurnCopyText,
+    hasAskTurnCopyText,
     readLabel,
     readsSummary,
     revertAiVfsTurn,
@@ -188,6 +189,10 @@ function mergeTurnWithCheckpoints(baseTurns, {
     return next;
 }
 
+// Structural pagination batch sizes for incremental Ask turn mounting; earlier turns mount on demand with zero truncation.
+const INITIAL_VISIBLE_ENTRIES = 24;
+const EARLIER_ENTRIES_STEP = 24;
+
 function countProcessTools(rounds) {
     let count = 0;
     for (const r of rounds) {
@@ -196,19 +201,89 @@ function countProcessTools(rounds) {
     return count;
 }
 
+function summarizeChangesSig(changes) {
+    if (!Array.isArray(changes) || changes.length === 0) return '';
+    return changes
+        .map(c => `${c?.action || ''}:${c?.resourceId || ''}:${c?.path || ''}:${c?.label || ''}:${String(c?.unifiedDiff || '').length}`)
+        .join('|');
+}
+
+function classifyDiffLineClass(line) {
+    if (line.startsWith('+++') || line.startsWith('---')) return 'wb-diff-line is-file';
+    if (line.startsWith('@@')) return 'wb-diff-line is-hunk';
+    if (line.startsWith('+')) return 'wb-diff-line is-add';
+    if (line.startsWith('-')) return 'wb-diff-line is-del';
+    return 'wb-diff-line';
+}
+
 function renderUnifiedDiffPre(diffText) {
     const pre = h('pre', { class: 'wb-diff-pre' });
-    const lines = String(diffText || '').split('\n');
+    const raw = String(diffText || '');
+    if (!raw) return pre;
+    const lines = raw.split('\n');
+    const doc = pre.ownerDocument || document;
+    const frag = doc.createDocumentFragment();
+    let runCls = '';
+    let runLines = [];
+    const flushRun = (hasMore) => {
+        if (!runLines.length) return;
+        const text = hasMore ? `${runLines.join('\n')}\n` : runLines.join('\n');
+        frag.appendChild(h('span', { class: runCls, text }));
+        runLines = [];
+    };
     for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
-        let cls = 'wb-diff-line';
-        if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-file';
-        else if (line.startsWith('@@')) cls += ' is-hunk';
-        else if (line.startsWith('+')) cls += ' is-add';
-        else if (line.startsWith('-')) cls += ' is-del';
-        pre.appendChild(h('span', { class: cls, text: `${line}${i < lines.length - 1 ? '\n' : ''}` }));
+        const cls = classifyDiffLineClass(line);
+        if (runLines.length > 0 && cls !== runCls) {
+            flushRun(true);
+        }
+        runCls = cls;
+        runLines.push(line);
     }
+    flushRun(false);
+    pre.appendChild(frag);
     return pre;
+}
+
+/**
+ * Builds a `<details>` element that skips creating its body DOM subtree while
+ * collapsed, mounts synchronously on summary activation before opening, and
+ * unmounts on collapse so closed tool traces and diffs carry zero layout cost.
+ */
+function createLazyDetails({ className = '', summaryNode, buildContent, initialOpen = false }) {
+    const detailsEl = h('details', { class: className }, summaryNode);
+    let contentNode = null;
+    const ensureMounted = () => {
+        if (contentNode) return;
+        const built = buildContent();
+        if (!built) return;
+        contentNode = built;
+        detailsEl.appendChild(contentNode);
+    };
+    const unmount = () => {
+        if (!contentNode) return;
+        contentNode.remove();
+        contentNode = null;
+    };
+    summaryNode?.addEventListener?.('click', (ev) => {
+        if (ev?.defaultPrevented || detailsEl.open) return;
+        ensureMounted();
+        queueMicrotask(() => {
+            if (!detailsEl.open) unmount();
+        });
+    });
+    detailsEl.addEventListener('toggle', () => {
+        if (detailsEl.open) {
+            ensureMounted();
+        } else {
+            unmount();
+        }
+    });
+    if (initialOpen) {
+        ensureMounted();
+        detailsEl.open = true;
+    }
+    return detailsEl;
 }
 
 function formatChangeLine(change) {
@@ -334,8 +409,17 @@ export function createAskPage(app) {
     let renderedForkedFrom = '';
     let emptyNode = null;
     let forkNoteNode = null;
+    let earlierBarNode = null;
+    let renderedHiddenCount = 0;
+    let quotaSessionId = '';
+    let visibleEntryQuota = INITIAL_VISIBLE_ENTRIES;
+    let lastTotalEntries = 0;
     let renderedTurns = [];
     let liveState = null;
+    let cachedStatsKey = '';
+    let cachedStatsSessionRef = null;
+    let cachedStatsLastTurnRef = null;
+    let cachedStatsValue = null;
     const diffCardErrors = new Map();
 
     const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -492,35 +576,71 @@ export function createAskPage(app) {
         const budget = getBudgetConfig();
         const threshold = computeCompactionThreshold(budget);
         const turns = session?.turns || [];
+        const lastTurnRef = turns.length > 0 ? turns[turns.length - 1] : null;
         const activeRun = session?.id ? activeRunForSession(session.id) : null;
+        const busy = currentBusy();
+        const liveEst = activeRun && activeRun.estimatedTokens > 0 ? activeRun.estimatedTokens : 0;
+        const statsKey = `${session?.id || ''}:${turns.length}:${threshold}:${liveEst}:${busy ? 1 : 0}`;
+        if (
+            cachedStatsValue
+            && cachedStatsKey === statsKey
+            && cachedStatsSessionRef === session
+            && cachedStatsLastTurnRef === lastTurnRef
+        ) {
+            return cachedStatsValue;
+        }
+
         let usedTokens = 0;
-        if (activeRun && activeRun.estimatedTokens > 0) {
-            usedTokens = activeRun.estimatedTokens;
+        let historyMsgs = null;
+        const getReadOnlyHistory = () => {
+            if (!historyMsgs) {
+                historyMsgs = buildAskHistory(turns, { cloneMessages: false });
+            }
+            return historyMsgs;
+        };
+
+        if (liveEst > 0) {
+            usedTokens = liveEst;
         } else if (turns.length > 0) {
-            const historyMsgs = buildAskHistory(turns);
-            const lastAi = [...turns].reverse().find(t => t?.role === 'ai' && !t.error);
-            const lastIdx = lastAi ? turns.lastIndexOf(lastAi) : -1;
-            const lastCompactIdx = turns.reduce((acc, t, idx) => (t?.role === 'compaction' ? idx : acc), -1);
-            if (lastAi && lastIdx > lastCompactIdx && lastAi.usage) {
+            let lastAi = null;
+            let lastAiIdx = -1;
+            let lastCompactIdx = -1;
+            for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+                const item = turns[idx];
+                if (lastCompactIdx < 0 && item?.role === 'compaction') {
+                    lastCompactIdx = idx;
+                }
+                if (!lastAi && item?.role === 'ai' && !item.error) {
+                    lastAi = item;
+                    lastAiIdx = idx;
+                }
+                if (lastAi && lastCompactIdx >= 0) break;
+            }
+            if (lastAi && lastAiIdx > lastCompactIdx && lastAi.usage) {
                 const p = Number(lastAi.usage.prompt_tokens) || 0;
                 const c = Number(lastAi.usage.completion_tokens) || 0;
                 if (p + c > 0) usedTokens = p + c;
             }
             if (!usedTokens) {
-                usedTokens = estimateMessageTokens(historyMsgs);
+                usedTokens = estimateMessageTokens(getReadOnlyHistory());
             }
         }
         // downstream-limit(ui-layout): context-usage ring percentage display spans 0-100 percent of threshold
         const pct = threshold > 0 ? Math.min(100, Math.round((usedTokens / threshold) * 100)) : 0;
         const { userIndices, standaloneAiIndices } = findCompactableUserTurnIndices(turns);
-        const canCompact = !currentBusy()
+        const canCompact = !busy
             && Boolean(session?.id)
             && (
                 userIndices.length >= 2
-                || (userIndices.length === 1 && groupExchangeBlocks(buildAskHistory(turns)).length >= 2)
-                || (standaloneAiIndices.length >= 1 && buildAskHistory(turns).length > 0)
+                || (userIndices.length === 1 && groupExchangeBlocks(getReadOnlyHistory()).length >= 2)
+                || (standaloneAiIndices.length >= 1 && getReadOnlyHistory().length > 0)
             );
-        return { usedTokens, threshold, pct, canCompact };
+        const computed = { usedTokens, threshold, pct, canCompact };
+        cachedStatsKey = statsKey;
+        cachedStatsSessionRef = session;
+        cachedStatsLastTurnRef = lastTurnRef;
+        cachedStatsValue = computed;
+        return computed;
     }
 
     function grow() {
@@ -1105,20 +1225,24 @@ export function createAskPage(app) {
             i18n('Undone'),
             i18n('Stop answering'),
             i18n('Ask whatever you want to know'),
+            i18n('Show ${0} earlier messages'),
+            i18n('Show ${0} earlier messages · ${1} remaining'),
+            i18n('Show all'),
         ].join('\0');
     }
 
-    function turnContentSignature(t, index) {
+    function turnContentSignature(t, index, rounds = null) {
         if (t?.role === 'compaction') {
             return `compaction:${index}:${t.at || ''}:${Number(t.beforeTokens) || 0}:${Number(t.afterTokens) || 0}:${String(t.summaryText || '')}`;
         }
         if (t?.role === 'user') {
             return `user:${index}:${t.at || ''}:${String(t.text || '')}:${JSON.stringify(t.attachments || [])}`;
         }
-        const rounds = extractAskProcessRounds(t);
-        const roundsSig = rounds.map(r => `${r.text.length}:${r.text}:${r.tools.length}:${r.interrupted ? 1 : 0}`).join('|');
+        const resolvedRounds = Array.isArray(rounds) ? rounds : extractAskProcessRounds(t);
+        const roundsSig = resolvedRounds.map(r => `${r.text.length}:${r.tools.length}:${r.interrupted ? 1 : 0}`).join('|');
         const traceLen = Array.isArray(t?.toolMessages) ? t.toolMessages.length : 0;
-        return `ai:${index}:${String(t?.turnId || '')}:${String(t?.status || '')}:${String(t?.historyId || '')}:${t?.at || ''}:${String(t?.error || '')}:${aiDisplayText(t)}:${String(t?.partialAnswer || '')}:${readsSummary(t?.reads)}:${traceLen}:${roundsSig}:${JSON.stringify(t?.requestIds || [])}:${JSON.stringify(t?.changes || [])}`;
+        const reqSig = Array.isArray(t?.requestIds) ? t.requestIds.join(',') : '';
+        return `ai:${index}:${String(t?.turnId || '')}:${String(t?.status || '')}:${String(t?.historyId || '')}:${t?.at || ''}:${t?.updatedAt || ''}:${String(t?.error || '')}:${aiDisplayText(t)}:${String(t?.partialAnswer || '')}:${readsSummary(t?.reads)}:${traceLen}:${roundsSig}:${reqSig}:${summarizeChangesSig(t?.changes)}`;
     }
 
     function syncActionButtonsDisabled(actsNode, busy) {
@@ -1165,11 +1289,62 @@ export function createAskPage(app) {
         clear(body);
         emptyNode = null;
         forkNoteNode = null;
+        earlierBarNode = null;
+        renderedHiddenCount = 0;
         renderedTurns = [];
         liveState = null;
         renderedSessionId = '';
         renderedLocaleSig = '';
         renderedForkedFrom = '';
+    }
+
+    function expandEarlierTurns(count) {
+        const anchorNode = renderedTurns[0]?.node || null;
+        const prevAnchorOffset = anchorNode ? anchorNode.offsetTop - body.scrollTop : 0;
+        visibleEntryQuota += count;
+        paintBody({ scroll: 'preserve' });
+        if (anchorNode && anchorNode.isConnected) {
+            body.scrollTop = Math.max(0, anchorNode.offsetTop - prevAnchorOffset);
+        }
+    }
+
+    function renderEarlierBar(hiddenCount) {
+        const stepCount = hiddenCount > EARLIER_ENTRIES_STEP ? EARLIER_ENTRIES_STEP : hiddenCount;
+        const hasMoreAfterStep = hiddenCount > stepCount;
+        const stepLabel = hasMoreAfterStep
+            ? i18nFormat('Show ${0} earlier messages · ${1} remaining', stepCount, hiddenCount)
+            : i18nFormat('Show ${0} earlier messages', hiddenCount);
+        const stepBtn = button(stepLabel, () => expandEarlierTurns(stepCount), {
+            ghost: true,
+            small: true,
+            className: 'wb-earlier-btn',
+            autoLock: false,
+        });
+        stepBtn.dataset.wbAskLoadEarlier = 'step';
+        const showAllBtn = hasMoreAfterStep
+            ? button(i18n('Show all'), () => expandEarlierTurns(hiddenCount), {
+                ghost: true,
+                small: true,
+                className: 'wb-earlier-all-btn',
+                autoLock: false,
+            })
+            : null;
+        if (showAllBtn) showAllBtn.dataset.wbAskLoadEarlier = 'all';
+        return h('div', { class: 'wb-earlier-bar', dataset: { hiddenTurns: String(hiddenCount) } }, stepBtn, showAllBtn);
+    }
+
+    function createLazyLegacyHistoryLookup() {
+        let map = null;
+        return (id) => {
+            if (!id || !app.history?.list) return null;
+            if (!map) {
+                map = new Map();
+                for (const entry of app.history.list() || []) {
+                    if (entry?.id) map.set(entry.id, entry);
+                }
+            }
+            return map.get(id) || null;
+        };
     }
 
     function updateLiveStatus() {
@@ -1207,7 +1382,7 @@ export function createAskPage(app) {
         const nextLocaleSig = currentBodyLocaleSig();
         const nextForkedFrom = String(session?.forkedFrom || '');
 
-        const nextEntries = [];
+        const rawEntries = [];
         turns.forEach((t, i) => {
             if (t?.role === 'user' && isHiddenUserTurn(t)) return;
             if (
@@ -1219,18 +1394,42 @@ export function createAskPage(app) {
                 return;
             }
             const role = t?.role === 'compaction' ? 'compaction' : (t?.role === 'user' ? 'user' : 'ai');
-            const diffState = role === 'ai' ? getDiffCardState(t) : null;
-            nextEntries.push({
+            rawEntries.push({
                 turn: t,
                 index: i,
                 role,
-                contentSig: turnContentSignature(t, i),
-                diffSig: diffState ? diffState.sig : '',
                 isLast: i === turns.length - 1,
             });
         });
 
-        const wantEmpty = nextEntries.length === 0 && !busy;
+        if (quotaSessionId !== nextSessionId) {
+            quotaSessionId = nextSessionId;
+            visibleEntryQuota = INITIAL_VISIBLE_ENTRIES;
+            lastTotalEntries = rawEntries.length;
+        } else if (rawEntries.length > lastTotalEntries) {
+            visibleEntryQuota += (rawEntries.length - lastTotalEntries);
+            lastTotalEntries = rawEntries.length;
+        } else {
+            lastTotalEntries = rawEntries.length;
+        }
+
+        const hiddenCount = rawEntries.length > visibleEntryQuota
+            ? rawEntries.length - visibleEntryQuota
+            : 0;
+        const visibleRaw = hiddenCount > 0 ? rawEntries.slice(hiddenCount) : rawEntries;
+        const lookupLegacyHist = createLazyLegacyHistoryLookup();
+        const nextEntries = visibleRaw.map((raw) => {
+            const rounds = raw.role === 'ai' ? extractAskProcessRounds(raw.turn) : null;
+            const diffState = raw.role === 'ai' ? getDiffCardState(raw.turn, lookupLegacyHist) : null;
+            return {
+                ...raw,
+                rounds,
+                contentSig: turnContentSignature(raw.turn, raw.index, rounds),
+                diffSig: diffState ? diffState.sig : '',
+            };
+        });
+
+        const wantEmpty = rawEntries.length === 0 && !busy;
         const wantLive = busy && !compacting;
         const liveText = wantLive ? formatLiveStatusText(run?.steps || []) : '';
 
@@ -1258,7 +1457,7 @@ export function createAskPage(app) {
                 if (!forkNoteNode || !forkNoteNode.isConnected || !body.contains(forkNoteNode) || renderedForkedFrom !== nextForkedFrom) {
                     if (forkNoteNode) forkNoteNode.remove();
                     forkNoteNode = h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', nextForkedFrom) });
-                    const beforeNode = emptyNode || renderedTurns[0]?.node || liveState?.node || null;
+                    const beforeNode = emptyNode || earlierBarNode || renderedTurns[0]?.node || liveState?.node || null;
                     body.insertBefore(forkNoteNode, beforeNode);
                 }
             } else if (forkNoteNode) {
@@ -1266,105 +1465,153 @@ export function createAskPage(app) {
                 forkNoteNode = null;
             }
 
-            let matchLen = 0;
-            const maxLen = Math.min(renderedTurns.length, nextEntries.length);
-            while (
-                matchLen < maxLen
-                && renderedTurns[matchLen].node.isConnected
-                && body.contains(renderedTurns[matchLen].node)
-                && renderedTurns[matchLen].index === nextEntries[matchLen].index
-                && renderedTurns[matchLen].role === nextEntries[matchLen].role
-                && renderedTurns[matchLen].contentSig === nextEntries[matchLen].contentSig
-            ) {
-                matchLen += 1;
+            const existingByIndex = new Map();
+            for (const rec of renderedTurns) {
+                existingByIndex.set(rec.index, rec);
             }
-
-            for (let k = matchLen; k < renderedTurns.length; k += 1) {
-                renderedTurns[k].node.remove();
-            }
-            renderedTurns.length = matchLen;
-
-            for (let k = 0; k < matchLen; k += 1) {
-                const rec = renderedTurns[k];
-                const entry = nextEntries[k];
-                if (rec.role === 'user') {
-                    if (rec.busy !== busy) {
-                        syncActionButtonsDisabled(rec.actsNode, busy);
-                        rec.busy = busy;
-                    }
-                } else if (rec.role === 'ai') {
-                    if (rec.diffSig !== entry.diffSig) {
-                        const nextDiff = renderDiffCard(entry.turn);
-                        if (rec.diffNode && nextDiff) {
-                            rec.diffNode.replaceWith(nextDiff);
-                        } else if (rec.diffNode) {
-                            rec.diffNode.remove();
-                        } else if (nextDiff) {
-                            rec.node.insertBefore(nextDiff, rec.actsNode);
-                        }
-                        rec.diffNode = nextDiff;
-                        rec.diffSig = entry.diffSig;
-                    }
-                    if (rec.isLast !== entry.isLast) {
-                        const nextActs = buildAnswerActions(entry.turn, entry.index, busy, entry.isLast);
-                        rec.actsNode.replaceWith(nextActs);
-                        rec.actsNode = nextActs;
-                        rec.isLast = entry.isLast;
-                        rec.busy = busy;
-                    } else if (rec.busy !== busy) {
-                        syncActionButtonsDisabled(rec.actsNode, busy);
-                        rec.busy = busy;
-                    }
+            const nextIndexSet = new Set(nextEntries.map(e => e.index));
+            for (const rec of renderedTurns) {
+                if (!nextIndexSet.has(rec.index)) {
+                    rec.node.remove();
+                    existingByIndex.delete(rec.index);
                 }
             }
 
-            const insertBeforeNode = liveState?.node && liveState.node.isConnected && body.contains(liveState.node)
+            const liveAnchor = liveState?.node && liveState.node.isConnected && body.contains(liveState.node)
                 ? liveState.node
                 : null;
-            for (let k = matchLen; k < nextEntries.length; k += 1) {
+            const nextRendered = new Array(nextEntries.length);
+            let nextSiblingCursor = liveAnchor;
+
+            for (let k = nextEntries.length - 1; k >= 0; k -= 1) {
                 const entry = nextEntries[k];
-                let rec;
-                if (entry.role === 'compaction') {
-                    rec = {
-                        index: entry.index,
-                        role: entry.role,
-                        contentSig: entry.contentSig,
-                        diffSig: '',
-                        isLast: entry.isLast,
-                        busy,
-                        node: renderCompactionDivider(entry.turn),
-                        actsNode: null,
-                        diffNode: null,
-                    };
-                } else if (entry.role === 'user') {
-                    const built = userBlock(entry.turn, entry.index, busy);
-                    rec = {
-                        index: entry.index,
-                        role: entry.role,
-                        contentSig: entry.contentSig,
-                        diffSig: '',
-                        isLast: entry.isLast,
-                        busy,
-                        node: built.node,
-                        actsNode: built.actsNode,
-                        diffNode: null,
-                    };
+                const prevRec = existingByIndex.get(entry.index) || null;
+                let rec = null;
+
+                if (
+                    prevRec
+                    && prevRec.node.isConnected
+                    && body.contains(prevRec.node)
+                    && prevRec.role === entry.role
+                    && prevRec.contentSig === entry.contentSig
+                ) {
+                    rec = prevRec;
+                    if (rec.role === 'user') {
+                        if (rec.busy !== busy) {
+                            syncActionButtonsDisabled(rec.actsNode, busy);
+                            rec.busy = busy;
+                        }
+                    } else if (rec.role === 'ai') {
+                        if (rec.diffSig !== entry.diffSig) {
+                            const openIndices = collectOpenDiffItemIndices(rec.diffNode);
+                            const nextDiff = renderDiffCard(entry.turn, { lookupLegacyHist, openIndices });
+                            if (rec.diffNode && nextDiff) {
+                                rec.diffNode.replaceWith(nextDiff);
+                            } else if (rec.diffNode) {
+                                rec.diffNode.remove();
+                            } else if (nextDiff) {
+                                rec.node.insertBefore(nextDiff, rec.actsNode);
+                            }
+                            rec.diffNode = nextDiff;
+                            rec.diffSig = entry.diffSig;
+                        }
+                        if (rec.isLast !== entry.isLast) {
+                            const nextActs = buildAnswerActions(entry.turn, entry.index, busy, entry.isLast);
+                            rec.actsNode.replaceWith(nextActs);
+                            rec.actsNode = nextActs;
+                            rec.isLast = entry.isLast;
+                            rec.busy = busy;
+                        } else if (rec.busy !== busy) {
+                            syncActionButtonsDisabled(rec.actsNode, busy);
+                            rec.busy = busy;
+                        }
+                    }
+                    if (rec.node.nextSibling !== nextSiblingCursor) {
+                        body.insertBefore(rec.node, nextSiblingCursor);
+                    }
                 } else {
-                    const built = answerBlock(entry.turn, entry.index, busy, entry.isLast);
-                    rec = {
-                        index: entry.index,
-                        role: entry.role,
-                        contentSig: entry.contentSig,
-                        diffSig: entry.diffSig,
-                        isLast: entry.isLast,
-                        busy,
-                        node: built.node,
-                        actsNode: built.actsNode,
-                        diffNode: built.diffNode,
-                    };
+                    if (prevRec) {
+                        prevRec.node.remove();
+                        existingByIndex.delete(entry.index);
+                    }
+                    if (entry.role === 'compaction') {
+                        rec = {
+                            index: entry.index,
+                            role: entry.role,
+                            contentSig: entry.contentSig,
+                            diffSig: '',
+                            isLast: entry.isLast,
+                            busy,
+                            node: renderCompactionDivider(entry.turn),
+                            actsNode: null,
+                            diffNode: null,
+                        };
+                    } else if (entry.role === 'user') {
+                        const built = userBlock(entry.turn, entry.index, busy);
+                        rec = {
+                            index: entry.index,
+                            role: entry.role,
+                            contentSig: entry.contentSig,
+                            diffSig: '',
+                            isLast: entry.isLast,
+                            busy,
+                            node: built.node,
+                            actsNode: built.actsNode,
+                            diffNode: null,
+                        };
+                    } else {
+                        const built = answerBlock(entry.turn, entry.index, busy, entry.isLast, {
+                            rounds: entry.rounds,
+                            lookupLegacyHist,
+                        });
+                        rec = {
+                            index: entry.index,
+                            role: entry.role,
+                            contentSig: entry.contentSig,
+                            diffSig: entry.diffSig,
+                            isLast: entry.isLast,
+                            busy,
+                            node: built.node,
+                            actsNode: built.actsNode,
+                            diffNode: built.diffNode,
+                        };
+                    }
+                    body.insertBefore(rec.node, nextSiblingCursor);
                 }
-                body.insertBefore(rec.node, insertBeforeNode);
-                renderedTurns.push(rec);
+
+                nextRendered[k] = rec;
+                nextSiblingCursor = rec.node;
+            }
+            renderedTurns = nextRendered;
+
+            if (hiddenCount > 0) {
+                if (
+                    !earlierBarNode
+                    || !earlierBarNode.isConnected
+                    || !body.contains(earlierBarNode)
+                    || renderedHiddenCount !== hiddenCount
+                    || localeChanged
+                ) {
+                    const nextBar = renderEarlierBar(hiddenCount);
+                    if (earlierBarNode && earlierBarNode.isConnected && body.contains(earlierBarNode)) {
+                        earlierBarNode.replaceWith(nextBar);
+                    } else {
+                        if (earlierBarNode) earlierBarNode.remove();
+                        const beforeNode = renderedTurns[0]?.node || liveAnchor || null;
+                        body.insertBefore(nextBar, beforeNode);
+                    }
+                    earlierBarNode = nextBar;
+                    renderedHiddenCount = hiddenCount;
+                } else {
+                    const beforeNode = renderedTurns[0]?.node || liveAnchor || null;
+                    if (earlierBarNode.nextSibling !== beforeNode) {
+                        body.insertBefore(earlierBarNode, beforeNode);
+                    }
+                }
+            } else if (earlierBarNode) {
+                earlierBarNode.remove();
+                earlierBarNode = null;
+                renderedHiddenCount = 0;
             }
 
             if (wantLive) {
@@ -1498,7 +1745,7 @@ export function createAskPage(app) {
         }
     }
 
-    function getDiffCardState(t) {
+    function getDiffCardState(t, lookupLegacyHist = null) {
         const changes = Array.isArray(t?.changes) ? t.changes : [];
         if (!changes.length) return null;
 
@@ -1507,10 +1754,12 @@ export function createAskPage(app) {
         const turnHistoryId = turnId ? `turn:${turnId}` : '';
         const key = turnId || histId;
         const turnState = turnId ? app.history?.getTurnStatus?.(turnId) || null : null;
-        const histList = app.history?.list?.() || [];
-        const histEntry = (turnHistoryId && histList.find(e => e?.id === turnHistoryId))
-            || (histId && histList.find(e => e?.id === histId))
-            || null;
+        let histEntry = null;
+        if (!turnState && histId && histId !== turnHistoryId) {
+            histEntry = typeof lookupLegacyHist === 'function'
+                ? lookupLegacyHist(histId)
+                : ((app.history?.list?.() || []).find(e => e?.id === histId) || null);
+        }
         const isImported = Boolean(t.imported || sessionCtrl.getSession()?.imported);
         const isUndone = Boolean(turnState?.status === 'reverted' || histEntry?.undone || (!app.history && t.reverted === true));
         const canUndo = !isImported && !isUndone && Boolean(
@@ -1529,20 +1778,34 @@ export function createAskPage(app) {
         return { changes, isUndone, canUndo, isUndoing, isUndoLocked, errState, sig };
     }
 
-    function renderDiffCard(t) {
-        const state = getDiffCardState(t);
+    function collectOpenDiffItemIndices(diffNode) {
+        if (!diffNode || typeof diffNode.querySelectorAll !== 'function') return null;
+        const openSet = new Set();
+        const detailsNodes = diffNode.querySelectorAll('details.wb-diff-item');
+        detailsNodes.forEach((node, idx) => {
+            if (node.open) openSet.add(idx);
+        });
+        return openSet.size > 0 ? openSet : null;
+    }
+
+    function renderDiffCard(t, { lookupLegacyHist = null, openIndices = null } = {}) {
+        const state = getDiffCardState(t, lookupLegacyHist);
         if (!state) return null;
         const { changes, isUndone, canUndo, isUndoing, isUndoLocked, errState } = state;
 
-        const items = changes.map((chg) => {
+        const items = changes.map((chg, idx) => {
             const action = String(chg?.action || 'modify');
             const label = String(chg?.label || chg?.path || chg?.resourceId || '');
-            return h('details', { class: 'wb-diff-item' },
-                h('summary', { class: 'wb-diff-item-sum' },
-                    h('span', { class: `wb-diff-badge is-${action}`, text: action }),
-                    h('span', { class: 'wb-diff-path', text: label }),
-                    chg?.path && chg.path !== label ? h('span', { class: 'wb-diff-subpath', text: chg.path }) : null),
-                renderUnifiedDiffPre(chg?.unifiedDiff || ''));
+            const summaryNode = h('summary', { class: 'wb-diff-item-sum' },
+                h('span', { class: `wb-diff-badge is-${action}`, text: action }),
+                h('span', { class: 'wb-diff-path', text: label }),
+                chg?.path && chg.path !== label ? h('span', { class: 'wb-diff-subpath', text: chg.path }) : null);
+            return createLazyDetails({
+                className: 'wb-diff-item',
+                summaryNode,
+                initialOpen: Boolean(openIndices?.has(idx)),
+                buildContent: () => renderUnifiedDiffPre(chg?.unifiedDiff || ''),
+            });
         });
 
         return h('div', { class: `wb-diff-card ${isUndone ? 'is-undone' : ''}`.trim() },
@@ -1716,7 +1979,7 @@ export function createAskPage(app) {
 
     function buildAnswerActions(t, i, busy, last) {
         return msgActions([
-            { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !answerText(t), onClick: () => copyText(answerText(t)) },
+            { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !hasAskTurnCopyText(t), onClick: () => copyText(answerText(t)) },
             last ? { iconName: 'refresh', label: i18n('Answer again'), disabled: busy, onClick: () => regenerate() } : null,
             { iconName: 'fork', label: i18n('Branch from here'), title: i18n('Copy up to this message into a new chat and continue there'), disabled: busy, onClick: async () => {
                 const forked = await forkAt(i + 1);
@@ -1730,23 +1993,25 @@ export function createAskPage(app) {
 
     function renderToolStepsDetails(tools, summaryNode, className = 'wb-saved-trace') {
         if (!Array.isArray(tools) || tools.length === 0) return null;
-        return h('details', { class: className },
+        return createLazyDetails({
+            className,
             summaryNode,
-            h('div', { class: 'wb-saved-trace-list' }, tools.map((step, idx) => h('div', { class: 'wb-saved-trace-item' },
+            buildContent: () => h('div', { class: 'wb-saved-trace-list' }, tools.map((step, idx) => h('div', { class: 'wb-saved-trace-item' },
                 h('div', { class: 'wb-saved-trace-head', text: `${idx + 1}. ${readLabel(step.name)} (${step.name})` }),
                 step.argsText && step.argsText !== '{}'
                     ? h('pre', { class: 'wb-saved-trace-pre', text: step.argsText })
                     : null,
                 step.resultText
                     ? h('pre', { class: 'wb-saved-trace-pre is-result', text: step.resultText })
-                    : null))));
+                    : null))),
+        });
     }
 
-    function renderProcessSection(t, { isInterruptedOrError = false } = {}) {
-        const rounds = extractAskProcessRounds(t);
-        const hasRoundText = rounds.some(r => Boolean(r.text));
+    function renderProcessSection(t, { isInterruptedOrError = false, rounds = null } = {}) {
+        const resolvedRounds = Array.isArray(rounds) ? rounds : extractAskProcessRounds(t);
+        const hasRoundText = resolvedRounds.some(r => Boolean(r.text));
         if (hasRoundText) {
-            return h('div', { class: 'wb-iter-rounds' }, rounds.map((round) => {
+            return h('div', { class: 'wb-iter-rounds' }, resolvedRounds.map((round) => {
                 const toolSummary = round.tools.length > 0 ? readsSummary(round.tools) : '';
                 const toolDetails = round.tools.length > 0
                     ? renderToolStepsDetails(
@@ -1763,7 +2028,7 @@ export function createAskPage(app) {
             }));
         }
 
-        const allTools = rounds.flatMap(r => r.tools);
+        const allTools = resolvedRounds.flatMap(r => r.tools);
         if (allTools.length > 0) {
             if (isInterruptedOrError) {
                 return renderToolStepsDetails(
@@ -1789,7 +2054,7 @@ export function createAskPage(app) {
         return reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null;
     }
 
-    function answerBlock(t, i, busy, last) {
+    function answerBlock(t, i, busy, last, { rounds = null, lookupLegacyHist = null } = {}) {
         const actsNode = buildAnswerActions(t, i, busy, last);
         const reqIds = Array.isArray(t.requestIds) ? [...new Set(t.requestIds.map(String).filter(Boolean))] : [];
         const openReq = async (reqId) => {
@@ -1808,9 +2073,9 @@ export function createAskPage(app) {
         };
 
         const isInterrupted = !t.error && (t.status === 'in_progress' || t.status === 'interrupted') && !aiDisplayText(t).trim();
-        const rounds = extractAskProcessRounds(t);
-        const savedStepsCount = countProcessTools(rounds);
-        const processNode = renderProcessSection(t, { isInterruptedOrError: Boolean(t.error || isInterrupted) });
+        const resolvedRounds = Array.isArray(rounds) ? rounds : extractAskProcessRounds(t);
+        const savedStepsCount = countProcessTools(resolvedRounds);
+        const processNode = renderProcessSection(t, { isInterruptedOrError: Boolean(t.error || isInterrupted), rounds: resolvedRounds });
         const interruptedNode = isInterrupted
             ? h('div', { class: 'wb-msg-interrupted' },
                 icon('alert', { size: 13 }),
@@ -1826,7 +2091,7 @@ export function createAskPage(app) {
                 text: i18nFormat('${0} intermediate step(s) saved — your next message will continue from here.', savedStepsCount),
             })
             : null;
-        const diffNode = renderDiffCard(t);
+        const diffNode = renderDiffCard(t, { lookupLegacyHist });
         const node = h('div', { class: 'wb-msg-ai' },
             processNode,
             t.error
@@ -2241,9 +2506,10 @@ export function createAskPage(app) {
     const unsubHistory = app.history?.subscribe?.(() => {
         if (!isVisible()) return;
         const turns = sessionCtrl.getSession()?.turns || [];
+        const lookupLegacyHist = createLazyLegacyHistoryLookup();
         const hasDiffChange = renderedTurns.some((rec) => {
             if (rec.role !== 'ai') return false;
-            const nextDiffSig = getDiffCardState(turns[rec.index])?.sig || '';
+            const nextDiffSig = getDiffCardState(turns[rec.index], lookupLegacyHist)?.sig || '';
             return nextDiffSig !== rec.diffSig;
         });
         if (hasDiffChange) paintBody({ scroll: 'preserve' });

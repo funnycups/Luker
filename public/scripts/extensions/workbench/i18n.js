@@ -1105,6 +1105,9 @@ export const ZH_CN = {
     'Imported conversation': '导入的对话',
     'Imported ${0} conversation(s)': '已导入 ${0} 条对话',
     'Could not import chat history: ${0}': '导入聊天记录失败：${0}',
+    'Show ${0} earlier messages': '显示更早的 ${0} 条消息',
+    'Show ${0} earlier messages · ${1} remaining': '显示更早的 ${0} 条消息 · 剩余 ${1} 条',
+    'Show all': '全部显示',
 };
 
 export const ZH_TW = {
@@ -2205,6 +2208,9 @@ export const ZH_TW = {
     'Imported conversation': '匯入的對話',
     'Imported ${0} conversation(s)': '已匯入 ${0} 則對話',
     'Could not import chat history: ${0}': '匯入聊天紀錄失敗：${0}',
+    'Show ${0} earlier messages': '顯示更早的 ${0} 則訊息',
+    'Show ${0} earlier messages · ${1} remaining': '顯示更早的 ${0} 則訊息 · 剩餘 ${1} 則',
+    'Show all': '全部顯示',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

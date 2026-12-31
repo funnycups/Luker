@@ -10175,5 +10175,7 @@
     "Unselect unused (${0})": "取消勾選閒置項（${0}）",
     "Use": "啟用",
     "Use this key": "啟用此金鑰",
-    "Warning: ${0} selected key(s) are currently active or referenced by saved connections.": "注意：所選金鑰中有 ${0} 項正在使用或正被連線設定引用。"
+    "Warning: ${0} selected key(s) are currently active or referenced by saved connections.": "注意：所選金鑰中有 ${0} 項正在使用或正被連線設定引用。",
+    "Show ${0} earlier messages": "顯示更早的 ${0} 則訊息",
+    "Show ${0} earlier messages · ${1} remaining": "顯示更早的 ${0} 則訊息 · 剩餘 ${1} 則"
 }

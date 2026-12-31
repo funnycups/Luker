@@ -678,7 +678,7 @@ function aiTurnText(t) {
  * @param {unknown} toolMessages
  * @returns {Array<object>}
  */
-export function sanitizeReplayableToolMessages(toolMessages) {
+function collectReplayableToolMessages(toolMessages) {
     if (!Array.isArray(toolMessages) || toolMessages.length === 0) return [];
     const out = [];
     let i = 0;
@@ -707,10 +707,7 @@ export function sanitizeReplayableToolMessages(toolMessages) {
                 j += 1;
             }
             if (expectedIds.size > 0 && seenIds.size === expectedIds.size) {
-                out.push(JSON.parse(JSON.stringify(msg)));
-                for (const tm of matchedTools) {
-                    out.push(JSON.parse(JSON.stringify(tm)));
-                }
+                out.push(msg, ...matchedTools);
             }
             i = j;
             continue;
@@ -718,6 +715,45 @@ export function sanitizeReplayableToolMessages(toolMessages) {
         i += 1;
     }
     return out;
+}
+
+function hasReplayableToolMessages(toolMessages) {
+    if (!Array.isArray(toolMessages) || toolMessages.length === 0) return false;
+    let i = 0;
+    while (i < toolMessages.length) {
+        const msg = toolMessages[i];
+        if (!msg || typeof msg !== 'object') {
+            i += 1;
+            continue;
+        }
+        if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            const expectedIds = new Set(
+                msg.tool_calls
+                    .map(c => String(c?.id || '').trim())
+                    .filter(Boolean),
+            );
+            const seenIds = new Set();
+            let j = i + 1;
+            while (j < toolMessages.length && toolMessages[j]?.role === 'tool') {
+                const callId = String(toolMessages[j].tool_call_id || '').trim();
+                if (callId && expectedIds.has(callId)) {
+                    seenIds.add(callId);
+                }
+                j += 1;
+            }
+            if (expectedIds.size > 0 && seenIds.size === expectedIds.size) {
+                return true;
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+export function sanitizeReplayableToolMessages(toolMessages) {
+    return collectReplayableToolMessages(toolMessages).map(msg => JSON.parse(JSON.stringify(msg)));
 }
 
 function buildInterruptedClosureText(t) {
@@ -747,7 +783,7 @@ function serializeToolResultForDisplay(content) {
  * @returns {Array<{ text: string, reasoning: string, tools: Array<{ id: string, name: string, argsText: string, resultText: string }>, interrupted: boolean }>}
  */
 export function extractAskProcessRounds(turn) {
-    const valid = sanitizeReplayableToolMessages(turn?.toolMessages);
+    const valid = collectReplayableToolMessages(turn?.toolMessages);
     const resultsById = new Map();
     for (const m of valid) {
         if (m.role === 'tool' && m.tool_call_id) {
@@ -799,6 +835,26 @@ export function extractAskProcessRounds(turn) {
 }
 
 /**
+ * Fast zero-copy check for whether an Ask AI turn has any copyable text,
+ * avoiding full string concatenation and deep-cloning during DOM renders.
+ *
+ * @param {object | null | undefined} turn
+ * @returns {boolean}
+ */
+export function hasAskTurnCopyText(turn) {
+    if (!turn || typeof turn !== 'object') return false;
+    if (aiTurnText(turn)) return true;
+    if (String(turn.error || '').trim()) return true;
+    if (String(turn.partialAnswer || '').trim()) return true;
+    for (const m of collectReplayableToolMessages(turn.toolMessages)) {
+        if (m.role === 'assistant' && extractTextContent(m.content).trim()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Builds the copyable plain text for an Ask AI turn by joining intermediate
  * model text outputs (when present) and the final answer or error in order.
  *
@@ -830,10 +886,10 @@ function isReplayableAiTurn(t) {
     if (String(t?.partialAnswer || '').trim()) {
         return true;
     }
-    return sanitizeReplayableToolMessages(t.toolMessages).length > 0;
+    return hasReplayableToolMessages(t.toolMessages);
 }
 
-export function buildAskHistory(turns) {
+export function buildAskHistory(turns, { cloneMessages = true } = {}) {
     const list = Array.isArray(turns) ? turns : [];
     let startIdx = 0;
     let latestCompaction = null;
@@ -867,7 +923,9 @@ export function buildAskHistory(turns) {
         } else if (t.role === 'ai') {
             const answer = aiTurnText(t);
             const isComplete = !t.error && Boolean(answer) && t.status !== 'in_progress' && t.status !== 'interrupted';
-            const validToolMessages = sanitizeReplayableToolMessages(t.toolMessages);
+            const validToolMessages = cloneMessages
+                ? sanitizeReplayableToolMessages(t.toolMessages)
+                : collectReplayableToolMessages(t.toolMessages);
             if (!isComplete && validToolMessages.length === 0) continue;
             if (validToolMessages.length > 0) {
                 for (const tm of validToolMessages) {

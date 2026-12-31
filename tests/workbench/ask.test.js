@@ -12,6 +12,7 @@ import {
     buildAskHistory,
     extractAskProcessRounds,
     formatAskTurnCopyText,
+    hasAskTurnCopyText,
     sanitizeReplayableToolMessages,
     UNIFIED_ASK_TOOL_NAMES,
 } from '../../public/scripts/extensions/workbench/model/ask.js';
@@ -794,5 +795,49 @@ describe('workbench unified Ask model & request attribution', () => {
         ]);
         expect(replayed[replayed.length - 1].role).toBe('assistant');
         expect(replayed[replayed.length - 1].content).toContain('Round 2 plan before second read.');
+    });
+
+    test('hasAskTurnCopyText and read-only buildAskHistory avoid cloning toolMessages', () => {
+        const rawToolMsg = { role: 'tool', tool_call_id: 'c1', content: 'huge-tool-output' };
+        const rawAsstMsg = {
+            role: 'assistant',
+            content: 'Intermediate note',
+            tool_calls: [{ id: 'c1', type: 'function', function: { name: 'wb_read', arguments: '{}' } }],
+        };
+        const turnWithRoundTextOnly = {
+            role: 'ai',
+            answer: '',
+            toolMessages: [rawAsstMsg, rawToolMsg],
+        };
+        const emptyToolOnlyTurn = {
+            role: 'ai',
+            answer: '',
+            toolMessages: [
+                {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [{ id: 'c2', type: 'function', function: { name: 'wb_read', arguments: '{}' } }],
+                },
+                { role: 'tool', tool_call_id: 'c2', content: 'data' },
+            ],
+        };
+
+        expect(hasAskTurnCopyText(null)).toBe(false);
+        expect(hasAskTurnCopyText(emptyToolOnlyTurn)).toBe(false);
+        expect(hasAskTurnCopyText(turnWithRoundTextOnly)).toBe(true);
+        expect(hasAskTurnCopyText({ role: 'ai', answer: '', error: 'Failed' })).toBe(true);
+        expect(hasAskTurnCopyText({ role: 'ai', answer: '', partialAnswer: 'Draft' })).toBe(true);
+
+        const turns = [
+            { role: 'user', text: 'Check env' },
+            { ...turnWithRoundTextOnly, answer: 'Done' },
+        ];
+        const readOnlyHist = buildAskHistory(turns, { cloneMessages: false });
+        expect(readOnlyHist[1]).toBe(rawAsstMsg);
+        expect(readOnlyHist[2]).toBe(rawToolMsg);
+
+        const clonedHist = buildAskHistory(turns);
+        expect(clonedHist[1]).not.toBe(rawAsstMsg);
+        expect(clonedHist[2]).not.toBe(rawToolMsg);
     });
 });
