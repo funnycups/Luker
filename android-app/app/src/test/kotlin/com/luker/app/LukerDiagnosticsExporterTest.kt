@@ -127,4 +127,40 @@ class LukerDiagnosticsExporterTest {
         val kept = LukerDiagnosticsExporter.deduplicateCrashReports(listOf(primary, distinct))
         assertEquals(listOf(primary, distinct), kept)
     }
+
+    @Test
+    fun pruneOldDiagnosticZips_keeps_three_newest_and_ignores_unrelated_files() {
+        val dir = tempFolder.newFolder("diagnostics")
+        File(dir, "luker-diagnostics-20260101-000001.zip").apply { writeText("1"); setLastModified(1_000L) }
+        File(dir, "luker-diagnostics-20260101-000002.zip").apply { writeText("2"); setLastModified(2_000L) }
+        val f3 = File(dir, "luker-diagnostics-20260101-000003.zip").apply { writeText("3"); setLastModified(3_000L) }
+        val f4 = File(dir, "luker-diagnostics-20260101-000004.zip").apply { writeText("4"); setLastModified(4_000L) }
+        val f5 = File(dir, "luker-diagnostics-20260101-000005.zip").apply { writeText("5"); setLastModified(5_000L) }
+        val unrelated = File(dir, "other.zip").apply { writeText("keep"); setLastModified(500L) }
+
+        LukerDiagnosticsExporter.pruneOldDiagnosticZips(dir, keepCount = 3, protectedFile = f5)
+
+        val remaining = dir.listFiles()!!.map { it.name }.sorted()
+        assertEquals(
+            listOf(f3.name, f4.name, f5.name, unrelated.name).sorted(),
+            remaining,
+        )
+    }
+
+    @Test
+    fun pruneOldDiagnosticZips_always_retains_protected_file_even_with_older_mtime() {
+        val dir = tempFolder.newFolder("diagnostics-clock-skew")
+        File(dir, "luker-diagnostics-20260101-000001.zip").apply { writeText("1"); setLastModified(10_000L) }
+        val old2 = File(dir, "luker-diagnostics-20260101-000002.zip").apply { writeText("2"); setLastModified(20_000L) }
+        val old3 = File(dir, "luker-diagnostics-20260101-000003.zip").apply { writeText("3"); setLastModified(30_000L) }
+        val justCreated = File(dir, "luker-diagnostics-20260101-000004.zip").apply { writeText("4"); setLastModified(1_000L) }
+
+        LukerDiagnosticsExporter.pruneOldDiagnosticZips(dir, keepCount = 3, protectedFile = justCreated)
+
+        val remaining = dir.listFiles()!!.map { it.name }.sorted()
+        assertEquals(
+            listOf(old2.name, old3.name, justCreated.name).sorted(),
+            remaining,
+        )
+    }
 }

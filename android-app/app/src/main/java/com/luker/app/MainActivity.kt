@@ -7,8 +7,8 @@ import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -22,6 +22,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Looper
 import android.os.Message
 import android.os.Process
 import android.os.SystemClock
@@ -67,6 +68,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.File
 import java.io.BufferedInputStream
 import java.io.IOException
@@ -83,6 +86,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -134,6 +138,13 @@ class MainActivity : AppCompatActivity() {
     private var pendingSaveFileName: String? = null
     @Volatile
     private var currentWebViewUrl: String? = null
+    private val currentMainFrameOrigin = AtomicReference("")
+    private val privilegedBridgeSecret = AtomicReference<String?>(null)
+    private var removePublicBridgeScript: (() -> Unit)? = null
+    private var removePrivilegedBridgeScript: (() -> Unit)? = null
+    private val publicBridge = LukerAndroidPublicBridge()
+    private val privilegedBridge = LukerAndroidPrivilegedBridge()
+    private val legacyBridge = LukerAndroidLegacyBridge()
     @Volatile
     private var cachedUserAgent: String? = null
     private val streamSaveQueue = LukerStreamSaveQueue<StreamRequest>(
@@ -407,7 +418,7 @@ class MainActivity : AppCompatActivity() {
         contentRootBasePaddingBottom = contentRoot.paddingBottom
         installImeInsetsHandling()
         LukerCdpCapture.setOnTraceStateChanged { notifyDebugCapture("onCaptureStateChanged") }
-        webView.addJavascriptInterface(LukerAndroidBridge(), "LukerAndroid")
+        installJsBridges()
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
                 logConsoleMessage(message)
@@ -600,7 +611,7 @@ class MainActivity : AppCompatActivity() {
                     closePopupWindow()
                     pendingPopupWebView?.let { discardPopupWebView(it) }
                 }
-                currentWebViewUrl = url
+                updateCurrentMainFrameUrl(url)
                 if (generationActive) {
                     generationActive = false
                     syncKeepAliveService()
@@ -665,8 +676,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                updateCurrentMainFrameUrl(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
-                currentWebViewUrl = url
+                updateCurrentMainFrameUrl(url)
                 recentHttpAuthAttempts.clear()
                 if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     view?.clearHistory()
@@ -703,6 +719,8 @@ class MainActivity : AppCompatActivity() {
                     systemMemory = systemMemoryJson,
                 )
                 Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, recovery=$recoveryDecision, url=$url)")
+                updateCurrentMainFrameUrl(null)
+                revokePrivilegedBridge()
                 if (generationActive) {
                     generationActive = false
                     syncKeepAliveService()
@@ -1118,7 +1136,103 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private inner class LukerAndroidBridge {
+    private fun installJsBridges() {
+        val registrar = documentStartScriptRegistrar
+        if (registrar.isSupported()) {
+            webView.addJavascriptInterface(publicBridge, LukerBridgePolicy.PUBLIC_BRIDGE_JS_NAME)
+            webView.addJavascriptInterface(privilegedBridge, LukerBridgePolicy.PRIVILEGED_BRIDGE_JS_NAME)
+            removePublicBridgeScript?.invoke()
+            removePublicBridgeScript = registrar.register(
+                webView,
+                LukerBridgePolicy.buildPublicBridgeBootstrapScript(),
+                setOf("*"),
+            )
+        } else {
+            Log.w(tag, "WebView DOCUMENT_START_SCRIPT unavailable; using origin-checked LukerAndroid bridge")
+            LukerDebugTrail.append("native", "js-bridge mode=legacy-origin-checked reason=no-document-start-script")
+            webView.addJavascriptInterface(legacyBridge, "LukerAndroid")
+        }
+    }
+
+    internal fun syncPrivilegedBridgeRegistration(appOrigin: String) {
+        removePrivilegedBridgeScript?.invoke()
+        removePrivilegedBridgeScript = null
+        val allowedOrigins = LukerBridgePolicy.allowedAppOrigins(appOrigin)
+        if (allowedOrigins.isEmpty()) {
+            privilegedBridgeSecret.set(null)
+            return
+        }
+        val registrar = documentStartScriptRegistrar
+        if (!this::webView.isInitialized || !registrar.isSupported()) {
+            privilegedBridgeSecret.set(null)
+            return
+        }
+        val secret = LukerBridgePolicy.generateSecret()
+        privilegedBridgeSecret.set(secret)
+        removePrivilegedBridgeScript = registrar.register(
+            webView,
+            LukerBridgePolicy.buildPrivilegedBridgeBootstrapScript(secret),
+            allowedOrigins,
+        )
+    }
+
+    internal fun currentPrivilegedBridgeSecret(): String? = privilegedBridgeSecret.get()
+
+    private fun revokePrivilegedBridge() {
+        removePrivilegedBridgeScript?.invoke()
+        removePrivilegedBridgeScript = null
+        privilegedBridgeSecret.set(null)
+    }
+
+    private fun updateCurrentMainFrameUrl(url: String?) {
+        currentWebViewUrl = url
+        currentMainFrameOrigin.set(LukerExternalLinkPolicy.originOf(url))
+    }
+
+    private fun authorizePrivilegedBridgeCall(bridgeToken: String?, methodName: String): Boolean {
+        val appOrigin = resolveAppOrigin()
+        val mainOrigin = currentMainFrameOrigin.get()
+        val allowed = LukerBridgePolicy.authorizePrivilegedCall(
+            providedToken = bridgeToken,
+            expectedSecret = privilegedBridgeSecret.get(),
+            currentMainFrameOrigin = mainOrigin,
+            appOrigin = appOrigin,
+        )
+        if (!allowed) {
+            Log.w(tag, "Blocked privileged JS bridge call '$methodName' (mainOrigin='$mainOrigin', appOrigin='$appOrigin')")
+            LukerDebugTrail.append("native", "js-bridge-deny method=$methodName mainOrigin=$mainOrigin appOrigin=$appOrigin")
+        }
+        return allowed
+    }
+
+    private fun isLiveWebViewOriginAuthorized(appOrigin: String): Boolean {
+        val mainOrigin = currentMainFrameOrigin.get()
+        if (!LukerBridgePolicy.isMainFrameAuthorized(mainOrigin, appOrigin)) {
+            return false
+        }
+        val liveUrl = if (Looper.myLooper() == Looper.getMainLooper() && this::webView.isInitialized) {
+            webView.url
+        } else {
+            currentWebViewUrl
+        }
+        if (!liveUrl.isNullOrBlank() && !LukerBridgePolicy.isUrlMatchingAppOrigin(liveUrl, appOrigin)) {
+            return false
+        }
+        return true
+    }
+
+    private fun authorizeLegacyPrivilegedBridgeCall(methodName: String): Boolean {
+        val appOrigin = resolveAppOrigin()
+        val allowed = isLiveWebViewOriginAuthorized(appOrigin)
+        if (!allowed) {
+            val mainOrigin = currentMainFrameOrigin.get()
+            Log.w(tag, "Blocked legacy JS bridge call '$methodName' (mainOrigin='$mainOrigin', appOrigin='$appOrigin')")
+            LukerDebugTrail.append("native", "js-bridge-legacy-deny method=$methodName mainOrigin=$mainOrigin appOrigin=$appOrigin")
+        }
+        return allowed
+    }
+
+    private inner class LukerAndroidPublicBridge {
         @JavascriptInterface
         fun saveFileFromDataUrl(dataUrl: String?, suggestedName: String?, mimeType: String?) {
             if (dataUrl.isNullOrBlank()) {
@@ -1131,52 +1245,6 @@ class MainActivity : AppCompatActivity() {
             val resolvedName = sanitizeFileName(suggestedName)
             val resolvedMime = if (mimeType.isNullOrBlank()) parsed.first else mimeType
             runOnUiThread { requestSaveFile(parsed.second, resolvedName, resolvedMime) }
-        }
-
-        @JavascriptInterface
-        fun getSupportedAbis(): String {
-            return JSONArray(Build.SUPPORTED_ABIS.toList()).toString()
-        }
-
-        @JavascriptInterface
-        fun installApkFromUrl(downloadUrl: String?, suggestedName: String?) {
-            val url = downloadUrl?.trim().orEmpty()
-            if (url.isEmpty()) {
-                return
-            }
-            runOnUiThread {
-                enqueueApkInstallDownload(url, suggestedName)
-            }
-        }
-
-        @JavascriptInterface
-        fun saveFileFromUrl(requestJson: String?) {
-            val req = parseSaveFileFromUrlRequest(requestJson) ?: run {
-                runOnUiThread { Toast.makeText(this@MainActivity, getString(R.string.download_failed), Toast.LENGTH_SHORT).show() }
-                return
-            }
-            runOnUiThread { enqueueStreamRequest(req) }
-        }
-
-        @JavascriptInterface
-        fun notifyMessageFinished(rawTitle: String?, rawBody: String?) {
-            runOnUiThread {
-                showMessageCompletionNotification(rawTitle, rawBody)
-            }
-        }
-
-        @JavascriptInterface
-        fun notifyMessageProgress(rawTitle: String?, rawBody: String?) {
-            runOnUiThread {
-                showMessageProgressNotification(rawTitle, rawBody)
-            }
-        }
-
-        @JavascriptInterface
-        fun clearMessageProgressNotification() {
-            runOnUiThread {
-                clearMessageProgressNotificationInternal()
-            }
         }
 
         @JavascriptInterface
@@ -1206,203 +1274,522 @@ class MainActivity : AppCompatActivity() {
                 applySystemBarsColor(parsedStatus, parsedNavigation)
             }
         }
+    }
+
+    private fun executeGetSupportedAbis(): String =
+        JSONArray(Build.SUPPORTED_ABIS.toList()).toString()
+
+    private fun executeInstallApkFromUrl(downloadUrl: String?, suggestedName: String?, verifyLiveUiOrigin: Boolean = false) {
+        val url = downloadUrl?.trim().orEmpty()
+        if (url.isEmpty()) {
+            return
+        }
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            enqueueApkInstallDownload(url, suggestedName)
+        }
+    }
+
+    private fun executeSaveFileFromUrl(requestJson: String?, verifyLiveUiOrigin: Boolean = false) {
+        val req = parseSaveFileFromUrlRequest(requestJson) ?: run {
+            runOnUiThread { Toast.makeText(this@MainActivity, getString(R.string.download_failed), Toast.LENGTH_SHORT).show() }
+            return
+        }
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            enqueueStreamRequest(req)
+        }
+    }
+
+    private fun executeNotifyMessageFinished(rawTitle: String?, rawBody: String?, verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            showMessageCompletionNotification(rawTitle, rawBody)
+        }
+    }
+
+    private fun executeNotifyMessageProgress(rawTitle: String?, rawBody: String?, verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            showMessageProgressNotification(rawTitle, rawBody)
+        }
+    }
+
+    private fun executeClearMessageProgressNotification(verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            clearMessageProgressNotificationInternal()
+        }
+    }
+
+    private fun executeSetBackgroundKeepAliveEnabled(enabled: Boolean, verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            applyBackgroundKeepAlive(enabled)
+        }
+    }
+
+    private fun executeSetGenerationActive(active: Boolean, verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            applyGenerationActive(active)
+        }
+    }
+
+    private fun executeSetDebugRecordingEnabled(enabled: Boolean): Boolean {
+        LukerAndroidDebugConfig.setEnabled(applicationContext, enabled)
+        LukerLogcatTail.setEnabled(applicationContext, enabled)
+        LukerDebugTrail.append("native", "debug-recording $enabled")
+
+        val targetMode = if (enabled) {
+            LukerCdpCollector.Mode.FULL_RECORDING
+        } else {
+            LukerCdpCollector.Mode.METRICS_ONLY
+        }
+        if (!LukerCdpCollector.started) {
+            return if (enabled) {
+                (application as? LukerApplication)?.armWebViewCdp(targetMode)
+                true
+            } else {
+                false
+            }
+        }
+        val hotSwitched = LukerCdpCollector.setMode(targetMode)
+        return !hotSwitched
+    }
+
+    private fun executeGetNativeHealthSnapshot(): String =
+        LukerNativeHealthStore.shared.buildHealthSnapshotJson(applicationContext)
+
+    private fun executeConsumePendingRendererExit(): String? =
+        LukerNativeHealthStore.shared.consumePendingRendererExitJson()
+
+    private fun executeIsDebugRecordingEnabled(): Boolean =
+        LukerAndroidDebugConfig.isEnabled(applicationContext)
+
+    private fun executePushDebugTrail(category: String?, text: String?) {
+        LukerDebugTrail.append(category.orEmpty(), text.orEmpty())
+    }
+
+    private fun executeWriteStartupDiagnostics(json: String?) {
+        LukerStartupDiagnostics.write(json.orEmpty())
+    }
+
+    private fun executeExportDiagnosticsBundle() {
+        exportAndShareDiagnosticsBundle(R.string.debug_export_share_subject)
+    }
+
+    private fun executeCaptureHeapSnapshot(): Boolean {
+        if (!LukerCdpCapture.tryBeginHeapCapture()) return false
+        val target = File(captureDir(), "luker-heap-${captureStamp()}.heapsnapshot")
+        val origin = resolveCurrentCaptureOrigin()
+        startCaptureThread("luker-heap-capture") {
+            try {
+                LukerCdpCapture.captureHeapSnapshot(Process.myPid(), origin, target)
+                LukerCdpCapture.endHeapCapture()
+                enqueueLocalFileRequest(target, target.name, "application/octet-stream")
+                notifyDebugCapture("onCaptureReady", "heap")
+            } catch (t: Throwable) {
+                LukerCdpCapture.endHeapCapture()
+                LukerDebugTrail.append("native", "cdp-capture state=heap-fail err=${t.message ?: t.javaClass.simpleName}")
+                notifyDebugCapture("onCaptureFailed", "heap", t.message ?: t.javaClass.simpleName)
+            }
+        }
+        return true
+    }
+
+    private fun executeStartPerformanceTrace(): Boolean {
+        val attempt = LukerCdpCapture.claimTraceStart() ?: return false
+        try {
+            val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
+            val origin = resolveCurrentCaptureOrigin()
+            startCaptureThread("luker-trace-start") {
+                try {
+                    LukerCdpCapture.runTraceStart(attempt, Process.myPid(), origin, target)
+                    notifyDebugCapture("onCaptureStateChanged")
+                } catch (t: Throwable) {
+                    LukerDebugTrail.append("native", "cdp-capture state=trace-start-fail err=${t.message ?: t.javaClass.simpleName}")
+                    notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
+                }
+            }
+        } catch (t: Throwable) {
+            LukerCdpCapture.cancelPendingTraceStart(attempt)
+            throw t
+        }
+        return true
+    }
+
+    private fun executeStopPerformanceTrace(): Boolean {
+        if (!LukerCdpCapture.isTraceRecording()) return false
+        startCaptureThread("luker-trace-stop") {
+            try {
+                val file = LukerCdpCapture.stopTrace()
+                if (file == null) {
+                    notifyDebugCapture("onCaptureStateChanged")
+                } else {
+                    enqueueLocalFileRequest(file, file.name, "application/json", deleteOnSuccess = false)
+                    notifyDebugCapture("onCaptureReady", "trace")
+                }
+            } catch (t: Throwable) {
+                LukerDebugTrail.append("native", "cdp-capture state=trace-stop-fail err=${t.message ?: t.javaClass.simpleName}")
+                notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
+            }
+        }
+        return true
+    }
+
+    private fun executeIsPerformanceTraceRecording(): Boolean =
+        LukerCdpCapture.isTraceRecording()
+
+    private fun executeSetOpenExternalLinksInBrowser(enabled: Boolean) {
+        LukerExternalLinkSettings.setOpenExternally(enabled)
+    }
+
+    private fun executeGetEndpoint(): String {
+        val selection = LukerEndpointConfig.load(applicationContext)
+        return JSONObject()
+            .put("baseUrl", selection.resolveBaseUrlOrNull() ?: JSONObject.NULL)
+            .put("usesLocalRuntime", selection.usesDefaultLocalRuntime)
+            .put("isLiteBuild", selection.isLite)
+            .toString()
+    }
+
+    private fun executeOpenEndpointSettings(verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            showEndpointDialog()
+        }
+    }
+
+    private fun executeReloadWebView(verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
+                bootstrapConfiguredEndpoint()
+                return@runOnUiThread
+            }
+            if (this@MainActivity::webView.isInitialized) {
+                webView.reload()
+            }
+        }
+    }
+
+    private fun executeGetDataDirectory(): String {
+        val selection = LukerEndpointConfig.load(applicationContext)
+        return buildDataDirectoryBridgeJson(applicationContext, selection)
+    }
+
+    private fun executeChooseDataDirectory(verifyLiveUiOrigin: Boolean = false) {
+        runOnUiThread {
+            if (verifyLiveUiOrigin && !isLiveWebViewOriginAuthorized(resolveAppOrigin())) return@runOnUiThread
+            if (this@MainActivity::dataLocationCoordinator.isInitialized && !isFinishing && !isDestroyed) {
+                dataLocationCoordinator.startInAppChangeFlow()
+            } else {
+                dispatchDataDirectoryResult(restarting = false, canceled = true, error = null)
+            }
+        }
+    }
+
+    private inner class LukerAndroidPrivilegedBridge {
+        @JavascriptInterface
+        fun getSupportedAbis(bridgeToken: String?): String =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "getSupportedAbis")) executeGetSupportedAbis() else "[]"
+
+        @JavascriptInterface
+        fun installApkFromUrl(bridgeToken: String?, downloadUrl: String?, suggestedName: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "installApkFromUrl")) {
+                executeInstallApkFromUrl(downloadUrl, suggestedName)
+            }
+        }
+
+        @JavascriptInterface
+        fun saveFileFromUrl(bridgeToken: String?, requestJson: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "saveFileFromUrl")) {
+                executeSaveFileFromUrl(requestJson)
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyMessageFinished(bridgeToken: String?, rawTitle: String?, rawBody: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "notifyMessageFinished")) {
+                executeNotifyMessageFinished(rawTitle, rawBody)
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyMessageProgress(bridgeToken: String?, rawTitle: String?, rawBody: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "notifyMessageProgress")) {
+                executeNotifyMessageProgress(rawTitle, rawBody)
+            }
+        }
+
+        @JavascriptInterface
+        fun clearMessageProgressNotification(bridgeToken: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "clearMessageProgressNotification")) {
+                executeClearMessageProgressNotification()
+            }
+        }
+
+        @JavascriptInterface
+        fun setBackgroundKeepAliveEnabled(bridgeToken: String?, enabled: Boolean) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "setBackgroundKeepAliveEnabled")) {
+                executeSetBackgroundKeepAliveEnabled(enabled)
+            }
+        }
+
+        @JavascriptInterface
+        fun setGenerationActive(bridgeToken: String?, active: Boolean) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "setGenerationActive")) {
+                executeSetGenerationActive(active)
+            }
+        }
+
+        @JavascriptInterface
+        fun setDebugRecordingEnabled(bridgeToken: String?, enabled: Boolean): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "setDebugRecordingEnabled")) executeSetDebugRecordingEnabled(enabled) else false
+
+        @JavascriptInterface
+        fun getNativeHealthSnapshot(bridgeToken: String?): String =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "getNativeHealthSnapshot")) executeGetNativeHealthSnapshot() else ""
+
+        @JavascriptInterface
+        fun consumePendingRendererExit(bridgeToken: String?): String? =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "consumePendingRendererExit")) executeConsumePendingRendererExit() else null
+
+        @JavascriptInterface
+        fun isDebugRecordingEnabled(bridgeToken: String?): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "isDebugRecordingEnabled")) executeIsDebugRecordingEnabled() else false
+
+        @JavascriptInterface
+        fun pushDebugTrail(bridgeToken: String?, category: String?, text: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "pushDebugTrail")) {
+                executePushDebugTrail(category, text)
+            }
+        }
+
+        @JavascriptInterface
+        fun writeStartupDiagnostics(bridgeToken: String?, json: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "writeStartupDiagnostics")) {
+                executeWriteStartupDiagnostics(json)
+            }
+        }
+
+        @JavascriptInterface
+        fun exportDiagnosticsBundle(bridgeToken: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "exportDiagnosticsBundle")) {
+                executeExportDiagnosticsBundle()
+            }
+        }
+
+        @JavascriptInterface
+        fun captureHeapSnapshot(bridgeToken: String?): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "captureHeapSnapshot")) executeCaptureHeapSnapshot() else false
+
+        @JavascriptInterface
+        fun startPerformanceTrace(bridgeToken: String?): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "startPerformanceTrace")) executeStartPerformanceTrace() else false
+
+        @JavascriptInterface
+        fun stopPerformanceTrace(bridgeToken: String?): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "stopPerformanceTrace")) executeStopPerformanceTrace() else false
+
+        @JavascriptInterface
+        fun isPerformanceTraceRecording(bridgeToken: String?): Boolean =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "isPerformanceTraceRecording")) executeIsPerformanceTraceRecording() else false
+
+        @JavascriptInterface
+        fun setOpenExternalLinksInBrowser(bridgeToken: String?, enabled: Boolean) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "setOpenExternalLinksInBrowser")) {
+                executeSetOpenExternalLinksInBrowser(enabled)
+            }
+        }
+
+        @JavascriptInterface
+        fun getEndpoint(bridgeToken: String?): String =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "getEndpoint")) executeGetEndpoint() else ""
+
+        @JavascriptInterface
+        fun openEndpointSettings(bridgeToken: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "openEndpointSettings")) {
+                executeOpenEndpointSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun reloadWebView(bridgeToken: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "reloadWebView")) {
+                executeReloadWebView()
+            }
+        }
+
+        @JavascriptInterface
+        fun getDataDirectory(bridgeToken: String?): String =
+            if (authorizePrivilegedBridgeCall(bridgeToken, "getDataDirectory")) executeGetDataDirectory() else ""
+
+        @JavascriptInterface
+        fun chooseDataDirectory(bridgeToken: String?) {
+            if (authorizePrivilegedBridgeCall(bridgeToken, "chooseDataDirectory")) {
+                executeChooseDataDirectory()
+            }
+        }
+    }
+
+    private inner class LukerAndroidLegacyBridge {
+        @JavascriptInterface
+        fun saveFileFromDataUrl(dataUrl: String?, suggestedName: String?, mimeType: String?) =
+            publicBridge.saveFileFromDataUrl(dataUrl, suggestedName, mimeType)
+
+        @JavascriptInterface
+        fun setImmersiveModeEnabled(enabled: Boolean) =
+            publicBridge.setImmersiveModeEnabled(enabled)
+
+        @JavascriptInterface
+        fun setImmersiveModeEnabledWithSource(enabled: Boolean, source: String?) =
+            publicBridge.setImmersiveModeEnabledWithSource(enabled, source)
+
+        @JavascriptInterface
+        fun setSystemBarsColor(statusBarColor: String?, navigationBarColor: String?) =
+            publicBridge.setSystemBarsColor(statusBarColor, navigationBarColor)
+
+        @JavascriptInterface
+        fun getSupportedAbis(): String =
+            if (authorizeLegacyPrivilegedBridgeCall("getSupportedAbis")) executeGetSupportedAbis() else "[]"
+
+        @JavascriptInterface
+        fun installApkFromUrl(downloadUrl: String?, suggestedName: String?) {
+            if (authorizeLegacyPrivilegedBridgeCall("installApkFromUrl")) {
+                executeInstallApkFromUrl(downloadUrl, suggestedName, verifyLiveUiOrigin = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun saveFileFromUrl(requestJson: String?) {
+            if (authorizeLegacyPrivilegedBridgeCall("saveFileFromUrl")) {
+                executeSaveFileFromUrl(requestJson, verifyLiveUiOrigin = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyMessageFinished(rawTitle: String?, rawBody: String?) {
+            if (authorizeLegacyPrivilegedBridgeCall("notifyMessageFinished")) {
+                executeNotifyMessageFinished(rawTitle, rawBody, verifyLiveUiOrigin = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyMessageProgress(rawTitle: String?, rawBody: String?) {
+            if (authorizeLegacyPrivilegedBridgeCall("notifyMessageProgress")) {
+                executeNotifyMessageProgress(rawTitle, rawBody, verifyLiveUiOrigin = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun clearMessageProgressNotification() {
+            if (authorizeLegacyPrivilegedBridgeCall("clearMessageProgressNotification")) {
+                executeClearMessageProgressNotification(verifyLiveUiOrigin = true)
+            }
+        }
 
         @JavascriptInterface
         fun setBackgroundKeepAliveEnabled(enabled: Boolean) {
-            runOnUiThread {
-                applyBackgroundKeepAlive(enabled)
+            if (authorizeLegacyPrivilegedBridgeCall("setBackgroundKeepAliveEnabled")) {
+                executeSetBackgroundKeepAliveEnabled(enabled, verifyLiveUiOrigin = true)
             }
         }
 
         @JavascriptInterface
         fun setGenerationActive(active: Boolean) {
-            runOnUiThread {
-                applyGenerationActive(active)
+            if (authorizeLegacyPrivilegedBridgeCall("setGenerationActive")) {
+                executeSetGenerationActive(active, verifyLiveUiOrigin = true)
             }
         }
 
         @JavascriptInterface
-        fun setDebugRecordingEnabled(enabled: Boolean): Boolean {
-            LukerAndroidDebugConfig.setEnabled(applicationContext, enabled)
-            LukerLogcatTail.setEnabled(applicationContext, enabled)
-            LukerDebugTrail.append("native", "debug-recording $enabled")
-
-            val targetMode = if (enabled) {
-                LukerCdpCollector.Mode.FULL_RECORDING
-            } else {
-                LukerCdpCollector.Mode.METRICS_ONLY
-            }
-            if (!LukerCdpCollector.started) {
-                return if (enabled) {
-                    (application as? LukerApplication)?.armWebViewCdp(targetMode)
-                    true
-                } else {
-                    false
-                }
-            }
-            val hotSwitched = LukerCdpCollector.setMode(targetMode)
-            return !hotSwitched
-        }
+        fun setDebugRecordingEnabled(enabled: Boolean): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("setDebugRecordingEnabled")) executeSetDebugRecordingEnabled(enabled) else false
 
         @JavascriptInterface
-        fun getNativeHealthSnapshot(): String {
-            return LukerNativeHealthStore.shared.buildHealthSnapshotJson(applicationContext)
-        }
+        fun getNativeHealthSnapshot(): String =
+            if (authorizeLegacyPrivilegedBridgeCall("getNativeHealthSnapshot")) executeGetNativeHealthSnapshot() else ""
 
         @JavascriptInterface
-        fun consumePendingRendererExit(): String? {
-            return LukerNativeHealthStore.shared.consumePendingRendererExitJson()
-        }
+        fun consumePendingRendererExit(): String? =
+            if (authorizeLegacyPrivilegedBridgeCall("consumePendingRendererExit")) executeConsumePendingRendererExit() else null
 
-        // Frontend reads this on load to reflect the *native-side* truth
-        // in the UI checkbox, instead of trusting whatever
-        // power_user.android_debug_recording happens to be in
-        // settings.json (which drifts out of sync whenever a renderer
-        // crashes before saveSettingsDebounced flushes — the old flow
-        // then silently disabled recording on next reload).
         @JavascriptInterface
-        fun isDebugRecordingEnabled(): Boolean {
-            return LukerAndroidDebugConfig.isEnabled(applicationContext)
-        }
+        fun isDebugRecordingEnabled(): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("isDebugRecordingEnabled")) executeIsDebugRecordingEnabled() else false
 
         @JavascriptInterface
         fun pushDebugTrail(category: String?, text: String?) {
-            LukerDebugTrail.append(category.orEmpty(), text.orEmpty())
+            if (authorizeLegacyPrivilegedBridgeCall("pushDebugTrail")) {
+                executePushDebugTrail(category, text)
+            }
         }
 
         @JavascriptInterface
         fun writeStartupDiagnostics(json: String?) {
-            LukerStartupDiagnostics.write(json.orEmpty())
+            if (authorizeLegacyPrivilegedBridgeCall("writeStartupDiagnostics")) {
+                executeWriteStartupDiagnostics(json)
+            }
         }
 
         @JavascriptInterface
         fun exportDiagnosticsBundle() {
-            exportAndShareDiagnosticsBundle(R.string.debug_export_share_subject)
-        }
-
-        /**
-         * Takes a renderer JS heap snapshot and hands the file to the download
-         * bridge. Returns immediately: the capture runs on its own thread, and
-         * the page is told the outcome through `window.LukerDebugCapture`.
-         * Returns false when a capture is already running.
-         */
-        @JavascriptInterface
-        fun captureHeapSnapshot(): Boolean {
-            if (!LukerCdpCapture.tryBeginHeapCapture()) return false
-            val target = File(captureDir(), "luker-heap-${captureStamp()}.heapsnapshot")
-            val origin = resolveCurrentCaptureOrigin()
-            startCaptureThread("luker-heap-capture") {
-                try {
-                    LukerCdpCapture.captureHeapSnapshot(Process.myPid(), origin, target)
-                    LukerCdpCapture.endHeapCapture()
-                    enqueueLocalFileRequest(target, target.name, "application/octet-stream")
-                    notifyDebugCapture("onCaptureReady", "heap")
-                } catch (t: Throwable) {
-                    LukerCdpCapture.endHeapCapture()
-                    LukerDebugTrail.append("native", "cdp-capture state=heap-fail err=${t.message ?: t.javaClass.simpleName}")
-                    notifyDebugCapture("onCaptureFailed", "heap", t.message ?: t.javaClass.simpleName)
-                }
+            if (authorizeLegacyPrivilegedBridgeCall("exportDiagnosticsBundle")) {
+                executeExportDiagnosticsBundle()
             }
-            return true
-        }
-
-        /** Starts a performance recording. Returns false when one is running. */
-        @JavascriptInterface
-        fun startPerformanceTrace(): Boolean {
-            val attempt = LukerCdpCapture.claimTraceStart() ?: return false
-            try {
-                val target = File(captureDir(), "luker-trace-${captureStamp()}.json")
-                val origin = resolveCurrentCaptureOrigin()
-                startCaptureThread("luker-trace-start") {
-                    try {
-                        LukerCdpCapture.runTraceStart(attempt, Process.myPid(), origin, target)
-                        notifyDebugCapture("onCaptureStateChanged")
-                    } catch (t: Throwable) {
-                        LukerDebugTrail.append("native", "cdp-capture state=trace-start-fail err=${t.message ?: t.javaClass.simpleName}")
-                        notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
-                    }
-                }
-            } catch (t: Throwable) {
-                LukerCdpCapture.cancelPendingTraceStart(attempt)
-                throw t
-            }
-            return true
-        }
-
-        /**
-         * Ends the recording and hands the trace to the download bridge.
-         * Returns false when nothing is recording.
-         */
-        @JavascriptInterface
-        fun stopPerformanceTrace(): Boolean {
-            if (!LukerCdpCapture.isTraceRecording()) return false
-            startCaptureThread("luker-trace-stop") {
-                try {
-                    val file = LukerCdpCapture.stopTrace()
-                    if (file == null) {
-                        notifyDebugCapture("onCaptureStateChanged")
-                    } else {
-                        enqueueLocalFileRequest(file, file.name, "application/json", deleteOnSuccess = false)
-                        notifyDebugCapture("onCaptureReady", "trace")
-                    }
-                } catch (t: Throwable) {
-                    LukerDebugTrail.append("native", "cdp-capture state=trace-stop-fail err=${t.message ?: t.javaClass.simpleName}")
-                    notifyDebugCapture("onCaptureFailed", "trace", t.message ?: t.javaClass.simpleName)
-                }
-            }
-            return true
         }
 
         @JavascriptInterface
-        fun isPerformanceTraceRecording(): Boolean = LukerCdpCapture.isTraceRecording()
+        fun captureHeapSnapshot(): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("captureHeapSnapshot")) executeCaptureHeapSnapshot() else false
+
+        @JavascriptInterface
+        fun startPerformanceTrace(): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("startPerformanceTrace")) executeStartPerformanceTrace() else false
+
+        @JavascriptInterface
+        fun stopPerformanceTrace(): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("stopPerformanceTrace")) executeStopPerformanceTrace() else false
+
+        @JavascriptInterface
+        fun isPerformanceTraceRecording(): Boolean =
+            if (authorizeLegacyPrivilegedBridgeCall("isPerformanceTraceRecording")) executeIsPerformanceTraceRecording() else false
 
         @JavascriptInterface
         fun setOpenExternalLinksInBrowser(enabled: Boolean) {
-            LukerExternalLinkSettings.setOpenExternally(enabled)
+            if (authorizeLegacyPrivilegedBridgeCall("setOpenExternalLinksInBrowser")) {
+                executeSetOpenExternalLinksInBrowser(enabled)
+            }
         }
 
         @JavascriptInterface
-        fun getEndpoint(): String {
-            val selection = LukerEndpointConfig.load(applicationContext)
-            return JSONObject()
-                .put("baseUrl", selection.resolveBaseUrlOrNull() ?: JSONObject.NULL)
-                .put("usesLocalRuntime", selection.usesDefaultLocalRuntime)
-                .put("isLiteBuild", selection.isLite)
-                .toString()
-        }
+        fun getEndpoint(): String =
+            if (authorizeLegacyPrivilegedBridgeCall("getEndpoint")) executeGetEndpoint() else ""
 
         @JavascriptInterface
         fun openEndpointSettings() {
-            runOnUiThread { showEndpointDialog() }
+            if (authorizeLegacyPrivilegedBridgeCall("openEndpointSettings")) {
+                executeOpenEndpointSettings(verifyLiveUiOrigin = true)
+            }
         }
 
         @JavascriptInterface
         fun reloadWebView() {
-            runOnUiThread {
-                if (LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
-                    bootstrapConfiguredEndpoint()
-                    return@runOnUiThread
-                }
-                if (this@MainActivity::webView.isInitialized) {
-                    webView.reload()
-                }
+            if (authorizeLegacyPrivilegedBridgeCall("reloadWebView")) {
+                executeReloadWebView(verifyLiveUiOrigin = true)
             }
         }
 
         @JavascriptInterface
-        fun getDataDirectory(): String {
-            val selection = LukerEndpointConfig.load(applicationContext)
-            return buildDataDirectoryBridgeJson(applicationContext, selection)
-        }
+        fun getDataDirectory(): String =
+            if (authorizeLegacyPrivilegedBridgeCall("getDataDirectory")) executeGetDataDirectory() else ""
 
         @JavascriptInterface
         fun chooseDataDirectory() {
-            runOnUiThread {
-                if (this@MainActivity::dataLocationCoordinator.isInitialized && !isFinishing && !isDestroyed) {
-                    dataLocationCoordinator.startInAppChangeFlow()
-                } else {
-                    dispatchDataDirectoryResult(restarting = false, canceled = true, error = null)
-                }
+            if (authorizeLegacyPrivilegedBridgeCall("chooseDataDirectory")) {
+                executeChooseDataDirectory(verifyLiveUiOrigin = true)
             }
         }
     }
@@ -2129,8 +2516,7 @@ class MainActivity : AppCompatActivity() {
         mimeType: String?,
     ) {
         val resolvedUrl = resolveDownloadUrl(url) ?: return
-        val resolvedUri = runCatching { Uri.parse(resolvedUrl) }.getOrNull() ?: return
-        if (!isWebViewSameOrigin(resolvedUri)) {
+        if (!isAppSameOrigin(resolvedUrl)) {
             enqueueDownload(url, userAgent, contentDisposition, mimeType)
             return
         }
@@ -2565,10 +2951,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enqueueStreamRequest(req: StreamRequest) {
-        val resolvedUrl = resolveDownloadUrl(req.url)
-        val resolvedUri = resolvedUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        if (resolvedUrl == null || resolvedUri == null || !isWebViewSameOrigin(resolvedUri)) {
-            Log.w(tag, "Rejecting stream download to non-same-origin URL: ${req.url}")
+        val resolvedUrl = resolveAppDownloadUrl(req.url)
+        if (resolvedUrl == null || !isAppSameOrigin(resolvedUrl)) {
+            Log.w(tag, "Rejecting stream download to non-app-origin URL: ${req.url}")
             showStreamDownloadFailure(req.fileName, "origin reject: ${req.url}")
             return
         }
@@ -2576,46 +2961,32 @@ class MainActivity : AppCompatActivity() {
         streamSaveQueue.enqueue(resolved)
     }
 
-    private fun isWebViewSameOrigin(targetUri: Uri): Boolean {
-        val targetScheme = targetUri.scheme?.lowercase() ?: return false
-        if (targetScheme != "http" && targetScheme != "https") return false
-        val targetHost = targetUri.host ?: return false
-        val targetPort = effectivePort(targetScheme, targetUri.port)
-
-        val webUrl = if (this::webView.isInitialized) webView.url else null
-        if (!webUrl.isNullOrBlank()) {
-            val webUri = runCatching { Uri.parse(webUrl) }.getOrNull()
-            val webScheme = webUri?.scheme?.lowercase()
-            val webHost = webUri?.host
-            if (webUri != null && webScheme != null && webHost != null &&
-                (webScheme == "http" || webScheme == "https")
-            ) {
-                val webPort = effectivePort(webScheme, webUri.port)
-                return webScheme == targetScheme &&
-                    webHost.equals(targetHost, ignoreCase = true) &&
-                    webPort == targetPort
-            }
+    private fun resolveAppDownloadUrl(rawUrl: String?): String? {
+        val trimmedUrl = rawUrl?.trim().orEmpty()
+        if (trimmedUrl.isEmpty()) {
+            return null
         }
 
-        val fallbackOrigin = LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull()
-            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        val fallbackScheme = fallbackOrigin?.scheme?.lowercase()
-        val fallbackHost = fallbackOrigin?.host
-        if (fallbackOrigin != null && fallbackScheme != null && fallbackHost != null &&
-            (fallbackScheme == "http" || fallbackScheme == "https")
-        ) {
-            val fallbackPort = effectivePort(fallbackScheme, fallbackOrigin.port)
-            return fallbackScheme == targetScheme &&
-                fallbackHost.equals(targetHost, ignoreCase = true) &&
-                fallbackPort == targetPort
+        val parsedUri = runCatching { Uri.parse(trimmedUrl) }.getOrNull() ?: return null
+        val scheme = parsedUri.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            return parsedUri.toString()
+        }
+        if (scheme != null) {
+            return null
         }
 
-        return false
+        val appBaseUrl = LukerEndpointConfig.load(applicationContext).resolveBaseUrlOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val resolved = runCatching { java.net.URI(appBaseUrl).resolve(trimmedUrl).toString() }.getOrNull() ?: return null
+        val resolvedScheme = runCatching { Uri.parse(resolved).scheme?.lowercase() }.getOrNull()
+        return resolved.takeIf { resolvedScheme == "http" || resolvedScheme == "https" }
     }
 
-    private fun effectivePort(scheme: String, port: Int): Int {
-        if (port != -1) return port
-        return if (scheme == "https") 443 else 80
+    private fun isAppSameOrigin(targetUrl: String?): Boolean {
+        return LukerBridgePolicy.isUrlMatchingAppOrigin(targetUrl, resolveAppOrigin())
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -2645,9 +3016,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enqueueApkInstallDownload(url: String, suggestedName: String?) {
+        if (!LukerApkUpdatePolicy.isAllowedInitialApkUrl(url)) {
+            Log.w(tag, "Rejected APK update download from disallowed URL: $url")
+            LukerDebugTrail.append("native", "apk-update-deny url=$url")
+            Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+
         val parsedUri = runCatching { Uri.parse(url) }.getOrNull()
-        val scheme = parsedUri?.scheme?.lowercase()
-        if (parsedUri == null || (scheme != "http" && scheme != "https")) {
+        if (parsedUri == null) {
             Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
             return
         }
@@ -2658,7 +3035,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val baseName = sanitizeFileName(suggestedName, getString(R.string.update_default_apk_file_name))
-        val fileName = if (baseName.lowercase().endsWith(".apk")) baseName else "$baseName.apk"
+        val fileName = if (baseName.lowercase(Locale.ROOT).endsWith(".apk")) baseName else "$baseName.apk"
         try {
             val request = DownloadManager.Request(parsedUri).apply {
                 setTitle(fileName)
@@ -3165,7 +3542,8 @@ class MainActivity : AppCompatActivity() {
                 dataLocationCoordinator.dismissDialogs()
                 dataLocationCoordinator.hideAllOverlays()
             }
-            currentWebViewUrl = null
+            updateCurrentMainFrameUrl(null)
+            revokePrivilegedBridge()
             backgroundKeepAliveEnabled = false
             generationActive = false
             localGenerationServiceElevated = false
@@ -3185,7 +3563,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        currentWebViewUrl = null
+        updateCurrentMainFrameUrl(null)
+        revokePrivilegedBridge()
         LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
         loadingOverlay.visibility = View.VISIBLE
         loadingProgress.visibility = View.VISIBLE
@@ -3198,6 +3577,7 @@ class MainActivity : AppCompatActivity() {
                 dataLocationCoordinator.hideAllOverlays()
             }
             val baseUrl = selection.resolveBaseUrlOrNull() ?: return
+            syncPrivilegedBridgeRegistration(resolveAppOrigin())
             syncKeepAliveService(selection)
             loadingText.text = getString(R.string.loading_custom_endpoint, baseUrl)
             webView.stopLoading()
@@ -3326,7 +3706,9 @@ class MainActivity : AppCompatActivity() {
                 startPendingDataLocationCleanup()
                 runOnUiThread {
                     if (isBootstrapCurrent(bootstrapToken)) {
-                        LukerCdpCollector.updateAllowedOrigin(resolveAppOrigin())
+                        val appOrigin = resolveAppOrigin()
+                        LukerCdpCollector.updateAllowedOrigin(appOrigin)
+                        syncPrivilegedBridgeRegistration(appOrigin)
                         webView.loadUrl(LukerRuntimeManager.SERVER_URL)
                     }
                 }
@@ -3823,10 +4205,40 @@ class MainActivity : AppCompatActivity() {
             runCatching { unregisterReceiver(apkDownloadReceiver) }
             apkDownloadReceiverRegistered = false
         }
+        revokePrivilegedBridge()
+        removePublicBridgeScript?.invoke()
+        removePublicBridgeScript = null
         super.onDestroy()
     }
 
+    internal interface DocumentStartScriptRegistrar {
+        fun isSupported(): Boolean
+        fun register(webView: WebView, script: String, allowedOriginRules: Set<String>): () -> Unit
+    }
+
+    private object AndroidXDocumentStartScriptRegistrar : DocumentStartScriptRegistrar {
+        override fun isSupported(): Boolean =
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
+        override fun register(
+            webView: WebView,
+            script: String,
+            allowedOriginRules: Set<String>,
+        ): () -> Unit {
+            val handler = WebViewCompat.addDocumentStartJavaScript(webView, script, allowedOriginRules)
+            return { handler.remove() }
+        }
+    }
+
     companion object {
+        @Volatile
+        internal var documentStartScriptRegistrar: DocumentStartScriptRegistrar =
+            AndroidXDocumentStartScriptRegistrar
+
+        internal fun resetDocumentStartScriptRegistrar() {
+            documentStartScriptRegistrar = AndroidXDocumentStartScriptRegistrar
+        }
+
         const val ACTION_OPEN_ENDPOINT_SETTINGS = "com.luker.app.action.OPEN_ENDPOINT_SETTINGS"
         const val ACTION_RELOAD_WEBVIEW = "com.luker.app.action.RELOAD_WEBVIEW"
         const val FULL_REPORT_FILE_NAME = "luker-last-crash-full-report.txt"

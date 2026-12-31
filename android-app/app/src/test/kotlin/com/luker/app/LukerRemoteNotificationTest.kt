@@ -59,6 +59,7 @@ class LukerRemoteNotificationTest {
     }
 
     private fun cleanState() {
+        MainActivity.resetDocumentStartScriptRegistrar()
         LukerRuntimeManager.resetForTest()
         LukerEndpointConfig.resetToDefault(context)
         LukerEndpointStatusNotification.clear(context)
@@ -68,6 +69,17 @@ class LukerRemoteNotificationTest {
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    private fun installRecordingRegistrar() {
+        MainActivity.documentStartScriptRegistrar = object : MainActivity.DocumentStartScriptRegistrar {
+            override fun isSupported(): Boolean = true
+            override fun register(
+                webView: WebView,
+                script: String,
+                allowedOriginRules: Set<String>,
+            ): () -> Unit = {}
+        }
+    }
+
     private fun drainStoppedServices() {
         while (shadowOf(app).nextStoppedService != null) {
             // Drain queued stopped service intents before assertions.
@@ -75,6 +87,7 @@ class LukerRemoteNotificationTest {
     }
 
     private fun launchMainActivity(): ActivityController<MainActivity> {
+        installRecordingRegistrar()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         activityControllers.add(controller)
         ShadowLooper.idleMainLooper()
@@ -83,10 +96,23 @@ class LukerRemoteNotificationTest {
 
     private fun invokeSetBackgroundKeepAlive(activity: MainActivity, enabled: Boolean) {
         val webView = activity.findViewById<WebView>(R.id.lukerWebView)
-        val bridge = shadowOf(webView).getJavascriptInterface("LukerAndroid")
-        assertNotNull("Expected LukerAndroid JS bridge", bridge)
-        val method = bridge!!.javaClass.getMethod("setBackgroundKeepAliveEnabled", Boolean::class.javaPrimitiveType)
-        method.invoke(bridge, enabled)
+        val appUrl = LukerEndpointConfig.load(context).resolveBaseUrlOrNull()
+        assertNotNull("Expected configured app URL", appUrl)
+        val appOrigin = LukerExternalLinkPolicy.originOf(appUrl)
+        if (activity.currentPrivilegedBridgeSecret() == null) {
+            activity.syncPrivilegedBridgeRegistration(appOrigin)
+        }
+        val secret = activity.currentPrivilegedBridgeSecret()
+        assertNotNull("Expected privileged bridge secret", secret)
+        webView.webViewClient.onPageStarted(webView, appUrl, null)
+        val bridge = shadowOf(webView).getJavascriptInterface(LukerBridgePolicy.PRIVILEGED_BRIDGE_JS_NAME)
+        assertNotNull("Expected privileged LukerAndroid JS bridge", bridge)
+        val method = bridge!!.javaClass.getMethod(
+            "setBackgroundKeepAliveEnabled",
+            String::class.java,
+            Boolean::class.javaPrimitiveType,
+        )
+        method.invoke(bridge, secret, enabled)
         ShadowLooper.idleMainLooper()
     }
 

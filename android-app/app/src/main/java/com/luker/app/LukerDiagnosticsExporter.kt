@@ -27,6 +27,10 @@ import java.util.zip.ZipOutputStream
 object LukerDiagnosticsExporter {
     private const val FILE_PROVIDER_AUTHORITY_SUFFIX = ".fileprovider"
     private const val EXPORT_DIR_NAME = "diagnostics"
+    private const val DIAGNOSTICS_ZIP_PREFIX = "luker-diagnostics-"
+    private const val DIAGNOSTICS_ZIP_SUFFIX = ".zip"
+    // Retain only the 3 most recent exported bundles so externalFilesDir/diagnostics does not grow unboundedly.
+    internal const val MAX_RETAINED_DIAGNOSTICS_ZIPS = 3
     private const val MAX_BOOTSTRAP_LOG_BYTES = 512 * 1024
 
     data class ExportResult(val zip: File, val shareUri: Uri, val intent: Intent)
@@ -200,6 +204,8 @@ object LukerDiagnosticsExporter {
                     writeEntry(zip, "cdp/error.txt", ("CDP snapshot error: ${it.message ?: it.javaClass.simpleName}").toByteArray(Charsets.UTF_8))
                 }
         }
+
+        pruneOldDiagnosticZips(exportDir, keepCount = MAX_RETAINED_DIAGNOSTICS_ZIPS, protectedFile = zipFile)
 
         val appLabel = if (BuildConfig.IS_LITE) "Luker Lite" else "Luker"
         val authority = context.packageName + FILE_PROVIDER_AUTHORITY_SUFFIX
@@ -420,6 +426,30 @@ object LukerDiagnosticsExporter {
         zip.putNextEntry(ZipEntry(name))
         zip.write(bytes)
         zip.closeEntry()
+    }
+
+    internal fun pruneOldDiagnosticZips(
+        exportDir: File,
+        keepCount: Int = MAX_RETAINED_DIAGNOSTICS_ZIPS,
+        protectedFile: File? = null,
+    ) {
+        if (!exportDir.isDirectory || keepCount < 0) return
+        val zips = exportDir.listFiles { f ->
+            f.isFile &&
+                f.name.startsWith(DIAGNOSTICS_ZIP_PREFIX) &&
+                f.name.endsWith(DIAGNOSTICS_ZIP_SUFFIX)
+        } ?: return
+        if (zips.size <= keepCount) return
+
+        val protectedName = protectedFile?.name
+        val ordered = zips.sortedWith(
+            compareByDescending<File> { it.name == protectedName }
+                .thenByDescending { it.lastModified() }
+                .thenByDescending { it.name },
+        )
+        for (stale in ordered.drop(keepCount)) {
+            runCatching { stale.delete() }
+        }
     }
 
     internal fun collectLatestTraceFile(cdpDir: File): File? {

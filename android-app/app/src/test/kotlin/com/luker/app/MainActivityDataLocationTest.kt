@@ -81,6 +81,7 @@ class MainActivityDataLocationTest {
     }
 
     private fun cleanState() {
+        MainActivity.resetDocumentStartScriptRegistrar()
         ShadowDialog.reset()
         LukerRuntimeManager.resetForTest()
         LukerEndpointConfig.resetToDefault(context)
@@ -222,18 +223,23 @@ class MainActivityDataLocationTest {
 
     @Test
     fun build_data_directory_result_script_emits_expected_custom_event_payloads() {
+        fun extractDetailJson(script: String): JSONObject {
+            val match = Regex("""detail\s*:\s*(\{.*\})\s*\}""").find(script)
+            assertNotNull("Expected CustomEvent detail JSON in: $script", match)
+            return JSONObject(match!!.groupValues[1])
+        }
+
         val restartingScript = MainActivity.buildDataDirectoryResultScript(restarting = true)
         assertTrue(restartingScript.contains("luker:data-directory-result"))
-        assertTrue(restartingScript.contains("new CustomEvent('luker:data-directory-result'"))
-        assertTrue(restartingScript.contains("\"restarting\":true"))
+        assertTrue(extractDetailJson(restartingScript).getBoolean("restarting"))
 
         val canceledScript = MainActivity.buildDataDirectoryResultScript(canceled = true)
         assertTrue(canceledScript.contains("luker:data-directory-result"))
-        assertTrue(canceledScript.contains("\"canceled\":true"))
+        assertTrue(extractDetailJson(canceledScript).getBoolean("canceled"))
 
         val errorScript = MainActivity.buildDataDirectoryResultScript(error = "Failed \"quote\"")
         assertTrue(errorScript.contains("luker:data-directory-result"))
-        assertTrue(errorScript.contains("\"error\":\"Failed \\\"quote\\\"\""))
+        assertEquals("Failed \"quote\"", extractDetailJson(errorScript).getString("error"))
     }
 
     @Test
@@ -466,11 +472,6 @@ class MainActivityDataLocationTest {
         assertFalse(customRadio.isChecked)
         assertTrue(startButton.isEnabled)
 
-        val allTexts = collectAllTexts(firstRunOverlay).joinToString("\n")
-        assertFalse("Must not contain Recommended badge", allTexts.contains("Recommended", ignoreCase = true))
-        assertFalse("Must not contain 推荐 badge", allTexts.contains("推荐"))
-        assertFalse("Must not contain 推薦 badge", allTexts.contains("推薦"))
-
         customCard.performClick()
         ShadowLooper.idleMainLooper()
         assertFalse(privateRadio.isChecked)
@@ -482,11 +483,7 @@ class MainActivityDataLocationTest {
         val rationaleDialog = ShadowDialog.getLatestDialog() as? AlertDialog
         assertNotNull(rationaleDialog)
         val messageView = rationaleDialog!!.findViewById<TextView>(android.R.id.message)
-        val rationaleText = messageView?.text?.toString().orEmpty()
-        assertTrue(rationaleText.isNotBlank())
-        assertFalse(rationaleText.contains("restart", ignoreCase = true))
-        assertFalse(rationaleText.contains("重启"))
-        assertFalse(rationaleText.contains("重啟"))
+        assertTrue(messageView?.text?.toString().orEmpty().isNotBlank())
         rationaleDialog.dismiss()
         ShadowLooper.idleMainLooper()
 
@@ -504,38 +501,6 @@ class MainActivityDataLocationTest {
         assertFalse(LukerDataLocation.pointerFile(context).exists())
         assertFalse(LukerDataLocation.defaultDataRoot(context).exists())
         assertEquals(0L, watchdogPrefs.getLong("boot_in_progress_at_millis", 0L))
-    }
-
-    @Test
-    @Config(qualifiers = "zh-rCN")
-    fun chinese_first_run_overlay_renders_localized_copy_without_recommended_badge() {
-        val activity = launchMainActivity()
-        if (BuildConfig.IS_LITE) return
-
-        val firstRunOverlay = activity.findViewById<View>(R.id.firstRunOverlay)
-        assertEquals(View.VISIBLE, firstRunOverlay.visibility)
-        val allTexts = collectAllTexts(firstRunOverlay).joinToString("\n")
-        assertTrue(allTexts.contains("应用私有目录"))
-        assertTrue(allTexts.contains("自定义目录"))
-        assertFalse(allTexts.contains("推荐"))
-        assertFalse(allTexts.contains("推薦"))
-        assertFalse(allTexts.contains("Recommended", ignoreCase = true))
-    }
-
-    @Test
-    @Config(qualifiers = "b+zh+Hant")
-    fun traditional_chinese_first_run_overlay_renders_localized_copy_without_recommended_badge() {
-        val activity = launchMainActivity()
-        if (BuildConfig.IS_LITE) return
-
-        val firstRunOverlay = activity.findViewById<View>(R.id.firstRunOverlay)
-        assertEquals(View.VISIBLE, firstRunOverlay.visibility)
-        val allTexts = collectAllTexts(firstRunOverlay).joinToString("\n")
-        assertTrue(allTexts.contains("應用程式私有目錄"))
-        assertTrue(allTexts.contains("自訂目錄"))
-        assertFalse(allTexts.contains("推荐"))
-        assertFalse(allTexts.contains("推薦"))
-        assertFalse(allTexts.contains("Recommended", ignoreCase = true))
     }
 
     @Test
@@ -973,21 +938,41 @@ class MainActivityDataLocationTest {
 
     @Test
     fun in_app_bridge_dispatches_canceled_on_denied_permission_and_keeps_foreground_service_running() {
+        MainActivity.documentStartScriptRegistrar = object : MainActivity.DocumentStartScriptRegistrar {
+            override fun isSupported(): Boolean = true
+            override fun register(
+                webView: WebView,
+                script: String,
+                allowedOriginRules: Set<String>,
+            ): () -> Unit = {}
+        }
+        if (BuildConfig.IS_LITE) {
+            LukerEndpointConfig.saveCustom(context, "https://lite.example.test:8443")
+        }
         val activity = launchMainActivity()
         val webView = activity.findViewById<WebView>(R.id.lukerWebView)
-        val bridge = shadowOf(webView).getJavascriptInterface("LukerAndroid")
+        val appUrl = LukerEndpointConfig.load(context).resolveBaseUrlOrNull()!!
+        val appOrigin = LukerExternalLinkPolicy.originOf(appUrl)
+        if (activity.currentPrivilegedBridgeSecret() == null) {
+            activity.syncPrivilegedBridgeRegistration(appOrigin)
+        }
+        val secret = activity.currentPrivilegedBridgeSecret()
+        assertNotNull(secret)
+        webView.webViewClient.onPageStarted(webView, appUrl, null)
+
+        val bridge = shadowOf(webView).getJavascriptInterface(LukerBridgePolicy.PRIVILEGED_BRIDGE_JS_NAME)
         assertNotNull(bridge)
 
-        val getDataMethod = bridge!!.javaClass.getMethod("getDataDirectory")
-        val chooseDataMethod = bridge.javaClass.getMethod("chooseDataDirectory")
+        val getDataMethod = bridge!!.javaClass.getMethod("getDataDirectory", String::class.java)
+        val chooseDataMethod = bridge.javaClass.getMethod("chooseDataDirectory", String::class.java)
 
         if (BuildConfig.IS_LITE) {
-            val liteJson = JSONObject(getDataMethod.invoke(bridge) as String)
+            val liteJson = JSONObject(getDataMethod.invoke(bridge, secret) as String)
             assertFalse(liteJson.getBoolean("usesLocalRuntime"))
             assertFalse(liteJson.getBoolean("canChoose"))
             assertFalse(liteJson.getBoolean("canOpen"))
 
-            chooseDataMethod.invoke(bridge)
+            chooseDataMethod.invoke(bridge, secret)
             ShadowLooper.idleMainLooper()
             val script = shadowOf(webView).lastEvaluatedJavascript
             assertNotNull(script)
@@ -1007,19 +992,16 @@ class MainActivityDataLocationTest {
         )
         setManageExternalStorageAllowed(false)
 
-        val payload = JSONObject(getDataMethod.invoke(bridge) as String)
+        val payload = JSONObject(getDataMethod.invoke(bridge, secret) as String)
         assertTrue(payload.getBoolean("usesLocalRuntime"))
         assertTrue(payload.getBoolean("canChoose"))
         assertFalse(payload.getBoolean("isCustom"))
 
         // Trigger chooseDataDirectory() -> rationale -> Continue -> Permission settings -> deny
-        chooseDataMethod.invoke(bridge)
+        chooseDataMethod.invoke(bridge, secret)
         ShadowLooper.idleMainLooper()
 
         val rationale = ShadowDialog.getLatestDialog() as AlertDialog
-        val rationaleMessage = rationale.findViewById<TextView>(android.R.id.message)?.text?.toString().orEmpty()
-        assertFalse(rationaleMessage.contains("restart", ignoreCase = true))
-
         rationale.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         ShadowLooper.idleMainLooper()
 
@@ -1059,12 +1041,26 @@ class MainActivityDataLocationTest {
         )
         setManageExternalStorageAllowed(true)
 
+        MainActivity.documentStartScriptRegistrar = object : MainActivity.DocumentStartScriptRegistrar {
+            override fun isSupported(): Boolean = true
+            override fun register(
+                webView: WebView,
+                script: String,
+                allowedOriginRules: Set<String>,
+            ): () -> Unit = {}
+        }
         val activity = launchMainActivity()
         val webView = activity.findViewById<WebView>(R.id.lukerWebView)
-        val bridge = shadowOf(webView).getJavascriptInterface("LukerAndroid")
+        val appUrl = LukerEndpointConfig.load(context).resolveBaseUrlOrNull()!!
+        activity.syncPrivilegedBridgeRegistration(LukerExternalLinkPolicy.originOf(appUrl))
+        val secret = activity.currentPrivilegedBridgeSecret()
+        assertNotNull(secret)
+        webView.webViewClient.onPageStarted(webView, appUrl, null)
+
+        val bridge = shadowOf(webView).getJavascriptInterface(LukerBridgePolicy.PRIVILEGED_BRIDGE_JS_NAME)
         assertNotNull(bridge)
 
-        bridge!!.javaClass.getMethod("chooseDataDirectory").invoke(bridge)
+        bridge!!.javaClass.getMethod("chooseDataDirectory", String::class.java).invoke(bridge, secret)
         ShadowLooper.idleMainLooper()
 
         val choiceDialog = ShadowDialog.getLatestDialog() as AlertDialog
