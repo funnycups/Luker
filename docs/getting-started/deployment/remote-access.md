@@ -8,7 +8,7 @@ Exposes a self-hosted Luker server safely outside your local network over HTTPS 
 
 ## Step 1: Configure Listening, Authentication, and Host Whitelist {#quick-config}
 
-- **In the Admin Panel (recommended)**: open **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)). Under **Security & Access**, turn off **Enable IP whitelist**, enable **Enable HTTP Basic Auth** (or **Enable multi-user accounts** with an admin password), and enable **Enforce Host header whitelist** with your public domain in **Allowed Host patterns**; under **Network & Proxy**, turn on **Listen on external interfaces** (and **Trust CF-Connecting-IP header** if using Cloudflare Tunnel); then open **Raw YAML** (see [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml)) to set `rateLimiting.preferRealIpHeader: true`.
+- **In the Admin Panel (recommended)**: open **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)). Under **Security & Access**, turn off **Enable IP whitelist**, enable **Enable HTTP Basic Auth** (or **Enable multi-user accounts** with an admin password), and enable **Enforce Host header whitelist** with your public domain in **Allowed Host patterns**; under **Network & Proxy**, turn on **Listen on external interfaces** (when using Cloudflare Tunnel, turn on **Trust CF-Connecting-IP header** and optionally turn off **Trust X-Real-IP header**); then open **Raw YAML** (see [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml)) to set `rateLimiting.preferRealIpHeader: true`.
 - **Or edit `config.yaml` directly**:
 
 ```yaml
@@ -70,6 +70,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
@@ -84,6 +85,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 1. Install `cloudflared` from [Cloudflare Tunnel docs](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 2. In the Cloudflare Zero Trust dashboard, create a tunnel and map your public hostname (such as `luker.example.com`) to service `http://127.0.0.1:8000`.
+3. Enable `forwardedHeaders.cfConnectingIp: true` in Luker, and optionally set `forwardedHeaders.xRealIp: false`. When `cfConnectingIp` is enabled, Luker reads `CF-Connecting-IP` ahead of `X-Real-IP`.
 
 ## Step 3: Restart Luker and Verify {#quick-verify}
 
@@ -143,11 +145,12 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
 
-`proxy_http_version 1.1` and the two `Upgrade` / `Connection` lines are what carry WebSocket connections. `X-Real-IP`, `X-Forwarded-For`, and `X-Forwarded-Proto` tell Luker the real client and the original scheme.
+`proxy_http_version 1.1` and the two `Upgrade` / `Connection` lines carry WebSocket connections. `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` pass the real client address, original scheme, and original host to Luker.
 
 ### Apache
 
@@ -162,7 +165,9 @@ Enable `mod_proxy`, `mod_proxy_http`, `mod_proxy_wstunnel`, `mod_rewrite`, `mod_
     SSLCertificateKeyFile /etc/letsencrypt/live/luker.example.com/privkey.pem
 
     ProxyPreserveHost On
+    RequestHeader unset X-Real-IP
     RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Host "luker.example.com"
 
     # Send WebSocket upgrades to Luker over ws://, everything else over http://.
     RewriteEngine On
@@ -175,7 +180,7 @@ Enable `mod_proxy`, `mod_proxy_http`, `mod_proxy_wstunnel`, `mod_rewrite`, `mod_
 </VirtualHost>
 ```
 
-`mod_proxy_wstunnel` and the two `RewriteCond` lines are what carry WebSocket connections. `ProxyPreserveHost` and the `X-Forwarded-Proto` header tell Luker the original host and scheme.
+`mod_proxy_wstunnel` and the two `RewriteCond` lines carry WebSocket connections. `RequestHeader unset X-Real-IP` strips any client-supplied `X-Real-IP` so Luker uses the `X-Forwarded-For` written by Apache. `ProxyPreserveHost`, `X-Forwarded-Proto`, and `X-Forwarded-Host` pass the original host and scheme.
 
 ### Point Luker at the proxy
 
@@ -188,7 +193,7 @@ Use this when you do not have a public IP or a domain. A tunnel opens an outboun
 Several tools do this. Pick one based on how much setup you want:
 
 - **Tailscale** — a private VPN. Only devices you add to your tailnet can reach Luker. No public exposure at all, which makes it the safest option and the easiest for a handful of personal devices.
-- **Cloudflare Tunnel** — `cloudflared` gives Luker a hostname on a Cloudflare-managed domain. Suits users who already run a domain on Cloudflare.
+- **Cloudflare Tunnel** — `cloudflared` gives Luker a hostname on a Cloudflare-managed domain. Suits users who already run a domain on Cloudflare. Enable `forwardedHeaders.cfConnectingIp: true` in Luker, and optionally set `forwardedHeaders.xRealIp: false`; when `cfConnectingIp` is enabled, `CF-Connecting-IP` takes precedence over `X-Real-IP`.
 - **ngrok** — a single command for a temporary public URL. Convenient for a quick test; the URL changes between runs on the free plan.
 - **frp** — a self-hosted relay. Requires a separate server with a public IP, but keeps full control of the relay.
 

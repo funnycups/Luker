@@ -8,7 +8,7 @@
 
 ## 第一步：設定監聽、登入驗證與主機白名單 {#quick-config}
 
-- **管理面板修改**：開啟**使用者設定 → 管理面板 → 後端 → 設定**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)。在**安全與存取**中關閉**啟用 IP 白名單**，開啟**啟用 HTTP Basic Auth** 或**啟用多使用者帳號**，並開啟**強制驗證 Host 標頭白名單**同時將對外網域加入**允許的 Host 規則**；在**網路與代理**中開啟**監聽外部網路介面**，若使用 Cloudflare Tunnel 同時開啟**信任 CF-Connecting-IP 標頭**；隨後點擊右上角**原始 YAML**，詳見[原始 YAML 編輯器](/zh-TW/getting-started/deployment/admin-panel#raw-yaml)，將 `rateLimiting.preferRealIpHeader` 設為 `true`。
+- **管理面板修改**：開啟**使用者設定 → 管理面板 → 後端 → 設定**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)。在**安全與存取**中關閉**啟用 IP 白名單**，開啟**啟用 HTTP Basic Auth** 或**啟用多使用者帳號**，並開啟**強制驗證 Host 標頭白名單**同時將對外網域加入**允許的 Host 規則**；在**網路與代理**中開啟**監聽外部網路介面**，使用 Cloudflare Tunnel 時開啟**信任 CF-Connecting-IP 標頭**並可關閉**信任 X-Real-IP 標頭**；隨後開啟**原始 YAML**，詳見[原始 YAML 編輯器](/zh-TW/getting-started/deployment/admin-panel#raw-yaml)，將 `rateLimiting.preferRealIpHeader` 設為 `true`。
 - **直接編輯 `config.yaml`**：無介面部署可直接修改以下欄位並儲存，若採用多使用者模式將 Basic Auth 區段改為 `enableUserAccounts: true` 並為管理員設定密碼：
 
 ```yaml
@@ -70,6 +70,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
@@ -84,6 +85,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 1. 前往 [Cloudflare Tunnel 下載文件](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) 安裝 `cloudflared`。
 2. 在 Cloudflare Zero Trust 主控台新建隧道，將公網網域如 `luker.example.com` 轉發指向 `http://127.0.0.1:8000`。
+3. 在 Luker 中啟用 `forwardedHeaders.cfConnectingIp: true`，並可將 `forwardedHeaders.xRealIp` 設為 `false`。啟用 `cfConnectingIp` 後，`CF-Connecting-IP` 優先於 `X-Real-IP`。
 
 ## 第三步：重新啟動 Luker 並驗證 {#quick-verify}
 
@@ -143,11 +145,12 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
 
-`proxy_http_version 1.1` 與 `Upgrade`、`Connection` 請求標頭負責承載 WebSocket 連線。`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto` 告訴 Luker 真實用戶端與原始協定。
+`proxy_http_version 1.1` 與 `Upgrade`、`Connection` 請求標頭負責承載 WebSocket 連線。`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto` 與 `X-Forwarded-Host` 向 Luker 傳遞真實用戶端位址、原始協定與原始主機。
 
 ### Apache
 
@@ -162,7 +165,9 @@ server {
     SSLCertificateKeyFile /etc/letsencrypt/live/luker.example.com/privkey.pem
 
     ProxyPreserveHost On
+    RequestHeader unset X-Real-IP
     RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Host "luker.example.com"
 
     # 把 WebSocket 升級送往 ws://，其餘請求送往 http://。
     RewriteEngine On
@@ -175,7 +180,7 @@ server {
 </VirtualHost>
 ```
 
-`mod_proxy_wstunnel` 與 `RewriteCond` 條件負責承載 WebSocket 連線。`ProxyPreserveHost` 與 `X-Forwarded-Proto` 請求標頭告訴 Luker 原始主機與協定。
+`mod_proxy_wstunnel` 與 `RewriteCond` 條件負責承載 WebSocket 連線。`RequestHeader unset X-Real-IP` 清除用戶端附帶的 `X-Real-IP`，使 Luker 依據 Apache 寫入的 `X-Forwarded-For` 識別用戶端位址。`ProxyPreserveHost`、`X-Forwarded-Proto` 與 `X-Forwarded-Host` 向 Luker 傳遞原始主機與協定。
 
 ### 讓 Luker 指向代理
 
@@ -188,7 +193,7 @@ server {
 完成此事的工具不少，按願意投入的設定量選擇一個：
 
 - **Tailscale** —— 私有 VPN。只有加入你的 tailnet 的裝置才能存取 Luker，完全不對外暴露，是個人裝置數量不多時最安全也最省事的選擇。
-- **Cloudflare Tunnel** —— `cloudflared` 讓 Luker 取得一個由 Cloudflare 託管的網域下的主機名稱。適合已經在 Cloudflare 上管理網域的使用者。
+- **Cloudflare Tunnel** —— `cloudflared` 讓 Luker 取得由 Cloudflare 託管的網域主機名稱，適合已在 Cloudflare 上管理網域的使用者。在 Luker 中啟用 `forwardedHeaders.cfConnectingIp: true`，並可關閉 `forwardedHeaders.xRealIp`；啟用後 `CF-Connecting-IP` 優先於 `X-Real-IP`。
 - **ngrok** —— 一條命令即可取得臨時公網 URL。適合快速測試，免費版的 URL 每次執行都會變化。
 - **frp** —— 自建中繼。需要一台有公網 IP 的獨立伺服器，但對中繼擁有完全控制。
 
@@ -240,7 +245,7 @@ hostWhitelist:
 
 ### 代理後面產生正確的 URL
 
-Luker 會根據 `X-Forwarded-Proto` 與 `X-Forwarded-Host` 建構部分絕對 URL，包括 OAuth 回呼連結與區域網路同步配對連結。上面的 nginx 與 Apache 範例都已設定，因此登入與同步連結指向你的公網位址，而不是內部位址。
+Luker 會根據 `X-Forwarded-Proto` 與 `X-Forwarded-Host` 建構部分絕對 URL，包括 OAuth 回呼連結與區域網路同步配對連結。上述 nginx 與 Apache 範例均已設定這兩個請求標頭，使登入與同步連結指向公網位址。
 
 ## 安全
 

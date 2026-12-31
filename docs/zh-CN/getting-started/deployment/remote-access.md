@@ -8,7 +8,7 @@
 
 ## 第一步：配置监听、登录认证与主机白名单 {#quick-config}
 
-- **管理员面板修改**：打开**用户设置 → 管理员面板 → 后端 → 配置**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)。在**安全与访问**中关闭**启用 IP 白名单**，开启**启用 HTTP Basic Auth** 或**启用多用户账户**，并开启**强制校验 Host 请求头白名单**同时将对外域名加入**允许的 Host 规则**；在**网络与代理**中开启**监听外部网络接口**，若使用 Cloudflare Tunnel 同时开启**信任 CF-Connecting-IP 请求头**；随后点击右上角**原始 YAML**，详见[原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)，将 `rateLimiting.preferRealIpHeader` 设为 `true`。
+- **管理员面板修改**：打开**用户设置 → 管理员面板 → 后端 → 配置**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)。在**安全与访问**中关闭**启用 IP 白名单**，开启**启用 HTTP Basic Auth** 或**启用多用户账户**，并开启**强制校验 Host 请求头白名单**同时将对外域名加入**允许的 Host 规则**；在**网络与代理**中开启**监听外部网络接口**，使用 Cloudflare Tunnel 时开启**信任 CF-Connecting-IP 请求头**并可关闭**信任 X-Real-IP 请求头**；随后打开**原始 YAML**，详见[原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)，将 `rateLimiting.preferRealIpHeader` 设为 `true`。
 - **直接编辑 `config.yaml`**：无界面部署可直接修改以下字段并保存，若采用多用户模式将 Basic Auth 段改为 `enableUserAccounts: true` 并为管理员设置密码：
 
 ```yaml
@@ -70,6 +70,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
@@ -84,6 +85,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 1. 前往 [Cloudflare Tunnel 下载文档](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) 安装 `cloudflared`。
 2. 在 Cloudflare Zero Trust 控制台新建隧道，将公网域名如 `luker.example.com` 转发指向 `http://127.0.0.1:8000`。
+3. 在 Luker 中启用 `forwardedHeaders.cfConnectingIp: true`，并可将 `forwardedHeaders.xRealIp` 设为 `false`。启用 `cfConnectingIp` 后，`CF-Connecting-IP` 优先于 `X-Real-IP`。
 
 ## 第三步：重启 Luker 并验证 {#quick-verify}
 
@@ -143,11 +145,12 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
     }
 }
 ```
 
-`proxy_http_version 1.1` 与 `Upgrade`、`Connection` 请求头负责承载 WebSocket 连接。`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto` 告诉 Luker 真实客户端和原始协议。
+`proxy_http_version 1.1` 与 `Upgrade`、`Connection` 请求头负责承载 WebSocket 连接。`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto` 与 `X-Forwarded-Host` 向 Luker 传递真实客户端地址、原始协议与原始主机。
 
 ### Apache
 
@@ -162,7 +165,9 @@ server {
     SSLCertificateKeyFile /etc/letsencrypt/live/luker.example.com/privkey.pem
 
     ProxyPreserveHost On
+    RequestHeader unset X-Real-IP
     RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Host "luker.example.com"
 
     # 把 WebSocket 升级发往 ws://，其余请求发往 http://。
     RewriteEngine On
@@ -175,7 +180,7 @@ server {
 </VirtualHost>
 ```
 
-`mod_proxy_wstunnel` 与 `RewriteCond` 条件负责承载 WebSocket 连接。`ProxyPreserveHost` 和 `X-Forwarded-Proto` 请求头告诉 Luker 原始主机和协议。
+`mod_proxy_wstunnel` 与 `RewriteCond` 条件负责承载 WebSocket 连接。`RequestHeader unset X-Real-IP` 清除客户端附带的 `X-Real-IP`，使 Luker 依据 Apache 写入的 `X-Forwarded-For` 识别客户端地址。`ProxyPreserveHost`、`X-Forwarded-Proto` 与 `X-Forwarded-Host` 向 Luker 传递原始主机与协议。
 
 ### 让 Luker 指向代理
 
@@ -188,7 +193,7 @@ server {
 完成此事的工具不少，按愿意投入的配置量选择一个：
 
 - **Tailscale** —— 私有 VPN。只有加入你的 tailnet 的设备才能访问 Luker，完全不对外暴露，是个人设备数量不多时最安全也最省事的选择。
-- **Cloudflare Tunnel** —— `cloudflared` 让 Luker 获得一个由 Cloudflare 托管的域名下的主机名。适合已经在 Cloudflare 上管理域名的用户。
+- **Cloudflare Tunnel** —— `cloudflared` 让 Luker 获得由 Cloudflare 托管的域名主机名，适合已在 Cloudflare 上管理域名的用户。在 Luker 中启用 `forwardedHeaders.cfConnectingIp: true`，并可关闭 `forwardedHeaders.xRealIp`；启用后 `CF-Connecting-IP` 优先于 `X-Real-IP`。
 - **ngrok** —— 一条命令即可获得临时公网 URL。适合快速测试，免费版的 URL 每次运行都会变化。
 - **frp** —— 自建中继。需要一台有公网 IP 的独立服务器，但对中继拥有完全控制。
 
@@ -240,7 +245,7 @@ hostWhitelist:
 
 ### 代理后面生成正确的 URL
 
-Luker 会根据 `X-Forwarded-Proto` 和 `X-Forwarded-Host` 构造部分绝对 URL，包括 OAuth 回调链接与局域网同步配对链接。上面的 nginx 与 Apache 示例都已设置，因此登录和同步链接指向你的公网地址，而不是内部地址。
+Luker 会根据 `X-Forwarded-Proto` 和 `X-Forwarded-Host` 构造部分绝对 URL，包括 OAuth 回调链接与局域网同步配对链接。上述 nginx 与 Apache 示例均已设置这两个请求头，使登录和同步链接指向公网地址。
 
 ## 安全
 
