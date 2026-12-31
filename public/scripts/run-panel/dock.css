@@ -368,5 +368,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .rpdock, .rpdock * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    .rpdock, .rpdock *, .rpdock *::before, .rpdock *::after { animation: none !important; transition: none !important; }
 }
