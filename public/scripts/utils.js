@@ -1273,7 +1273,9 @@ function parseTimestamp(timestamp) {
     return;
 }
 
-/** Split string to parts no more than length in size.
+/**
+ * Split text up to the requested length without breaking surrogate pairs.
+ * A single code point can exceed the limit when the requested length is one.
  * @param {string} input The string to split.
  * @param {number} length The maximum length of each part.
  * @param {string[]} delimiters The delimiters to use when splitting the string.
@@ -1288,12 +1290,11 @@ export function splitRecursive(input, length, delimiters = ['\n\n', '\n', ' ', '
     }
 
     const delim = delimiters[0] ?? '';
-    const parts = input.split(delim);
-
-    const flatParts = parts.flatMap(p => {
-        if (p.length < length) return p;
+    // The character fallback is terminal, even for a chunk size of one.
+    const flatParts = delim ? input.split(delim).flatMap(p => {
+        if (p.length <= length) return p;
         return splitRecursive(p, length, delimiters.slice(1));
-    });
+    }) : Array.from(input);
 
     // Merge short chunks
     const result = [];
