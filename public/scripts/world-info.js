@@ -10397,7 +10397,6 @@ function filterGroupsByScoring(groups, buffer, removeEntry, scanState, hasSticky
             if (scores[i] < maxScore) {
                 console.debug(`[WI] Entry ${group[i].uid}`, `removed as score loser from inclusion group '${key}'`, group[i]);
                 removeEntry(group[i]);
-                group.splice(i, 1);
                 scores.splice(i, 1);
                 i--;
             }
@@ -10422,7 +10421,7 @@ function filterGroupsByTimedEffects(groups, timedEffects, removeEntry) {
         // If the group has any sticky entries, leave only the sticky entries
         const stickyEntries = group.filter(x => timedEffects.isEffectActive('sticky', x));
         if (stickyEntries.length) {
-            for (const entry of group) {
+            for (const entry of [...group]) {
                 if (stickyEntries.includes(entry)) {
                     continue;
                 }
@@ -10466,8 +10465,9 @@ function filterGroupsByTimedEffects(groups, timedEffects, removeEntry) {
 function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanState, timedEffects) {
     console.debug('[WI] --- INCLUSION GROUP CHECKS ---');
 
+    const splitGroups = (group) => [...new Set(splitCsv(group))];
     const grouped = newEntries.filter(x => x.group).reduce((acc, item) => {
-        item.group.split(/,\s*/).filter(x => x).forEach(group => {
+        splitGroups(item.group).forEach(group => {
             if (!acc[group]) {
                 acc[group] = [];
             }
@@ -10481,9 +10481,15 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
         return;
     }
 
-    const removeEntry = (entry) => newEntries.splice(newEntries.indexOf(entry), 1);
+    // An entry that is removed from one of its groups must not win a later one.
+    const removeEntry = (entry) => {
+        for (const list of [newEntries, ...Object.values(grouped)]) {
+            const index = list.indexOf(entry);
+            if (index !== -1) list.splice(index, 1);
+        }
+    };
     function removeAllBut(group, chosen, logging = true) {
-        for (const entry of group) {
+        for (const entry of [...group]) {
             if (entry === chosen) {
                 continue;
             }
@@ -10494,6 +10500,17 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
     }
 
     const hasStickyMap = filterGroupsByTimedEffects(grouped, timedEffects, removeEntry);
+
+    // Groups that were already activated have no free place. Clear them first, so their entries do not win other groups.
+    const activatedGroups = new Set(Array.from(allActivatedEntries.values()).flatMap(x => splitGroups(x.group)));
+    for (const [key, group] of Object.entries(grouped)) {
+        if (activatedGroups.has(key) && !hasStickyMap.get(key)) {
+            console.debug(`[WI] Skipping inclusion group check, group '${key}' was already activated`);
+            // We need to forcefully deactivate all other entries in the group
+            removeAllBut(group, null, false);
+        }
+    }
+
     filterGroupsByScoring(grouped, buffer, removeEntry, scanState, hasStickyMap);
 
     for (const [key, group] of Object.entries(grouped)) {
@@ -10503,13 +10520,6 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
         const hasAnySticky = hasStickyMap.get(key);
         if (hasAnySticky) {
             console.debug(`[WI] Skipping inclusion group check, group '${key}' has sticky entries`);
-            continue;
-        }
-
-        if (Array.from(allActivatedEntries.values()).some(x => x.group === key)) {
-            console.debug(`[WI] Skipping inclusion group check, group '${key}' was already activated`);
-            // We need to forcefully deactivate all other entries in the group
-            removeAllBut(group, null, false);
             continue;
         }
 
