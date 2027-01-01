@@ -3152,6 +3152,8 @@
                                 <datalist id="model_openai_select_fill"></datalist>
                                 <h4 data-i18n="Available Models">Available Models</h4>
                                 <select id="model_openai_select">
+                                    <optgroup id="openai_external_category" label="From API" data-i18n="[label]From API">
+                                    </optgroup>
                                     <optgroup label="GPT-6">
                                         <option value="gpt-6.1-sol">gpt-6.1-sol</option>
                                         <option value="gpt-6.1-terra">gpt-6.1-terra</option>
@@ -3247,8 +3249,6 @@
                                         <option value="babbage-002">babbage-002 (deprecated)</option>
                                         <option value="davinci-002">davinci-002 (deprecated)</option>
                                     </optgroup>
-                                    <optgroup id="openai_external_category" label="External">
-                                    </optgroup>
                                 </select>
                                 <h4><label for="openai_token_limit_parameter" data-i18n="Output token limit parameter">Output token limit parameter</label></h4>
                                 <select id="openai_token_limit_parameter">
@@ -3259,10 +3259,6 @@
                                 <label for="openai_bypass_status_check" class="checkbox_label">
                                     <input id="openai_bypass_status_check" type="checkbox" />
                                     <span data-i18n="Bypass API status check">Bypass API status check</span>
-                                </label>
-                                <label for="openai_show_external_models" class="checkbox_label">
-                                    <input id="openai_show_external_models" type="checkbox" />
-                                    <span data-i18n="Show External models (provided by API)">Show "External" models (provided by API)</span>
                                 </label>
                                 <div id="openai_chatgpt_plan_hint" class="openai-chatgpt-plan-hint flex-container alignitemscenter">
                                     <small data-i18n="Want to use your ChatGPT subscription?">Want to use your ChatGPT subscription?</small>

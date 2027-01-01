@@ -15,6 +15,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed text input prompts failing to open in the desktop app.
 
+### Connections & Models
+
+- Removed the OpenAI external model toggle and always display models returned by the API at the top of the model list.
+
 </details>
 
 ## v2.11.0-rc.3 (2027-01-01)

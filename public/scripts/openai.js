@@ -1110,7 +1110,6 @@ const default_settings = {
     base_urls_by_source: {},
     chat_completion_source: chat_completion_sources.CUSTOM,
     max_context_unlocked: false,
-    show_external_models: false,
     chat_completion_custom_models: [],
     proxy_password: '',
     assistant_prefill: '',
@@ -3189,6 +3188,28 @@ function reconcileModelSelection(selectSelector, modelList, savedModelId) {
  *
  * @param {{ selectSelector: string, datalistSelector: string, modelList?: Array<{id?: string}>, savedModelId?: string }} params
  */
+function isNativeOptionHidden(option) {
+    if (!(option instanceof HTMLOptionElement)) {
+        return true;
+    }
+    if (option.hidden || option.style?.display === 'none') {
+        return true;
+    }
+    const parent = option.parentElement;
+    if (parent?.tagName === 'OPTGROUP' && (parent.hidden || parent.style?.display === 'none')) {
+        return true;
+    }
+    return false;
+}
+
+function hasVisibleSelectOption(selectEl, value) {
+    if (!(selectEl instanceof HTMLSelectElement) || !value) {
+        return false;
+    }
+    const target = String(value);
+    return Array.from(selectEl.options).some((opt) => opt.value === target && !isNativeOptionHidden(opt));
+}
+
 function syncSourceModelInputs({ selectSelector, datalistSelector, modelList = [], savedModelId = '' }) {
     const $select = $(selectSelector);
     const $datalist = $(datalistSelector);
@@ -3246,7 +3267,7 @@ function syncSourceModelInputs({ selectSelector, datalistSelector, modelList = [
     // Set selectedIndex = -1 directly to actually show "nothing selected".
     const savedId = String(savedModelId || '');
     const selectEl = $select.get(0);
-    if (savedId && $select.find(`option[value="${CSS.escape(savedId)}"]`).length > 0) {
+    if (savedId && hasVisibleSelectOption(selectEl, savedId)) {
         $select.val(savedId);
     } else if (selectEl) {
         selectEl.selectedIndex = -1;
@@ -3313,13 +3334,15 @@ function saveModelList(data) {
                     text: model.id,
                 }));
         });
-        if (oai_settings.show_external_models) {
-            syncSourceModelInputs({
-                selectSelector: '#model_openai_select',
-                datalistSelector: '#model_openai_select_fill',
-                modelList: model_list,
-                savedModelId: oai_settings.openai_model,
-            });
+        syncSourceModelInputs({
+            selectSelector: '#model_openai_select',
+            datalistSelector: '#model_openai_select_fill',
+            modelList: model_list,
+            savedModelId: oai_settings.openai_model,
+        });
+        if (!oai_settings.openai_model && model_list.length > 0) {
+            oai_settings.openai_model = model_list[0].id;
+            $('#openai_model_id').val(oai_settings.openai_model).trigger('input');
         }
     }
 
@@ -6910,7 +6933,6 @@ function loadOpenAISettings(data, settings) {
     characterBoundPresetState.runtimeOptions.clear();
     characterBoundPresetState.active = false;
     updateCharacterBoundPresetBadge(false);
-    $('#openai_external_category').toggle(oai_settings.show_external_models);
     $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
     updateReverseProxyConflictWarning();
     if (String(oai_settings.reverse_proxy || '').trim() !== '') {
@@ -12072,12 +12094,6 @@ export function initOpenAI() {
         saveSettingsDebounced();
     });
 
-    $('#openai_show_external_models').on('input', function () {
-        oai_settings.show_external_models = !!$(this).prop('checked');
-        $('#openai_external_category').toggle(oai_settings.show_external_models);
-        saveSettingsDebounced();
-    });
-
     $('#openai_proxy_access_key').on('input', function () {
         oai_settings.proxy_password = String($(this).val());
         saveSettingsDebounced();
@@ -12509,7 +12525,7 @@ export function initOpenAI() {
             }
             const $picker = $(select);
             const pickerEl = $picker.get(0);
-            if (value && $picker.find(`option[value="${CSS.escape(value)}"]`).length > 0) {
+            if (value && hasVisibleSelectOption(pickerEl, value)) {
                 $picker.val(value);
             } else if (pickerEl) {
                 // .val('') is a no-op on a <select> without an empty option — it

@@ -231,7 +231,6 @@
             ]
         }
     ],
-    "show_external_models": false,
     "assistant_prefill": "",
     "assistant_impersonation": "",
     "use_sysprompt": false,
