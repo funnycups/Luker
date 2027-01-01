@@ -10695,8 +10695,16 @@ function convertNovelLorebook(inputObj) {
 export function convertCharacterBook(characterBook) {
     const result = { entries: {} };
 
+    // Card entry ids are optional and not necessarily unique. An entry without
+    // its own id gets a free one that no other entry of the card uses.
+    const cardIds = new Set(characterBook.entries.map(entry => String(entry.id)));
+
     characterBook.entries.forEach((entry, index) => {
-        const entryUid = entry.id !== undefined ? entry.id : index;
+        let entryUid = entry.id;
+        if (entryUid === undefined || entryUid === null || entryUid in result.entries) {
+            entryUid = index;
+            while (cardIds.has(String(entryUid)) || entryUid in result.entries) entryUid++;
+        }
 
         result.entries[entryUid] = {
             ...newWorldInfoEntryTemplate,
