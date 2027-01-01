@@ -11,6 +11,7 @@ import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { getChatRepo, getStatsRepo, setReadOnly } from '../../src/storage/index.js';
 import { ChatRepo } from '../../src/storage/repositories/chat-repo.js';
+import { withWriterLock } from '../../src/sync/in-progress-gate.js';
 import { initUserStorage, toKey } from '../../src/users.js';
 import { router as statsRouter } from '../../src/endpoints/stats.js';
 import * as statsEndpoint from '../../src/endpoints/stats.js';
@@ -144,6 +145,30 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled', 'fulfilled']);
         expect(saves).toMatchObject({ words: [1, 2], maxActive: 1 });
         expect((await getStatsRepo().get(handle)).Alice.user_word_count).toBe(2);
+    });
+
+    testWithResources('a flush waiting for the gate does not block a flush made under the writer lock', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'writer-overlap', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const firstSave = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        const saves = trackSaves(async (call) => {
+            started.resolve();
+            if (call === 1) await firstSave.promise;
+        });
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 1 } });
+        const running = flushStatsForHandle(owner);
+        await started.promise;
+        // A storage migration flushes the stats while it holds the writer lock.
+        const migration = withWriterLock(dirs.root, () => flushStatsForHandle(owner));
+        const waiting = flushStatsForHandle(owner);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 2 } });
+        firstSave.resolve();
+        await Promise.all([running, migration, waiting]);
+
+        expect(saves).toMatchObject({ words: [1, 2], maxActive: 1 });
     });
 
     testWithResources('recreated stats are saved after a flush that is already running', async (scope) => {
