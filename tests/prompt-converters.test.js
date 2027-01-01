@@ -1497,6 +1497,21 @@ describe('convertClaudeMessages', () => {
         expect(result.messages[0].role).toBe('user');
     });
 
+    test.each(['{"sides": 20', '{"text": "cut', 'not json'])('keeps the conversation usable after malformed tool arguments: %s', (args) => {
+        const messages = [
+            { role: 'user', content: 'Roll a die' },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'roll', arguments: args } }] },
+            { role: 'tool', tool_call_id: 'toolu_1', content: 'Error: invalid arguments' },
+            { role: 'user', content: 'Try again' },
+        ];
+        const result = mod.convertClaudeMessages(messages, '', true, true, names);
+        expect(result.messages[1]).toEqual({
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'toolu_1', name: 'roll', input: {} }],
+        });
+        expect(result.messages[2].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'toolu_1' });
+    });
+
     test('converts system messages to user role after extraction', () => {
         const messages = [
             { role: 'user', content: 'Hi' },
