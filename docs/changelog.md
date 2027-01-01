@@ -6,6 +6,17 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
+## Unreleased
+
+<details>
+<summary>Detailed changes</summary>
+
+### Client Apps
+
+- Fixed text input prompts failing to open in the desktop app.
+
+</details>
+
 ## v2.11.0-rc.3 (2027-01-01)
 
 - **Cross-Platform C++ Native Core & Rewrites**: Shipped the C++ native core across official Docker images, desktop installers, and prebuilt packages for macOS, Linux, and Windows, rewrote and upgraded HuggingFace BPE tokenization, local vector search, PNG codecs, and character card image handling, and upgraded server outbound HTTP transport to HTTP/2.
