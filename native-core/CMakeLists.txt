@@ -253,6 +253,13 @@ if(LUKER_NATIVE_BUILD_NODE_ADDON)
         target_link_options(luker_native_addon PRIVATE /DELAYLOAD:node.exe)
     elseif(APPLE)
         target_link_options(luker_native_addon PRIVATE -undefined dynamic_lookup)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
+        # Host Node supplies the Node-API entry points at dlopen time; keep them
+        # undefined and hide static C++ runtime symbols from this addon.
+        target_link_options(luker_native_addon PRIVATE
+            -Wl,-z,undefs
+            -Wl,--exclude-libs,ALL
+        )
     elseif(LUKER_NATIVE_STATIC_STDLIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(luker_native_addon PRIVATE -static-libstdc++ -static-libgcc)
     endif()
