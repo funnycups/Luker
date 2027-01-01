@@ -11,6 +11,29 @@ const TIKTOKEN_URL = pathToFileURL(resolve(REPO_ROOT, 'src/tiktoken-adapter.js')
 const TRANSFORMERS_URL = pathToFileURL(resolve(REPO_ROOT, 'src/transformers.js')).href;
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
+describe('VFS Bash Worker startup', () => {
+    test.each([
+        ['jitless Node', ['--jitless']],
+        ['HarmonyOS launch flags', ['--no-verify-heap', '--jitless', '--preserve-symlinks', '--preserve-symlinks-main']],
+    ])('executeVfsBash runs a command under %s', (_label, flags) => {
+        // Exercise the runner's execArgv handling, not just the standalone Worker entry.
+        const code = `
+            import { InMemoryFs } from 'just-bash';
+            import { executeVfsBash } from './src/ai/bash-runner.js';
+            const { exitCode, stdout } = await executeVfsBash({
+                vfs: new InMemoryFs(), command: 'printf worker-ok', callId: 'jitless',
+            });
+            console.log(JSON.stringify({ exitCode, stdout }));
+        `;
+        const out = execFileSync(process.execPath, [...flags, '--input-type=module', '-e', code], {
+            cwd: REPO_ROOT,
+            encoding: 'utf8',
+            timeout: 15_000,
+        });
+        expect(JSON.parse(out.trim().split('\n').pop())).toEqual({ exitCode: 0, stdout: 'worker-ok' });
+    });
+});
+
 describe('fetch-patch under --jitless', () => {
     function fetchUnder(args = [], env = {}) {
         const code = `

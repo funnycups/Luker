@@ -219,6 +219,11 @@ function getCleanWorkerExecArgv() {
     const argv = Array.isArray(process.execArgv) ? process.execArgv : [];
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
+        // HarmonyOS sets these V8 flags on the host. Worker rejects them in
+        // explicit execArgv, and neither takes a following argument.
+        if (arg === '--jitless' || arg === '--no-verify-heap') {
+            continue;
+        }
         if (WORKER_DISALLOWED_EXEC_ARGV.has(arg) || arg === '--input-type') {
             i += 1;
             continue;
