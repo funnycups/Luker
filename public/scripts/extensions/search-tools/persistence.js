@@ -138,7 +138,8 @@ async function readPayload(context) {
     }
     const getResult = await fs.get();
     if (!getResult.ok) {
-        throw new Error(`[search-tools] floor-state get failed (${getResult.reason}): ${getResult.hint}`);
+        const error = new Error(`[search-tools] floor-state get failed (${getResult.reason}): ${getResult.hint}`);
+        throw Object.assign(error, { reason: getResult.reason });
     }
     return isPlainObject(getResult.state) ? getResult.state : {};
 }

@@ -314,12 +314,12 @@ function materializeSearchAgentSnapshot(chatKey, anchorChatIndex, { anchorHash, 
 }
 
 function getChatKey(context) {
+    const chatId = String(context.chatId || context.getCurrentChatId?.() || '').trim();
     if (context.groupId) {
-        return `group:${context.groupId}`;
+        return `group:${context.groupId}:${chatId}`;
     }
 
     const avatar = String(context.characters?.[context.characterId]?.avatar || '').trim();
-    const chatId = String(context.chatId || context.getCurrentChatId?.() || '').trim();
     if (!avatar || !chatId) {
         return '';
     }
@@ -360,7 +360,7 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
     if (latestManagedEntries.length === 0) {
         // Bootstrap from a pre-existing chat lorebook on a never-touched chat.
         const existingEntries = await loadLegacyManagedEntries(context);
-        if (existingEntries.length > 0) {
+        if (existingEntries.length > 0 && getChatKey(context) === chatKey) {
             latestManagedEntries = existingEntries;
         }
     }
@@ -1484,6 +1484,8 @@ async function storeCompletedSearchAgentSnapshot(context, anchor, result) {
 
     const mutationCount = Math.max(0, Math.floor(Number(result?.mutationCount || 0)));
     const commitResult = await commitManagedEntries(context, { chatIndex: anchorChatIndex }, managedEntries);
+    // Another chat was opened meanwhile, and the cache holds its entries now.
+    if (getChatKey(context) !== chatKey) return null;
     if (!commitResult.ok) {
         console.warn(`[search-tools] floor-state commit failed (reason=${commitResult.reason}, hint=${commitResult.hint})`);
         // Anchor lost mid-write (the user message was deleted or is no longer
@@ -2208,6 +2210,8 @@ function registerSearchToolsChatChangedSync(context = getContext()) {
         void loadSearchToolsChatState(liveContext, { force: true })
             .then(() => syncSharedLorebookForCurrentChat(liveContext))
             .catch((error) => {
+                // Another chat was opened meanwhile and loads its own state.
+                if (error?.reason === 'VALIDATION_TARGET') return;
                 const detail = String(error?.message || error);
                 console.error(`[${MODULE_NAME}] Failed to reload search chat state on chat change`, error);
                 toastr?.error?.(i18nFormat('Failed to load search state: ${0}', detail));
@@ -2361,4 +2365,5 @@ export {
     registerSearchToolsStructuralSync,
     resolveSearchAgentAi,
     runPreRequestSearchAgent,
+    storeCompletedSearchAgentSnapshot,
 };

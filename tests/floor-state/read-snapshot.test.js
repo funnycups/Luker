@@ -137,6 +137,27 @@ describe('readFloorStateSnapshot', () => {
         expect(spies.patchChatState).not.toHaveBeenCalled();
     });
 
+    test('fails when another chat is opened during the read', async () => {
+        const { deps } = makeReadOnlyDeps({
+            storeData: {
+                notes__floor_log: { version: 1, commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/n', value: 1 }] }] },
+            },
+        });
+        let openChat = 'Alice';
+        const readLog = deps.getChatState;
+        const res = await readFloorStateSnapshot({ namespace: 'notes' }, {
+            ...deps,
+            getTarget: () => ({ avatar_url: `${openChat}.png`, file_name: openChat }),
+            getChatState: async (ns) => {
+                const result = await readLog(ns);
+                openChat = 'Bob';
+                return result;
+            },
+        });
+
+        expect(res).toEqual({ ok: false, state: null, reason: STATE_ERROR_REASONS.VALIDATION_TARGET, hint: expect.any(String) });
+    });
+
     test('rejects empty namespace or namespace ending with __floor_log', async () => {
         const { deps, spies } = makeReadOnlyDeps();
 

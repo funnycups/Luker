@@ -608,7 +608,10 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         expect(map[0]).toMatchObject({ capsuleText: 'pre-anchor-list' });
     });
 
-    test('throws on floor-log write failure during v0 migration without deleting legacy anchors or stamping schema version', async () => {
+    test.each([
+        ['floor-log write failure', 'LOG_WRITE_FAILED', 'disk full'],
+        ['another chat being opened', 'VALIDATION_TARGET', 'another chat was opened'],
+    ])('throws on %s during v0 migration without deleting legacy anchors or stamping schema version', async (_, reason, hint) => {
         const chatRef = { value: [userMsg('u1'), asstMsg('a1')] };
         const { store, context } = makeContext(chatRef);
         const a1 = buildAnchorAt(chatRef.value, 0);
@@ -622,23 +625,98 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
             stageOutputs: [],
         });
 
-        // Simulate floor-log write failure during fs.patch
+        // Simulate the failure during fs.patch
         const origCreateFloorState = context.createFloorState.bind(context);
         context.createFloorState = async (opts) => {
             const inst = await origCreateFloorState(opts);
             return {
                 ...inst,
                 ready: () => inst.ready(),
-                patch: async () => ({ ok: false, reason: 'LOG_WRITE_FAILED', hint: 'disk full' }),
+                patch: async () => ({ ok: false, reason, hint }),
                 get: () => inst.get(),
                 destroy: () => inst.destroy(),
             };
         };
 
-        await expect(migrateLegacyAnchorsIfNeeded(context)).rejects.toThrow(/LOG_WRITE_FAILED|disk full/);
+        await expect(migrateLegacyAnchorsIfNeeded(context)).rejects.toThrow(hint);
         expect(store._raw.has(bindingConstants.LEGACY_INDEX_NAMESPACE)).toBe(true);
         expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`)).toBe(true);
         expect(store._raw.has(bindingConstants.SCHEMA_NAMESPACE)).toBe(false);
+    });
+
+    // '' stands for the moment in which the messages of the same chat are being reloaded.
+    test.each([
+        [['legacy', 'alice']],
+        [['v1', 'alice']],
+        [['new', 'alice', 'bob']],
+        [['legacy', '', 'legacy']],
+        [['v1', '', 'v1']],
+        [['legacy', 'alice', 'legacy']],
+        [['v1', 'alice', 'v1']],
+    ])('only touches the chat it was started in: %j', async (opened) => {
+        const messages = [userMsg('u1'), asstMsg('a1'), userMsg('u2'), asstMsg('a2')];
+        const at = (floor, capsuleText) => ({ anchorHash: buildAnchorAt(messages, floor).hash, capsuleText, stageOutputs: [] });
+        const logOf = (name, keys = [0, 2]) => ({ version: 1, commits: [0, 2].map((floor, i) =>
+            ({ floor, swipeId: 0, patches: [{ op: 'add', path: `/${keys[i]}`, value: at(floor, `${name} ${floor}`) }] })) });
+        const LOG = `${bindingConstants.STATE_NAMESPACE}__floor_log`;
+        const current = name => ({ [LOG]: logOf(name), [bindingConstants.SCHEMA_NAMESPACE]: { version: bindingConstants.SCHEMA_VERSION } });
+        const stored = {
+            new: {},
+            v1: { [LOG]: logOf('v1', [1, 3]) },
+            legacy: {
+                [bindingConstants.LEGACY_INDEX_NAMESPACE]: { version: 2, anchors: [1, 3] },
+                [`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`]: at(0, 'legacy 0'),
+                [`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}3`]: at(2, 'legacy 2'),
+            },
+            alice: current('alice'),
+            bob: current('bob'),
+        };
+
+        // Open the next chat after every possible number of state requests.
+        const switches = opened.length - 1;
+        for (let first = 1; first <= 16; first++) for (let second = first; second <= (switches > 1 ? 16 : first); second++) {
+            const chats = structuredClone(stored);
+            const chatRef = { value: messages };
+            const { context } = makeContext(chatRef);
+            let [open, requests] = [opened[0], 0];
+            const target = () => ({ avatar_url: `${open}.png`, file_name: open });
+            const request = async (run, options) => {
+                const chat = chats[(options?.target ?? target()).file_name];
+                const result = { ok: true, ...run(chat) };
+                await new Promise(resolve => setImmediate(resolve));
+                requests += 1;
+                const next = opened[(requests >= first) + (switches > 1 && requests >= second)];
+                chatRef.value = next ? messages : [];
+                open = next || open;
+                return result;
+            };
+            const state = {
+                getChatState: (ns, options) => request(chat => ({ state: structuredClone(chat[ns] ?? null) }), options),
+                deleteChatState: (ns, options) => request(chat => ({ updated: delete chat[ns] }), options),
+                async updateChatState(ns, updater, options) {
+                    const value = await updater(structuredClone(chats[(options?.target ?? target()).file_name][ns] ?? {}));
+                    return request(chat => ({ updated: Boolean(chat[ns] = structuredClone(value)) }), options);
+                },
+            };
+            const fsDeps = { ...state, buildObjectPatchOperationsAsync, getTarget: target, getChat: () => chatRef.value };
+            Object.assign(context, state, {
+                resolveChatStateTarget: target,
+                createFloorState: async options => createFloorStateWithDeps(options, fsDeps),
+            });
+
+            // A chat can be loaded a second time before its upgrade is done.
+            const upgrades = await Promise.allSettled([migrateLegacyAnchorsIfNeeded(context), migrateLegacyAnchorsIfNeeded(context)]);
+            for (const { status, reason: error } of upgrades) if (status === 'rejected') expect(error).toMatchObject({ reason: 'VALIDATION_TARGET' });
+            expect(chats.alice).toEqual(stored.alice);
+            expect(chats.bob).toEqual(stored.bob);
+
+            // Nothing is lost: the upgrade is complete once the chat is opened again.
+            [open, requests, chatRef.value] = [opened[0], -1000, messages];
+            await settleChatChanged();
+            await migrateLegacyAnchorsIfNeeded(context);
+            const capsules = Object.entries(await loadAnchorMap(context)).map(([key, value]) => [key, value.capsuleText]);
+            expect({ first, second, capsules }).toEqual({ first, second, capsules: open === 'new' ? [] : [['0', `${open} 0`], ['2', `${open} 2`]] });
+        }
     });
 
     test('throws when schema version read fails instead of falling back to version 0', async () => {

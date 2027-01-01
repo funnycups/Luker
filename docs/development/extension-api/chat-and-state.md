@@ -470,7 +470,7 @@ readFloorStateSnapshot(options: { namespace: string }): Promise<
 Reads a pure read-only snapshot of a floor-state namespace for the active chat. It loads `<namespace>__floor_log` and replays surviving commits against the current chat's active swipes in memory, without registering a floor-state instance, running legacy migration, writing orphan backups, or modifying persisted chat state.
 
 - Returns `{ ok: true, state: null }` when the commit log is empty.
-- Returns `{ ok: false, state: null, reason, hint? }` using `STATE_ERROR_REASONS` (`VALIDATION_ARGS`, `VALIDATION_TARGET` when no chat is open, `REPLAY_BROKEN`, `TRANSPORT_ERROR`, `HTTP_ERROR`).
+- Returns `{ ok: false, state: null, reason, hint? }` using `STATE_ERROR_REASONS` (`VALIDATION_ARGS`, `VALIDATION_TARGET` when no chat is open or another one was opened during the read, `REPLAY_BROKEN`, `TRANSPORT_ERROR`, `HTTP_ERROR`).
 
 ```js
 const ctx = Luker.getContext();
@@ -572,7 +572,7 @@ Every write returns `{ok: false, reason, hint}` on failure. Possible `reason` va
 | Reason | When it fires | Suggested handling |
 |---|---|---|
 | `VALIDATION_ARGS` | Bad arguments (empty namespace, non-function updater, reducer threw) | Fix caller — this is a programmer bug |
-| `VALIDATION_TARGET` | No active chat | Skip the write silently, retry once the user opens one |
+| `VALIDATION_TARGET` | No active chat, or another chat was opened before the operation finished (a write that was already sent still completes in its own chat) | Skip the write silently. Without an active chat, retry once the user opens one |
 | `VALIDATION_COMMIT` | floor-state only: override violates monotonicity, malformed commit, floor out of range | Caller's `floor` argument is wrong, recompute and re-issue |
 | `INSTANCE_DESTROYED` | floor-state instance was destroyed | Reload the chat or rebuild the instance |
 | `CONFLICT` | HTTP 409 even after retry | Re-read current state and try again |

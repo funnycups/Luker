@@ -128,7 +128,7 @@ import {
     seqToFloor,
 } from './persistence.js';
 import { evictInactiveMemoryCaches } from './cache-eviction.js';
-import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
+import { STATE_ERROR_REASONS, makeStateError } from '../../lib/state-errors.js';
 import {
     LEVEL,
     normalizeText,
@@ -1044,7 +1044,10 @@ async function loadMemoryStoreByTarget(context, target) {
         // in fs.get(). We never read the log namespace directly here.
         const fs = await getFloorStateInstance(context);
         await fs.ready();
-        const payloadResult = await fs.get();
+        // Floor state reads the chat that is open now, which can be another one already.
+        const payloadResult = getChatKey(context) === getChatKey(context, target)
+            ? await fs.get()
+            : makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'another chat was opened');
         if (!payloadResult.ok) {
             // A read failure (transient HTTP / REPLAY_BROKEN / destroyed) must
             // NOT degrade to an empty payload — the caller would cache an
@@ -1056,7 +1059,8 @@ async function loadMemoryStoreByTarget(context, target) {
             const message = isReplayBroken
                 ? i18n('Memory graph log replay failed, data may be unrecoverable. Use Reset or Import to recover.')
                 : i18nFormat('Memory graph load failed: ${0}', payloadResult.hint || payloadResult.reason || i18n('reason unknown'));
-            notifyError(message);
+            // Opening another chat meanwhile is not a failure worth reporting.
+            if (payloadResult.reason !== STATE_ERROR_REASONS.VALIDATION_TARGET) notifyError(message);
             throw new Error(`[${MODULE_NAME}] loadMemoryStoreByTarget read failed (reason=${payloadResult.reason}, hint=${payloadResult.hint})`);
         }
         const payload = payloadResult.state || {};
@@ -10617,7 +10621,14 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
     try {
         const fs = await getFloorStateInstance(runtimeContext);
         await fs.ready();
+        // Another chat was opened meanwhile, before or during the read.
+        if (getChatKey(runtimeContext) !== chatKey) {
+            return memoryStoreCache.get(chatKey) || null;
+        }
         const getResult = await fs.get();
+        if (getResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+            return memoryStoreCache.get(chatKey) || null;
+        }
         if (!getResult.ok) {
             console.error(`[${MODULE_NAME}] floor-state get failed during cache refresh (reason=${getResult.reason}, hint=${getResult.hint})`);
             notifyError(i18nFormat('Memory graph load failed: ${0}', getResult.hint || getResult.reason || i18n('reason unknown')));

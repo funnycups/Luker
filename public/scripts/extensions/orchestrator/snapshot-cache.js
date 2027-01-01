@@ -163,9 +163,12 @@ export async function loadOrchestratorChatState(context) {
     try {
         await migrateLegacyAnchorsIfNeeded(context);
         const map = await loadAnchorMap(context);
+        if (getChatKey(context) !== chatKey) return;
         setLatestAnchorMap(chatKey, map);
         refreshActiveSnapshotFromCache(context);
     } catch (error) {
+        // Another chat was opened meanwhile and loads its own state.
+        if (error?.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) return;
         console.error(`[${MODULE_NAME}] Failed to load orchestration state`, error);
         globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
     }
@@ -292,10 +295,14 @@ export async function refreshOrchestratorStateAfterStructuralEvent(context) {
     try {
         map = await loadAnchorMap(context);
     } catch (error) {
+        if (error?.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+            return { activeChanged: false, mapChanged: false };
+        }
         console.error(`[${MODULE_NAME}] Failed to refresh orchestration state`, error);
         globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
         return { activeChanged: false, mapChanged: false };
     }
+    if (getChatKey(context) !== chatKey) return { activeChanged: false, mapChanged: false };
     setLatestAnchorMap(chatKey, map);
     refreshActiveSnapshotFromCache(context);
 

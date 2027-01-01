@@ -15,7 +15,7 @@
  * `tests/search-tools/entries-store.test.js`.
  */
 
-import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
+import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach, jest } from '@jest/globals';
 import {
     installBrowserModuleContext,
     installDomReadyJQuery,
@@ -321,5 +321,77 @@ describe('shared lorebook follows the stored entry set', () => {
         await flush();
 
         expect(managedEntryIds(harness.books)).toEqual(['second']);
+    });
+
+    test.each([null, 'group'])('a run that ends after another chat was opened leaves the entries of that chat alone (group: %s)', async (groupId) => {
+        harness.context.groupId = groupId;
+        chatRef.value = [userMsg('u1'), asstMsg('a1')];
+        await primeLorebook();
+
+        const result = { mutationCount: 1, managedEntries: [entrySpec('first', 'first body')] };
+        const stored = mod.storeCompletedSearchAgentSnapshot(harness.context, { chatIndex: 0, hash: 'hash' }, result);
+        harness.context.chatId = 'chat2';
+        try {
+            expect(await stored).toBeNull();
+            await mod.syncSharedLorebookForCurrentChat(harness.context);
+            expect(managedEntryIds(harness.books)).toEqual([]);
+        } finally {
+            harness.context.chatId = 'chat1';
+            delete harness.context.groupId;
+        }
+    });
+
+    test('an old chat lorebook that arrives after another chat was opened is ignored', async () => {
+        const { context, books } = harness;
+        const { loadWorldInfo } = context;
+        chatRef.value = [userMsg('u1'), asstMsg('a1')];
+        await commitManagedEntries(context, { chatIndex: 0 }, [entrySpec('old', 'old body')]);
+        await primeLorebook();
+        books.old = books['__SEARCH_TOOLS__'];
+        delete books['__SEARCH_TOOLS__'];
+        harness.store._clear();
+
+        let release;
+        const arrival = new Promise((resolve) => { release = resolve; });
+        context.loadWorldInfo = async (name) => {
+            if (name === 'old') await arrival;
+            return loadWorldInfo(name);
+        };
+        context.chatMetadata = { world_info: 'old' };
+        try {
+            await harness.eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            context.chatId = 'chat2';
+            context.chatMetadata = {};
+            await harness.eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            release();
+            await flush();
+            expect(managedEntryIds(books)).toEqual([]);
+        } finally {
+            context.chatId = 'chat1';
+            context.loadWorldInfo = loadWorldInfo;
+        }
+    });
+
+    test('opening another chat during the load is not reported as an error', async () => {
+        const originalToastr = globalThis.toastr;
+        globalThis.toastr = { error: jest.fn() };
+        let reason = 'VALIDATION_TARGET';
+        harness.context.createFloorState = async () => ({
+            ready: async () => {},
+            get: async () => ({ ok: false, state: null, reason, hint: 'hint' }),
+        });
+        try {
+            await primeLorebook();
+            expect(globalThis.toastr.error).not.toHaveBeenCalled();
+
+            reason = 'HTTP_ERROR';
+            await harness.eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            expect(globalThis.toastr.error).toHaveBeenCalled();
+        } finally {
+            globalThis.toastr = originalToastr;
+        }
     });
 });

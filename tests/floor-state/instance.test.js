@@ -1687,6 +1687,191 @@ describe('envelope shape', () => {
     });
 });
 
+describe('opening another chat while an operation is running', () => {
+    const LOG = 'foo__floor_log';
+    const alice = { avatar_url: 'alice.png', file_name: 'chat' };
+    const bob = { avatar_url: 'bob.png', file_name: 'chat' };
+    const commit = (floor, name, value) => ({ floor, swipeId: 0, patches: [{ op: 'add', path: `/${name}`, value }] });
+
+    /** Two stored chats, Alice's open; `blocked` delays the reads or writes of her log. */
+    function setup() {
+        const chatRef = { value: [msg(0), msg(0)] };
+        const { deps, store } = makeDeps(chatRef);
+        const blocked = { read: null, write: null };
+        let open = alice;
+        let opens = 0;
+        let paused = false;
+        const withTarget = options => ({ ...options, target: options?.target ?? open });
+        for (const log of [LOG, 'bar__floor_log']) {
+            store._rawFor(alice).set(log, { version: 1, commits: [commit(0, 'owner', 'alice'), commit(1, 'last', 'alice')] });
+            store._rawFor(bob).set(log, { version: 1, commits: [commit(0, 'owner', 'bob'), commit(1, 'last', 'bob')] });
+        }
+        const chatDeps = {
+            ...deps,
+            getTarget: () => open,
+            isChatSavesPaused: () => paused,
+            watchChatOpens: () => (count => () => count !== opens)(opens),
+            async getChatState(ns, options) {
+                const { target } = withTarget(options);
+                const result = await deps.getChatState(ns, { target });
+                if (ns === LOG && target === alice) await blocked.read;
+                return result;
+            },
+            async updateChatState(ns, updater, options) {
+                const { target } = withTarget(options);
+                if (ns === LOG && target === alice) await blocked.write;
+                return deps.updateChatState(ns, updater, { ...options, target });
+            },
+            deleteChatState: (ns, options) => deps.deleteChatState(ns, withTarget(options)),
+        };
+        const fs = createFloorStateWithDeps({ namespace: 'foo' }, chatDeps);
+        const openChat = (target) => {
+            open = target;
+            opens++;
+        };
+        return {
+            fs,
+            blocked,
+            chatDeps,
+            chatRef,
+            stateOf: target => store._rawFor(target),
+            openChat,
+            logOf: (target, log = LOG) => store._rawFor(target).get(log).commits,
+            /** Like `/ask name=Bob`: selects him for a moment, Alice's messages stay loaded. */
+            async ask(run, target = bob) {
+                [open, paused] = [target, true];
+                const result = await run();
+                [open, paused] = [alice, false];
+                return result;
+            },
+            /** Start `run` in Alice's chat and open Bob's before her log arrives. */
+            async switchDuring(run) {
+                let release;
+                blocked.read = new Promise((resolve) => { release = resolve; });
+                const pending = run();
+                await flush();
+                openChat(bob);
+                chatRef.value = [msg(0), msg(1)];
+                await settleChatChanged();
+                release();
+                return pending;
+            },
+        };
+    }
+
+    test('get() neither returns nor caches the state of the previous chat', async () => {
+        const { fs, switchDuring } = setup();
+        expect(await switchDuring(() => fs.get())).toMatchObject({ ok: false, state: null, reason: 'VALIDATION_TARGET' });
+        expect(await fs.get()).toEqual({ ok: true, state: { owner: 'bob' } });
+    });
+
+    test('update() and a queued patch() do not write into the newly opened chat', async () => {
+        const { fs, logOf, switchDuring } = setup();
+        const [aliceLog, bobLog] = [alice, bob].map(target => structuredClone(logOf(target)));
+        const results = await switchDuring(() => Promise.all([
+            fs.update(state => ({ ...state, note: 'for alice' }), { floor: 1 }),
+            fs.patch([{ op: 'add', path: '/note', value: 'for alice' }]),
+        ]));
+        for (const result of results) expect(result).toMatchObject({ ok: false, reason: 'VALIDATION_TARGET' });
+        expect(logOf(alice)).toEqual(aliceLog);
+        expect(logOf(bob)).toEqual(bobLog);
+    });
+
+    test.each([
+        ['message', () => settleMessageDeleted(1)],
+        ['swipe', () => settleMessageSwipeDeleted({ messageId: 1, swipeId: 0, wasActive: true })],
+    ])('a deleted %s is still removed from every log of its own chat', async (_name, settle) => {
+        const { chatDeps, logOf, switchDuring } = setup();
+        createFloorStateWithDeps({ namespace: 'bar' }, chatDeps);
+        await switchDuring(settle);
+        for (const log of [LOG, 'bar__floor_log']) {
+            expect(logOf(alice, log)).toEqual([commit(0, 'owner', 'alice')]);
+            expect(logOf(bob, log)).toHaveLength(2);
+        }
+    });
+
+    test('old data is moved within its own chat', async () => {
+        const { fs, stateOf, switchDuring } = setup();
+        stateOf(alice).set('foo', { old: 'alice' });
+        stateOf(bob).set('foo', { old: 'bob' });
+        await switchDuring(() => fs.get());
+        expect(stateOf(alice).has('foo')).toBe(false);
+        expect(stateOf(alice).get('foo__orphans')).toMatchObject({ dataPayload: { old: 'alice' } });
+        expect(stateOf(bob).get('foo')).toEqual({ old: 'bob' });
+        expect(stateOf(bob).has('foo__orphans')).toBe(false);
+    });
+
+    test('a message deleted in a temporary chat leaves the log of the next chat alone', async () => {
+        const { fs, logOf, openChat, switchDuring } = setup();
+        await switchDuring(async () => {
+            const update = fs.update(state => ({ ...state, note: 'for alice' }));
+            await flush();
+            openChat(null);
+            await Promise.all([update, settleMessageDeleted(0), settleMessageSwipeDeleted({ messageId: 0, swipeId: 0 })]);
+        });
+        expect(logOf(bob)).toHaveLength(2);
+    });
+
+    test('a write during a chat reload does not remove later commits', async () => {
+        const { fs, blocked, chatRef, logOf } = setup();
+        let release;
+        blocked.read = new Promise((resolve) => { release = resolve; });
+        const write = fs.patch([{ op: 'add', path: '/note', value: 'early' }], { floor: 0 });
+        await flush();
+        chatRef.value.length = 0;
+        release();
+        expect(await write).toMatchObject({ ok: false, reason: 'VALIDATION_COMMIT' });
+        expect(logOf(alice)).toEqual([commit(0, 'owner', 'alice'), commit(1, 'last', 'alice')]);
+    });
+
+    test('a recovered state stays with its own chat', async () => {
+        const { fs, blocked, logOf, openChat } = setup();
+        logOf(alice)[1].patches = [{ op: 'test', path: '/owner', value: 'nobody' }];
+        let release;
+        blocked.write = new Promise((resolve) => { release = resolve; });
+        const recovery = fs.get();
+        await flush();
+        openChat(bob);
+        await settleChatChanged();
+        await fs.get();
+        openChat(alice);
+        release();
+        expect(await recovery).toMatchObject({ ok: true, state: { owner: 'alice' } });
+        openChat(bob);
+        expect(await fs.get()).toMatchObject({ ok: true, state: { owner: 'bob' } });
+    });
+
+    test('/ask uses the cached state and leaves none of the asked character behind', async () => {
+        const { fs, ask } = setup();
+        const aliceState = { ok: true, state: { owner: 'alice', last: 'alice' } };
+        await ask(() => fs.get());
+        expect(await ask(() => fs.get(), { avatar_url: 'carol.png', file_name: 'chat' })).toEqual({ ok: true, state: null });
+        expect(await fs.get()).toEqual(aliceState);
+        expect(await ask(() => fs.get())).toEqual(aliceState);
+    });
+
+    test('operations that are running when /ask starts or ends still finish in the chat they were started in', async () => {
+        const { fs, blocked, logOf, ask } = setup();
+        let release;
+        blocked.read = new Promise((resolve) => { release = resolve; });
+        const read = fs.get();
+        const write = fs.update(state => ({ ...state, note: 'for alice' }));
+        const queuedWrite = fs.update(state => ({ ...state, seen: `${state.owner}, ${state.note}` }));
+        let lateWrite;
+        await flush();
+        await ask(async () => {
+            release();
+            expect(await read).toEqual({ ok: true, state: { owner: 'alice', last: 'alice' } });
+            expect(await write).toMatchObject({ ok: true });
+            expect(await queuedWrite).toMatchObject({ ok: true });
+            lateWrite = fs.patch([{ op: 'add', path: '/note', value: 'for bob' }], { floor: 1 });
+        });
+        expect(await lateWrite).toMatchObject({ ok: true });
+        expect(logOf(alice).slice(2)).toEqual([commit(1, 'note', 'for alice'), commit(1, 'seen', 'alice, for alice')]);
+        expect(logOf(bob).slice(2)).toEqual([commit(1, 'note', 'for bob')]);
+    });
+});
+
 describe('concurrency: all write ops must serialize', () => {
     // The `update()` internal `updateQueue` only serializes fellow `update()`
     // calls. Historically, `patch()`, `reset()`, `handleMessageDeleted`,
