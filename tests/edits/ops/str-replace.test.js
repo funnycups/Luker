@@ -42,6 +42,15 @@ describe('str_replace op — apply', () => {
         );
         expect(result.newLive.text).toBe('foo a_b bar');
     });
+
+    test('inserts dollar signs literally', () => {
+        const engine = makeEngine();
+        const result = engine.applyEdits(
+            [{ op: 'str_replace', path: 'text', find: 'OLD', replace: '$$ $& $\'' }],
+            { text: 'before OLD after' },
+        );
+        expect(result.newLive.text).toBe('before $$ $& $\' after');
+    });
 });
 
 describe('str_replace op — drift detection', () => {

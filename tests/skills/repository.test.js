@@ -341,6 +341,15 @@ describe('SkillRepository - writeFile / editFile', () => {
         expect(md).not.toContain('Line two');
     });
 
+    test('editFile inserts dollar signs literally', async () => {
+        await repo.editFile({
+            scope: { kind: 'global' }, name: 'edit-target', path: 'SKILL.md',
+            oldString: 'Line two', newString: '$$ $& $\'',
+        });
+        const md = await fs.readFile(pjoin(tmpRoot, 'skills/global/edit-target/SKILL.md'), 'utf8');
+        expect(md).toContain('\n$$ $& $\'\n');
+    });
+
     test('editFile rejects oldString not found', async () => {
         await expect(repo.editFile({
             scope: { kind: 'global' }, name: 'edit-target', path: 'SKILL.md',

@@ -498,7 +498,7 @@ export function createSkillRepository(dataRoot) {
 
         const next = replaceAll
             ? current.split(oldString).join(newString)
-            : current.replace(oldString, newString);
+            : current.replace(oldString, () => newString);
         if (filePath === SKILL_MD) {
             const parsed = parseSkillFrontmatter(next);
             if (parsed.name !== name) {

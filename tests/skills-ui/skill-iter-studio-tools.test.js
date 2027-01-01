@@ -317,6 +317,16 @@ describe('runSkillIterStudioTool — authoring (proposal-mode)', () => {
         expect(out.pendingSkillEdit.op.args.replaceAll).toBe(false);
     });
 
+    test('skill_edit_content inserts dollar signs literally', async () => {
+        mockSkillsApi.readFile.mockResolvedValue('before OLD after');
+        const out = await runSkillIterStudioTool(
+            { name: 'skill_edit_content', args: { name: 'foo', path: 'SKILL.md', oldString: 'OLD', newString: '$$ $& $\'' } },
+            { getWorkingProfile: () => ({}) },
+        );
+        expect(out.ok).toBe(true);
+        expect(out.pendingSkillEdit.after).toBe('before $$ $& $\' after');
+    });
+
     test('skill_edit_content computes after via replaceAll=true', async () => {
         mockSkillsApi.readFile.mockResolvedValue('aaa bbb aaa');
         const out = await runSkillIterStudioTool(
