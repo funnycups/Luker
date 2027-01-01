@@ -416,7 +416,7 @@ export function getGuidanceScale() {
         };
     }
 
-    if ((!selected_group && charaCfg || groupchatCharOverride) && charaCfg?.guidance_scale !== 1) {
+    if (charaCfg && (!selected_group || groupchatCharOverride) && charaCfg.guidance_scale !== 1) {
         return {
             type: cfgType.chara,
             value: charaCfg.guidance_scale,
@@ -473,7 +473,7 @@ export function getCfgPrompt(guidanceScale, isNegative, quiet = false) {
     if (guidanceScale.type === cfgType.chara || cfgPromptCombine.includes(cfgType.chara)) {
         splitCfgPrompt.unshift(
             substituteParams(
-                isNegative ? charaCfg.negative_prompt : charaCfg.positive_prompt,
+                isNegative ? charaCfg?.negative_prompt : charaCfg?.positive_prompt,
             ),
         );
     }
