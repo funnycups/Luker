@@ -8,53 +8,115 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ## Unreleased
 
+- **Cross-Platform C++ Native Core & Rewrites**: Shipped the C++ native core across official Docker images, desktop installers, and prebuilt packages for macOS, Linux, and Windows, rewrote and upgraded HuggingFace BPE tokenization, local vector search, PNG codecs, and character card image handling, and upgraded server outbound HTTP transport to HTTP/2.
+- **Security Hardening & Execution Approval**: Added per-character source review approval for CardApp execution and end-to-end custom tool approval for Multi-Agent Orchestrator, tightened authentication, reverse-proxy, CORS, storage quota, and archive and image decode safeguards, and strengthened desktop and mobile app bridges and official update verification.
+- **ChatGPT Plan Access & API Key Manager Redesign**: Added Sign in with ChatGPT plan access with multi-account switching for OpenAI Responses, redesigned the API key manager with single-click activation, cross-provider search, usage badges, and batch deletion, and integrated saved key selection into Workbench connections.
+- **Server-Backed Workbench History & Performance**: Migrated Workbench Change history and run history to server storage with live cross-device synchronization, recorded persistent writes automatically as undoable turns, added batch deletion and export across studios, and optimized long AI Assistant conversations and streaming message updates.
+- **Stability, Performance & Bandwidth Optimization**: Enabled WebP thumbnails by default with improved image caching and loading to cut bandwidth usage, optimized startup speed and server memory usage, and fixed chat transition save races, scroll jumps, and backup restore stability issues.
+
 <details>
 <summary>Detailed changes</summary>
 
-### Platform
+### Documentation
 
-- Bundled the compiled native engine into official Docker images and added prebuilt platform package resolution for macOS, Linux, and Windows.
-- Moved HuggingFace BPE tokenization, binary SIMD local vector search with automatic one-time legacy index migration, and PNG image codecs with JPEG EXIF orientation correction and compressed character card metadata support into the native engine.
-- Upgraded server outbound HTTP transport to negotiate HTTP/2 and HTTP/1.1 via TLS ALPN across direct, HTTP, HTTPS, SOCKS, and PAC proxy connections with HTTP/2 connection keepalive and private-address filtering.
-- Optimized Git management for third-party extensions and server plugins to list remote branches without downloading history, fetch target branches shallowly on switch, and automatically keep repositories shallow while reclaiming obsolete Git caches during updates.
-- Fixed PNG decoding failing when large metadata chunks appear before image data.
-- Fixed the hidden Custom Provider key selector populating all saved API keys repeatedly during startup and unrelated settings updates.
-- Fixed HTTPS requests to IP-address endpoints failing TLS certificate verification when routed through HTTP or SOCKS proxies.
-- Fixed queued chat saves, debounced writes, and saves triggered during chat transitions or temporary character switches overwriting newly loaded chats or clearing saved messages and metadata on disk.
-- Fixed chat branching, export, rename, merge, split, deletion, and message reload actions continuing after a failed chat save and discarding unsaved edits.
-- Fixed rapid repeated clicks on chat branch or checkpoint actions creating duplicate branches and corrupting active chat metadata or snapshot state across chat switches.
-- Fixed chat scroll positions jumping to earlier messages or the start of the latest message when switching back to the browser, resizing the viewport, or rehydrating synced settings.
-- Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
-- Fixed clicking Create API Token under Account → API Tokens opening a blank page.
-- Fixed collapsed Impersonate dropdowns rebuilding preset options on unrelated settings saves and prompt title hover effects triggering full-page layout while scrolling the Prompt Manager list.
-- Moved device-local UI state including drawer open and pin states, list pagination, sort and filter views, and temporary caches out of server settings into account-scoped browser storage, and eliminated unintended settings saves and empty settings-update broadcasts.
-- Fixed message patches that merge chat metadata not updating the client metadata snapshot and triggering a subsequent metadata patch conflict.
-- Fixed Firefox bypassing local HTTP cache revalidation for thumbnails and static user images.
-- Changed the default generated thumbnail format to WebP and added the WebP option to the Admin Panel.
-- Added lazy loading to group avatar templates and limited folder preview avatars in the character list to the visible row.
-- Fixed session refreshes invalidating cached thumbnails and CardApp files across page reloads.
-- Added Sign in with ChatGPT plan access for OpenAI Responses alongside API keys, supporting automatic local browser callbacks, manual redirect URL paste for personal self-hosted deployments, multi-account switching, and credential isolation across Connection Manager and Workbench.
-- Redesigned the API key manager with single-click row activation, multi-provider viewing, search filtering, connection usage badges, and batch deletion of selected or unused keys.
-- Fixed overwrite restores wiping the global extensions directory when a backup archive contains no global extension entries, added global extensions extraction and rollback snapshots for cross-mode restores, and made the storage migration CLI honor the configured global extensions path with global extensions opt-in by default.
-- Fixed cross-engine backup restores dropping entries inside wrapped directory prefixes, failing verification on legacy chat headers without metadata objects, misrouting global third-party extension paths into user extensions, and displaying an empty cross-engine restore as successful.
+- Rewrote the documentation landing page headline and feature cards, and refreshed the opening highlights in the GitHub READMEs.
+- Updated the [Workbench](/advanced/workbench/), [CLI & MCP Server](/advanced/workbench/cli-and-mcp), [Admin Panel](/getting-started/deployment/admin-panel), [Remote Access](/getting-started/deployment/remote-access), [Device Authorization & Personal Access Tokens](/development/device-auth), [Extension API Reference](/development/extension-api/), [Frontend Plugin Development](/development/frontend-plugin), and [Server Plugin Development](/development/server-plugin) guides for server-backed turn history, automatic turns, version update notices, WebP thumbnail defaults, hardened reverse-proxy headers, and updated plugin APIs.
 
 ### Workbench
 
 - Added saved API key selection and a direct key manager entry to the Workbench API connection form and saved connections header.
-- Backed Workbench Change history with server TurnLedger and Global State alongside live WebSocket synchronization so edits from AI Assistant, `luker-cli`, and MCP clients appear and undo consistently across browsers.
-- Migrated Run Panel and Orchestra Lens run history from browser storage to server Global State for cross-device persistence.
-- Recorded persistent virtual filesystem writes automatically as undoable turns returning `turnId`, grouped recursive directory uploads and multi-edit bash runs automatically, and removed manual transaction begin and commit parameters from `luker-cli` and MCP tool schemas.
-- Fixed virtual filesystem undo coverage for newly created chats, character and chat renames, mixed text and binary CardApp files, and empty Memory Graph edge logs, alongside live browser cache rehydration for Moving UI, character sprites, persona avatars, extension skills, and chat settings deltas.
-- Added automatic `stderr` update notices and `env` version diagnostics in `luker-cli` and MCP when the local CLI is older than the connected server or installed harness skills lag behind the CLI package.
-- Fixed saved PAT origin isolation, loopback multi-user and BasicAuth login fallback, header clearing without re-login, and strict subcommand validation in `luker-cli`.
-- Fixed the Workbench top bar entry hiding top bar icons under custom themes with evenly distributed or layered top bar layouts.
-- Added direct list deletion, multi-select batch deletion, and batch export for conversations in AI Assistant, Image Studio, and CardApp Studio.
+- Backed Workbench Change history with server-side turn persistence and live WebSocket synchronization so edits from AI Assistant, `luker-cli`, and MCP clients appear and undo consistently across browsers.
+- Migrated Run Panel and Orchestra Lens run history from browser storage to server global state for cross-device persistence.
+- Recorded persistent virtual filesystem writes automatically as undoable turns returning a turn identifier, grouped recursive directory uploads and multi-edit shell runs automatically, and removed manual transaction begin and commit parameters from `luker-cli` and MCP tool schemas.
+- Fixed virtual filesystem undo coverage for newly created chats, character and chat renames, mixed text and binary CardApp files, and empty Memory Graph edge logs, and completed live browser cache rehydration for Moving UI presets, character sprites, user avatars, extension skills, and chat settings deltas.
+- Added automatic standard-error update notices and environment version diagnostics in `luker-cli` and the built-in MCP server when the local CLI is older than the connected server or installed harness skills lag behind the CLI package.
+- Fixed saved Personal Access Token origin isolation, loopback multi-user and Basic Auth login fallback, header clearing without re-login, and strict subcommand validation in `luker-cli`.
+- Isolated virtual filesystem shell execution into a dedicated worker thread bundled with mobile runtimes and bounded diff work during large-file bulk replacements.
+- Added direct list deletion, multi-select batch deletion, and batch export for conversations across AI Assistant, Image Studio, and CardApp Studio, plus one-click clearing of all sessions in Image Studio and CardApp Studio.
 - Optimized opening and rendering performance for long AI Assistant conversations by paginating earlier messages on demand and lazily mounting collapsed tool traces and diff details.
+- Fixed the Workbench top bar entry hiding top bar icons under custom themes with evenly distributed or layered top bar layouts.
+
+### CardApp
+
+- Added a per-character approval dialog before executing untrusted CardApps, allowing source file inspection before trusting and running, revoking trust automatically when importing or replacing a card, and trusting local edits saved through the editor or CardApp Studio.
+
+### Multi-Agent Orchestrator
+
+- Extended custom tool security approval to standalone preset imports and pre-run execution checks with expandable code inspection and per-run skipping, stripping saved approvals during configuration backup import and export while revoking them on card replacement or removal.
+- Fixed delayed compact layout updates when resizing Orchestra Lens across width thresholds and prevented redundant mode menu rebuilds or accidental dismissal during re-renders.
+
+### Skills
+
+- Enforced streaming size, file count, and path safety limits when extracting embedded skill archives and aborted skill URL imports when the client disconnects.
+
+### Image Generation
+
+- Fixed image generation preset creations, renames, and deletions losing changes if settings updated while a confirmation dialog was open, and prevented stale async option loads from overwriting newly selected presets during rapid switching.
+
+### Platform
+
+- Bundled the compiled native engine into official Docker images and added prebuilt platform package installation and resolution for macOS, Linux, and Windows.
+- Added native HuggingFace BPE tokenization with concurrent load protection, upgraded the native PNG codec, and added JPEG EXIF orientation correction and compressed character card metadata reading and cleanup.
+- Replaced the JSON local vector store with a binary SIMD native vector index featuring automatic one-time legacy index migration, and stopped read-only vector queries from creating empty index directories.
+- Upgraded server outbound HTTP transport to negotiate HTTP/2 and HTTP/1.1 via TLS ALPN across direct, HTTP, HTTPS, SOCKS, and PAC proxy connections with HTTP/2 connection keepalive, private-address filtering, bounded streaming response reads, and disconnect cancellation.
+- Optimized Git management for third-party extensions and server plugins to list remote branches without downloading history, fetch target branches shallowly on switch, and automatically keep repositories shallow while reclaiming obsolete Git caches during updates.
+- Switched streaming message and reasoning updates to incremental DOM morphing so user-toggled collapsible details blocks and live media attributes stay intact during streaming and fade-in rendering.
+- Rewrote quote highlighting and style-tag scanning with linear scanners to prevent hangs on very long messages, switched chat search previews to inert HTML parsing, and escaped group avatar attributes as well as names in persona lock prompts and notifications.
+- Enforced image decode pixel budgets across JavaScript and native decoders, fixed PNG decoding failing when large metadata chunks appear before image data, and switched character card and sprite ZIP archive imports to bounded streaming disk extraction.
+- Enforced HTTP Basic Auth across all listen modes, blocked passwordless automatic and form logins behind reverse proxies while guiding account recovery, bound GitHub and Discord OAuth state to signed sessions, and hardened signup and OAuth rate limits and login redirect validation.
+- Hardened forwarded IP parsing and Host whitelist validation with Cloudflare header priority when enabled, changed default CORS origins to empty, and hardened CORS proxy redirect handling and credential stripping.
+- Switched multi-user write quotas to net storage growth covering user avatars and all persistent writes, scoped multipart upload parsing to upload routes with lease-protected restore sessions, and added WebSocket payload limits and bridge socket cleanup.
+- Fixed HTTPS requests to IP-address endpoints failing TLS certificate verification when routed through HTTP or SOCKS proxies.
+- Fixed queued chat saves, debounced writes, and saves or integrity updates triggered during chat transitions, world book renames, or temporary character switches overwriting newly loaded chats or clearing saved messages and metadata on disk.
+- Fixed chat branching, export, rename, merge, split, deletion, and message reload actions continuing after a failed chat save and discarding unsaved edits.
+- Fixed rapid repeated clicks on chat branch or checkpoint actions creating duplicate branches and corrupting active chat metadata or snapshot state across chat switches.
+- Fixed message patches that merge chat metadata not updating the client metadata snapshot and triggering a subsequent metadata patch conflict.
+- Fixed chat scroll positions jumping to earlier messages or the start of the latest message when switching back to the browser, resizing the viewport, or rehydrating synced settings.
+- Fixed on-demand frontend bundle compilation retaining bundler and WebAssembly memory in the main server process by isolating builds into a short-lived subprocess.
+- Moved device-local UI state including drawer open and pin states, list pagination, sort and filter views, and temporary caches out of server settings into account-scoped browser storage, and eliminated unintended settings saves and empty settings-update broadcasts during startup, viewport resizes, character switches, and no-op saves.
+- Fixed Firefox bypassing local HTTP cache revalidation for thumbnails and static user images while preserving upstream no-store responses on transient images, and fixed session refreshes invalidating cached thumbnails and CardApp files across page reloads.
+- Changed the default generated thumbnail format to WebP with an Admin Panel option, added lazy loading to group avatar templates and lowered fetch priority for list avatar templates, and limited folder preview avatars in the character list to the visible row.
+- Fixed clicking Create API Token under Account → API Tokens opening a blank page.
+- Fixed collapsed Impersonate dropdowns rebuilding preset options on unrelated settings saves.
+- Fixed frontend performance monitoring counting startup grace-period stalls in post-grace alerts, and disabled implicit CSS transitions in Memory Graph Lens, Orchestra Lens, and Run Panel under reduced motion preferences.
+
+### Connections & Models
+
+- Added Sign in with ChatGPT plan access for OpenAI Responses alongside API keys, supporting automatic local browser callbacks, manual redirect URL paste for personal self-hosted deployments, multi-account switching, and credential isolation across Connection Manager and Workbench.
+- Redesigned the API key manager with single-click row activation, multi-provider viewing, search filtering, connection usage badges, and batch deletion of selected or unused keys.
+- Disallowed PAC proxy URLs in per-request network proxy configurations, restricting per-request proxies to HTTP, HTTPS, and SOCKS.
+- Fixed the hidden Custom Provider key selector populating all saved API keys repeatedly during startup and unrelated settings updates.
+
+### Presets
+
+- Fixed prompt title hover effects triggering full-page layout while scrolling the Prompt Manager list and enabled off-screen row containment.
+- Fixed character-bound chat completion presets passively writing back unchanged settings on unrelated saves, and fixed saved presets omitting default built-in prompts falsely prompting about unsaved changes when switching presets.
+
+### Storage & Sync
+
+- Optimized filesystem settings partial updates to reuse unchanged partitions within a transaction and switched large settings backup deduplication to bounded streaming chunk comparisons to reduce server memory spikes.
+- Collapsed batch character, preset state, world book, and global state reads into single-transaction services, streamed LAN Sync loose Git object writes without full-object memory buffering, and blocked prototype and invalid array-index traversal in storage and character patch paths.
+- Hardened SQLite online backup serialization and native transaction rollback semantics, fixed file-backed chat loading on Windows line-ending blank lines and Unicode case folding in native chat search, and improved native Git pack streaming, shallow boundary handling, and corrupt ref errors.
+- Fixed overwrite restores wiping the global extensions directory when a backup archive contains no global extension entries, added global extensions extraction and rollback snapshots for cross-mode restores, and made the storage migration CLI honor the configured global extensions path with global extensions opt-in by default.
+- Fixed cross-engine backup restores dropping entries inside wrapped directory prefixes and failing verification on legacy chat headers without metadata objects, and fixed backup restores misrouting global third-party extension paths into user extensions or displaying an empty restore as successful.
+- Restricted cross-mode restore scratch database credentials to administrators, bounded backup and Git metadata reads, and excluded link-local addresses with disconnect cancellation during LAN migration.
+- Fixed blurry LAN Sync pairing QR codes by snapping SVG dimensions to integer module multiples.
+
+### Extension API
+
+- Added the live server turn update broadcast event for frontend extensions and exposed an API key manager launcher on the secrets extension context.
+
+### Server Plugins
+
+- Blocked server plugin installation, update, and dependency installation requests and disabled their Admin Panel controls when server plugins are disabled, and passed script-ignore flags when installing plugin npm dependencies.
+- Extended the server plugin host context and TypeScript declarations with batch preset state reads, batch secret deletion, asynchronous optional-identifier AI turn creation, source attribution, revert status fields, and automatic turn creation on persistent virtual filesystem writes.
 
 ### Client Apps
 
 - Bundled per-architecture native engine modules into desktop app packages.
 - Fixed embedded servers in the Android, iOS, and HarmonyOS apps continuing to use startup proxy settings after system proxy or network changes.
+- Restricted in-app update downloads in the desktop and Android apps to official GitHub Releases HTTPS URLs with installer filename validation.
+- Hardened WebView native bridge origin checks across Android, iOS, and HarmonyOS by splitting privileged Android bridge channels, removing the iOS release debug endpoint setter, sanitizing HarmonyOS download filenames, switching the embedded HarmonyOS server to dynamic local port selection, and automatically pruning old diagnostic export bundles.
 
 </details>
 
