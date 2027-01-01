@@ -289,6 +289,13 @@ describe('stats.json merge', () => {
         expect(mergeStatsDocuments(null, 'oops', { timestamp: 3, A: char() })).toEqual({ timestamp: 3, A: char() });
         expect(Object.keys(mergeStatsDocuments({}, { timestamp: 1, B: char() }, { A: char(), timestamp: 2 }))).toEqual(['A', 'B', 'timestamp']);
 
+        // One device still stores the character under its avatar file name.
+        expect(mergeStatsDocuments(
+            { timestamp: 1, 'Alice.png': char({ user_msg_count: 5 }) },
+            { timestamp: 2, Alice: char({ user_msg_count: 6, user_word_count: 30 }) },
+            { timestamp: 3, 'Alice.png': char({ user_msg_count: 8 }), 'timestamp.png': char() },
+        )).toEqual({ timestamp: 3, Alice: char({ user_msg_count: 8, user_word_count: 30 }), 'timestamp.png': char() });
+
         const ours = JSON.parse(`{"timestamp":2,"__proto__":${JSON.stringify(char())}}`);
         const protoMerged = mergeStatsDocuments({ timestamp: 1, constructor: char() }, ours, { timestamp: 3, constructor: char({ chat_size: 9 }) });
         expect(Object.keys(protoMerged)).toEqual(['__proto__', 'timestamp']);

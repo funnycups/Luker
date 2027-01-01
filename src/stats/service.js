@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
-import sanitize from 'sanitize-filename';
-
+import { getCharacterStatsKey } from '../../public/scripts/lib/character-stats.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
@@ -357,7 +356,7 @@ function countWordsInString(str) {
  *
  * @param {string} handle User handle (storage scope).
  * @param {string} item Avatar file name with `.png` suffix.
- * @returns {Promise<object>} Stats object keyed by sanitized character name.
+ * @returns {Promise<object>} Stats object keyed by character.
  */
 const calculateStats = async (handle, item) => {
     const charDir = item.replace(/\.png$/i, '');
@@ -410,7 +409,7 @@ const calculateStats = async (handle, item) => {
         if (createdAtMs > 0 && createdAtMs < stats.date_first_chat) stats.date_first_chat = createdAtMs;
     }
     if (stats.date_first_chat > Date.now()) stats.date_first_chat = 0;
-    return { [sanitize(charDir)]: stats };
+    return { [getCharacterStatsKey(item)]: stats };
 };
 
 /**

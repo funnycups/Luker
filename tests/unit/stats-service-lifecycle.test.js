@@ -189,6 +189,19 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(stats.Alice.chat_size).toBeGreaterThan(0);
     });
 
+    testWithResources('recreateStats keeps a character named timestamp apart from the document timestamp', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'timestamp-user', mount: mountStats });
+        touchedHandles.add(handle);
+        fs.writeFileSync(path.join(dirs.characters, 'timestamp.png'), 'stub');
+        await getChatRepo().save(handle, 'timestamp', 'chat-1', HEADER, [{ name: 'User', is_user: true, mes: 'hello' }], null);
+
+        await recreateStats(handle, dirs.chats, dirs.characters);
+
+        const stats = await getStatsRepo().get(handle);
+        expect(stats.timestamp).toEqual(expect.any(Number));
+        expect(stats['timestamp.png'].user_msg_count).toBe(1);
+    });
+
     testWithResources('recreateStats bounds character hydration concurrency to 4 across 12 character PNGs', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'bounded-user', mount: mountStats });
         touchedHandles.add(harness.handle);

@@ -5,8 +5,26 @@ import { humanizeGenTime } from './RossAscends-mods.js';
 import { callGenericPopup, POPUP_TYPE } from './popup.js';
 import { registerDebugFunction } from './power-user.js';
 import { t, translate } from './i18n.js';
+import { addMessageCounts, calculateTotalStats, ensureCharacterStats, getMessageCounts, normalizeStats } from './lib/character-stats.js';
 
 let charStats = {};
+
+/** The last queued stats operation. */
+let statsQueue = Promise.resolve();
+
+/**
+ * Runs operations that load, change and save the stats one after another, so none of them
+ * saves counters it loaded before the previous one finished.
+ *
+ * @template T
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ */
+function queueStatsOperation(task) {
+    const run = statsQueue.then(task);
+    statsQueue = run.then(() => undefined, () => undefined);
+    return run;
+}
 
 /**
  * Creates an HTML stat block.
@@ -20,64 +38,6 @@ function createStatBlock(statName, statValue) {
                 <div class="rm_stat_name">${statName}:</div>
                 <div class="rm_stat_value">${statValue}</div>
             </div>`;
-}
-
-/**
- * Verifies and returns a numerical stat value. If the provided stat is not a number, returns 0.
- *
- * @param {number|string} stat - The stat value to be checked and returned.
- * @returns {number} - The stat value if it is a number, otherwise 0.
- */
-function verifyStatValue(stat) {
-    return isNaN(Number(stat)) ? 0 : Number(stat);
-}
-
-/**
- * Calculates total stats from character statistics.
- *
- * @returns {Object} - Object containing total statistics.
- */
-function calculateTotalStats() {
-    let totalStats = {
-        total_gen_time: 0,
-        user_msg_count: 0,
-        non_user_msg_count: 0,
-        user_word_count: 0,
-        non_user_word_count: 0,
-        total_swipe_count: 0,
-        date_last_chat: 0,
-        date_first_chat: new Date('9999-12-31T23:59:59.999Z').getTime(),
-    };
-
-    for (let stats of Object.values(charStats)) {
-        totalStats.total_gen_time += verifyStatValue(stats.total_gen_time);
-        totalStats.user_msg_count += verifyStatValue(stats.user_msg_count);
-        totalStats.non_user_msg_count += verifyStatValue(
-            stats.non_user_msg_count,
-        );
-        totalStats.user_word_count += verifyStatValue(stats.user_word_count);
-        totalStats.non_user_word_count += verifyStatValue(
-            stats.non_user_word_count,
-        );
-        totalStats.total_swipe_count += verifyStatValue(
-            stats.total_swipe_count,
-        );
-
-        if (verifyStatValue(stats.date_last_chat) != 0) {
-            totalStats.date_last_chat = Math.max(
-                totalStats.date_last_chat,
-                stats.date_last_chat,
-            );
-        }
-        if (verifyStatValue(stats.date_first_chat) != 0) {
-            totalStats.date_first_chat = Math.min(
-                totalStats.date_first_chat,
-                stats.date_first_chat,
-            );
-        }
-    }
-
-    return totalStats;
 }
 
 /**
@@ -102,19 +62,19 @@ function createHtml(statsType, stats) {
     // Get time string
     let timeStirng = humanizeGenTime(stats.total_gen_time);
     let chatAge = 'Never';
-    if (stats.date_first_chat < Date.now()) {
-        chatAge = moment
+    if (stats.date_first_chat > 0 && stats.date_first_chat < Date.now()) {
+        chatAge = `${moment
             .duration(stats.date_last_chat - stats.date_first_chat)
-            .humanize();
+            .humanize()} ago`;
     }
     let statsTypeTranslated = translate(statsType, `stats_header_${statsType}`);
 
     // Create popup HTML with stats
     let html = '<h3>' + t`${statsTypeTranslated} Stats` + '</h3>';
     if (statsType === 'User') {
-        html += createStatBlock(t`Chatting Since`, `${chatAge} ago`);
+        html += createStatBlock(t`Chatting Since`, chatAge);
     } else {
-        html += createStatBlock(t`First Interaction`, `${chatAge} ago`);
+        html += createStatBlock(t`First Interaction`, chatAge);
     }
     html += createStatBlock(t`Chat Time`, timeStirng);
     html += createStatBlock(t`User Messages`, stats.user_msg_count);
@@ -133,27 +93,14 @@ function createHtml(statsType, stats) {
  * Handles the user stats by getting them from the server, calculating the total and generating the HTML report.
  */
 async function userStatsHandler() {
-    // Get stats from server
-    await getStats();
-
-    // Calculate total stats
-    let totalStats = calculateTotalStats();
+    // Get stats from server and calculate the totals
+    const totalStats = await queueStatsOperation(async () => {
+        await getStats();
+        return calculateTotalStats(charStats);
+    });
 
     // Create HTML with stats
     createHtml('User', totalStats);
-}
-
-/**
- * Rebuilt stats use the character directory name. Prefer existing avatar keys on older saves.
- * @param {string} avatar Character avatar filename
- * @returns {string} Key for this character's counters
- */
-function getCharacterStatsKey(avatar) {
-    const name = String(avatar).replace(/\.png$/i, '');
-    if (!Object.hasOwn(charStats, avatar) && Object.hasOwn(charStats, name) && charStats[name] && typeof charStats[name] === 'object') {
-        return name;
-    }
-    return avatar;
 }
 
 /**
@@ -163,25 +110,13 @@ function getCharacterStatsKey(avatar) {
  * @param {string} this_chid - The character id.
  */
 async function characterStatsHandler(characters, this_chid) {
-    // Get stats from server
-    await getStats();
-    // Get character stats
-    const key = getCharacterStatsKey(characters[this_chid].avatar);
-    let myStats = charStats[key];
-    if (myStats === undefined) {
-        myStats = {
-            total_gen_time: 0,
-            user_msg_count: 0,
-            non_user_msg_count: 0,
-            user_word_count: 0,
-            non_user_word_count: countWords(getCharacterFirstMessage(characters[this_chid])),
-            total_swipe_count: 0,
-            date_last_chat: 0,
-            date_first_chat: new Date('9999-12-31T23:59:59.999Z').getTime(),
-        };
-        charStats[key] = myStats;
-        updateStats();
-    }
+    const character = characters[this_chid];
+    const myStats = await queueStatsOperation(async () => {
+        await getStats();
+        const { entry, created } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
+        if (created) await updateStats();
+        return entry;
+    });
     // Create HTML with stats
     createHtml('Character', myStats);
 }
@@ -201,7 +136,7 @@ async function getStats() {
         toastr.error(t`Stats could not be loaded. Try reloading the page.`);
         throw new Error('Error getting stats');
     }
-    charStats = await response.json();
+    charStats = normalizeStats(await response.json());
 }
 
 /**
@@ -228,23 +163,6 @@ async function recreateStats() {
     }
 }
 
-
-/**
- * Calculates the generation time based on start and finish times.
- *
- * @param {string} gen_started - The start time in ISO 8601 format.
- * @param {string} gen_finished - The finish time in ISO 8601 format.
- * @returns {number} - The difference in time in milliseconds.
- */
-function calculateGenTime(gen_started, gen_finished) {
-    if (gen_started === undefined || gen_finished === undefined) {
-        return 0;
-    }
-    let startDate = new Date(gen_started);
-    let endDate = new Date(gen_finished);
-    return endDate.getTime() - startDate.getTime();
-}
-
 /**
  * Sends a POST request to the server to update the statistics.
  */
@@ -262,18 +180,6 @@ async function updateStats() {
 }
 
 /**
- * Returns the count of words in the given string.
- * A word is a sequence of alphanumeric characters (including underscore).
- *
- * @param {string} str - The string to count words in.
- * @returns {number} - Number of words.
- */
-function countWords(str) {
-    const match = str.match(/\b\w+\b/g);
-    return match ? match.length : 0;
-}
-
-/**
  * Handles stat processing for messages.
  *
  * @param {Object} line - Object containing message data.
@@ -286,58 +192,15 @@ async function statMesProcess(line, type, characters, this_chid, oldMessage) {
     if (this_chid === undefined || characters[this_chid] === undefined) {
         return;
     }
-    await getStats();
-
-    const key = getCharacterStatsKey(characters[this_chid].avatar);
-    let stat = charStats[key];
-
-    if (!stat) {
-        stat = {
-            total_gen_time: 0,
-            user_word_count: 0,
-            non_user_word_count: 0,
-            non_user_msg_count: 0,
-            user_msg_count: 0,
-            total_swipe_count: 0,
-            date_first_chat: Date.now(),
-            date_last_chat: Date.now(),
-        };
-        charStats[key] = stat;
-    }
-
-    stat.total_gen_time += calculateGenTime(
-        line.gen_started,
-        line.gen_finished,
-    );
-    if (line.is_user) {
-        if (type != 'append' && type != 'continue' && type != 'appendFinal') {
-            stat.user_msg_count++;
-            stat.user_word_count += countWords(line.mes);
-        } else {
-            let oldLen = oldMessage.split(' ').length;
-            stat.user_word_count += countWords(line.mes) - oldLen;
-        }
-    } else {
-        // if continue, don't add a message, get the last message and subtract it from the word count of
-        // the new message
-        if (type != 'append' && type != 'continue' && type != 'appendFinal') {
-            stat.non_user_msg_count++;
-            stat.non_user_word_count += countWords(line.mes);
-        } else {
-            let oldLen = oldMessage.split(' ').length;
-            stat.non_user_word_count += countWords(line.mes) - oldLen;
-        }
-    }
-
-    if (type === 'swipe') {
-        stat.total_swipe_count++;
-    }
-    stat.date_last_chat = Date.now();
-    stat.date_first_chat = Math.min(
-        stat.date_first_chat ?? new Date('9999-12-31T23:59:59.999Z').getTime(),
-        Date.now(),
-    );
-    updateStats();
+    // The character list can change while earlier operations finish.
+    const character = characters[this_chid];
+    await queueStatsOperation(async () => {
+        await getStats();
+        const { entry } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
+        // A streamed reply is still empty when this function is called, so read it as late as possible.
+        addMessageCounts(entry, getMessageCounts(line, type, oldMessage));
+        await updateStats();
+    });
 }
 
 export function initStats() {
@@ -345,7 +208,7 @@ export function initStats() {
         characterStatsHandler(characters, this_chid);
     });
     // Wait for debug functions to load, then add the refresh stats function
-    registerDebugFunction('refreshStats', 'Refresh Stat File', 'Recreates the stats file based on existing chat files', recreateStats);
+    registerDebugFunction('refreshStats', 'Refresh Stat File', 'Recreates the stats file based on existing chat files', () => queueStatsOperation(recreateStats));
 }
 
 export { userStatsHandler, characterStatsHandler, getStats, statMesProcess, charStats };
