@@ -25,9 +25,13 @@ export function stripChatEngineMeta(record) {
     if (record == null) return record;
     const { integrity: _i, updatedAt: _u, createdAt: _c, key: _k, header, ...rest } = record;
     const headerOut = { ...(header || {}) };
-    if (headerOut.chat_metadata) {
+    if (headerOut.chat_metadata && typeof headerOut.chat_metadata === 'object' && !Array.isArray(headerOut.chat_metadata)) {
         const { integrity: _hi, ...cm } = headerOut.chat_metadata;
-        headerOut.chat_metadata = cm;
+        if (Object.keys(cm).length > 0) {
+            headerOut.chat_metadata = cm;
+        } else {
+            delete headerOut.chat_metadata;
+        }
     }
     return { ...rest, header: headerOut };
 }
