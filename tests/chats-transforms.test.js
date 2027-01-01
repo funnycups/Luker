@@ -490,7 +490,8 @@ describe('src/chats/importers.js', () => {
             expect(headerless).toEqual({ header: createChatHeader({}), body: [{ ...first, mes: text, swipes: [text, ''] }, reply] });
         }
 
-        for (const header of [{ name: 'Legacy' }, { character_name: 'Alice' }, { name: 'Alice', mes: 'kept', chat_metadata: {} }]) {
+        const headerKeys = [{ chat_metadata: {} }, { user_name: 'User' }, { character_name: 'Alice' }];
+        for (const header of [{ name: 'Legacy' }, ...headerKeys, ...headerKeys.map(key => ({ ...key, name: 'Alice', mes: 'kept' }))]) {
             const headered = parseCharacterJsonlImport('User', 'Alice', [header, reply].map(line => JSON.stringify(line)).join('\n'));
             expect(headered).toEqual({ header, body: [reply] });
         }
