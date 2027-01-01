@@ -259,8 +259,9 @@ export function addMissingConfigValues(configPath, options = {}) {
         // Get all keys from the original config
         const originalKeys = getAllKeys(config);
 
-        // Use lodash's defaultsDeep function to recursively apply default properties
-        config = _.defaultsDeep(config, defaultConfig);
+        // Recursively apply default properties. Lists are complete values, so entries the user removed stay removed
+        config = _.mergeWith(config, defaultConfig, (value, defaultValue) =>
+            _.isPlainObject(value) && _.isPlainObject(defaultValue) ? undefined : value);
 
         // Get all keys from the updated config
         const updatedKeys = getAllKeys(config);
