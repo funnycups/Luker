@@ -5,6 +5,7 @@ import {
     mergeReasoningDetails,
     pushReasoningDetails,
 } from '../public/scripts/lib/reasoning-details.js';
+import { findStreamingReasoningPrefixEnd } from '../public/scripts/lib/reasoning-parse-helpers.js';
 
 describe('mergeReasoningDetails: consecutive-run merging', () => {
     test('consecutive reasoning.text fragments concatenate text and fill metadata once', () => {
@@ -83,5 +84,25 @@ describe('pushReasoningDetails', () => {
             { type: 'reasoning.encrypted', id: 'tool_abc', data: 'enc-sig', index: 1 },
         ]);
         expect(state.toolSignatures).toEqual({ tool_abc: 'enc-sig' });
+    });
+});
+
+describe('findStreamingReasoningPrefixEnd', () => {
+    test('matches exact prefix and tolerates leading whitespace case-insensitively', () => {
+        expect(findStreamingReasoningPrefixEnd('<think>hello</think>', '<think>')).toBe(7);
+        expect(findStreamingReasoningPrefixEnd('\n\n  <THINK>hello</THINK>', '<think>')).toBe(11);
+        expect(findStreamingReasoningPrefixEnd('  \t<thought>plan', '<thought>')).toBe(12);
+    });
+
+    test('matches whitespace-prefixed tags non-greedily from the earliest valid position', () => {
+        expect(findStreamingReasoningPrefixEnd('\n<think>hello', '\n<think>')).toBe(8);
+        expect(findStreamingReasoningPrefixEnd('  \n<think>hello', '\n<think>')).toBe(10);
+    });
+
+    test('returns -1 when non-whitespace text precedes the tag or inputs are empty', () => {
+        expect(findStreamingReasoningPrefixEnd('Hello <think>world</think>', '<think>')).toBe(-1);
+        expect(findStreamingReasoningPrefixEnd('   \n\t  ', '<think>')).toBe(-1);
+        expect(findStreamingReasoningPrefixEnd('', '<think>')).toBe(-1);
+        expect(findStreamingReasoningPrefixEnd('<think>hi', '')).toBe(-1);
     });
 });
