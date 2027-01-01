@@ -1047,4 +1047,109 @@ test.describe('Mobile chat IME scroll stability', () => {
         expect(afterForegroundRehydrate.lastHeight).toBeGreaterThan(afterForegroundRehydrate.clientHeight);
         expect(afterForegroundRehydrate.distFromBottom).toBeLessThanOrEqual(5);
     });
+
+    test('progressive history prepend emits MORE_MESSAGES_LOADED and keeps scroll anchored when listeners collapse earlier blocks', async ({ resources, page }) => {
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'progressive-prepend-events' });
+        markOnboarded({ dataRoot: server.dataRoot });
+
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+        await expect(page.locator('#chat > .mes')).toHaveCount(1, { timeout: 10_000 });
+
+        const target = await page.evaluate(() => {
+            const ctx = window.Luker.getContext();
+            return { avatar: ctx.characters[ctx.characterId].avatar, chat: ctx.getCurrentChatId() };
+        });
+        const chatFile = resolve(server.dataRoot, 'default-user', 'chats', target.avatar.replace(/\.png$/, ''), `${target.chat}.jsonl`);
+        const headerLine = readFileSync(chatFile, 'utf8').trim().split('\n')[0];
+        const totalMessages = 48;
+        const codeBlock = [
+            '```html',
+            '<!DOCTYPE html><html><head><style>',
+            ...Array.from({ length: 160 }, (_, lineIdx) => `.panel-rule-${lineIdx} { display: block; padding: 4px 8px; }`),
+            '</style></head><body><div>Harbor ledger view</div></body></html>',
+            '```',
+        ].join('\n');
+        const seededLines = [
+            headerLine,
+            ...Array.from({ length: totalMessages }, (_, idx) => JSON.stringify({
+                name: idx % 2 === 0 ? 'Seraphina' : 'User',
+                is_user: idx % 2 === 1,
+                is_system: false,
+                send_date: 'December 28, 2026 12:00am',
+                mes: idx % 2 === 0
+                    ? `Ledger turn #${idx}: Seraphina marks the harbor tide.\n\n${codeBlock}`
+                    : `Watch turn #${idx}: Report the lantern status.`,
+                extra: idx === 0
+                    ? { var_ops: [{ op: 'setvar', scope: 'local', key: 'harbor_watch', value: 'lit' }] }
+                    : {},
+            })),
+        ];
+        writeFileSync(chatFile, `${seededLines.join('\n')}\n`, 'utf8');
+
+        await reloadAndAwait(page, server.baseURL);
+
+        // Register a public extension-style listener before opening the long chat.
+        await page.evaluate(() => {
+            const ctx = window.Luker.getContext();
+            const state = {
+                chatLoadedCount: null,
+                moreLoadedCalls: 0,
+                earliestSeenOnMoreLoaded: null,
+            };
+            const collapseFrontendBlocks = () => {
+                for (const pre of document.querySelectorAll('#chat > .mes pre')) {
+                    if (pre.dataset.collapsedByTest === '1') {
+                        continue;
+                    }
+                    pre.dataset.collapsedByTest = '1';
+                    pre.style.display = 'none';
+                }
+            };
+            ctx.eventSource.on(ctx.event_types.CHAT_LOADED, () => {
+                state.chatLoadedCount = document.querySelectorAll('#chat > .mes').length;
+                collapseFrontendBlocks();
+            });
+            ctx.eventSource.on(ctx.event_types.MORE_MESSAGES_LOADED, () => {
+                state.moreLoadedCalls += 1;
+                const firstMesId = Number(document.querySelector('#chat > .mes')?.getAttribute('mesid'));
+                if (Number.isFinite(firstMesId)) {
+                    state.earliestSeenOnMoreLoaded = state.earliestSeenOnMoreLoaded === null
+                        ? firstMesId
+                        : Math.min(state.earliestSeenOnMoreLoaded, firstMesId);
+                }
+                collapseFrontendBlocks();
+            });
+            window.__progressiveEventProbe = state;
+        });
+
+        await selectCharacterByName(page, 'Seraphina');
+        await expect(page.locator('#chat > .mes')).toHaveCount(totalMessages, { timeout: 15_000 });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+        const result = await page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            const allPres = Array.from(document.querySelectorAll('#chat > .mes pre'));
+            const uncollapsedMesIds = allPres
+                .filter((pre) => pre.dataset.collapsedByTest !== '1')
+                .map((pre) => Number(pre.closest('.mes')?.getAttribute('mesid')));
+            const firstVarOpsBtn = document.querySelector('#chat > .mes[mesid="0"] .mes_var_ops');
+            return {
+                probe: window.__progressiveEventProbe,
+                totalPres: allPres.length,
+                uncollapsedMesIds,
+                firstVarOpsDisplay: firstVarOpsBtn ? getComputedStyle(firstVarOpsBtn).display : null,
+                distFromBottom: Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop),
+            };
+        });
+
+        expect(result.probe.chatLoadedCount).toBeLessThan(totalMessages);
+        expect(result.probe.moreLoadedCalls).toBeGreaterThanOrEqual(1);
+        expect(result.probe.earliestSeenOnMoreLoaded).toBe(0);
+        expect(result.totalPres).toBe(totalMessages / 2);
+        expect(result.uncollapsedMesIds).toEqual([]);
+        expect(result.firstVarOpsDisplay).not.toBe('none');
+        expect(result.distFromBottom).toBeLessThanOrEqual(5);
+        await expect(page.locator('#chat > .mes.last_mes')).toBeInViewport({ timeout: 5_000 });
+    });
 });
