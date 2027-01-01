@@ -36,6 +36,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added Sign in with ChatGPT plan access for OpenAI Responses alongside API keys, supporting automatic local browser callbacks, manual redirect URL paste for personal self-hosted deployments, multi-account switching, and credential isolation across Connection Manager and Workbench.
 - Redesigned the API key manager with single-click row activation, multi-provider viewing, search filtering, connection usage badges, and batch deletion of selected or unused keys.
 - Fixed overwrite restores wiping the global extensions directory when a backup archive contains no global extension entries, added global extensions extraction and rollback snapshots for cross-mode restores, and made the storage migration CLI honor the configured global extensions path with global extensions opt-in by default.
+- Fixed cross-engine backup restores dropping entries inside wrapped directory prefixes, failing verification on legacy chat headers without metadata objects, misrouting global third-party extension paths into user extensions, and displaying an empty cross-engine restore as successful.
 
 ### Workbench
 

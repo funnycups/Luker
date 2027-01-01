@@ -956,6 +956,60 @@ describe('extractFsTreeCategories', () => {
         expect(secretsResult.restoredCount).toBe(1);
         expect(fs.existsSync(path.join(secretsOnlyDirs.backups, 'secrets_migration_1700000000000.json'))).toBe(true);
     });
+
+    test('normalizes wrapped archive prefixes without slicing past non-wrappable user-data roots or internal directories', async () => {
+        const zipPath = path.join(dataRoot, 'wrapped-tree.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append('PNGDATA', { name: 'data/default-user/characters/Alice.png' });
+            arc.append('{"k":"v"}', { name: 'data/default-user/secrets.json' });
+            arc.append('ASSET-IN-EXT', { name: 'data/default-user/extensions/repo/assets/data.bin' });
+            arc.append('{"leaked":true}', { name: 'data/default-user/extensions/repo/secrets.json' });
+            arc.append('{"display_name":"Global"}', { name: 'data/extensions/third-party/GlobalExt/manifest.json' });
+            arc.append('appledouble', { name: '__MACOSX/data/default-user/secrets.json' });
+            arc.append('internal-secret', { name: 'data/_internal/secrets.json' });
+            arc.finalize();
+        });
+
+        const liveRoot = path.join(dataRoot, 'live-wrapped');
+        const globalExtDir = path.join(dataRoot, 'wrapped-global-ext');
+        const dirs = { ...buildDirs(liveRoot), globalExtensions: globalExtDir };
+        fs.mkdirSync(liveRoot, { recursive: true });
+        fs.mkdirSync(globalExtDir, { recursive: true });
+
+        // With extensions disabled and assets + secrets + characters enabled,
+        // nested files inside `extensions/repo/...` must not be sliced into assets/ or secrets.json,
+        // and `data/extensions/third-party/...` must not fall into user extensions.
+        const result = await extractFsTreeCategories(
+            zipPath,
+            dirs,
+            { characters: true, secrets: true, assets: true, extensions: false, globalExtensions: false },
+            { includeGlobalExtensions: false },
+        );
+        expect(result.restoredCount).toBe(2);
+        expect(fs.readFileSync(path.join(dirs.characters, 'Alice.png'), 'utf8')).toBe('PNGDATA');
+        expect(fs.readFileSync(path.join(liveRoot, 'secrets.json'), 'utf8')).toBe('{"k":"v"}');
+        expect(fs.existsSync(path.join(dirs.assets, 'data.bin'))).toBe(false);
+        expect(fs.existsSync(path.join(globalExtDir, 'GlobalExt'))).toBe(false);
+        expect(fs.existsSync(path.join(dirs.extensions, 'third-party'))).toBe(false);
+
+        // With globalExtensions enabled, wrapped `data/extensions/third-party/...`
+        // routes to globalExtensions without landing under user extensions.
+        const globalResult = await extractFsTreeCategories(
+            zipPath,
+            dirs,
+            { extensions: true, globalExtensions: true },
+            { includeGlobalExtensions: true },
+        );
+        expect(globalResult.restoredCount).toBe(3);
+        expect(fs.readFileSync(path.join(globalExtDir, 'GlobalExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Global"}');
+        expect(fs.existsSync(path.join(dirs.extensions, 'third-party'))).toBe(false);
+        expect(fs.existsSync(path.join(dirs.extensions, 'repo', 'assets', 'data.bin'))).toBe(true);
+    });
 });
 
 describe('crossModeRestore — fs ZIP to sqlite preserves chat backups', () => {
@@ -1235,5 +1289,61 @@ describe('crossModeRestore — fs ZIP to sqlite preserves chat backups', () => {
         expect(fs.existsSync(path.join(globalExtDir, 'OriginalExt'))).toBe(false);
         expect(fs.readFileSync(path.join(globalExtDir, 'IncomingExt', 'manifest.json'), 'utf8')).toBe('{"display_name":"Incoming"}');
         expect(fs.readdirSync(dataRoot).filter(n => n.includes('restore-snapshot'))).toEqual([]);
+    });
+
+    test('restoring a wrapped data/<handle>/ fs ZIP into sqlite migrates chats, settings, worlds, and disk assets', async () => {
+        const zipPath = path.join(dataRoot, 'wrapped-fs-to-sqlite.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append(JSON.stringify({ user_name: 'wrapped-sqlite' }), { name: 'data/default-user/settings.json' });
+            arc.append('{"chat_metadata":{}}\n{"name":"Alice","mes":"wrapped chat message"}\n', { name: 'data/default-user/chats/Alice/c1.jsonl' });
+            arc.append(JSON.stringify({ entries: { '0': { content: 'wrapped-lore' } } }), { name: 'data/default-user/worlds/W1.json' });
+            arc.append('PNGDATA', { name: 'data/default-user/characters/Alice.png' });
+            arc.append('{"chat_metadata":{}}\n{"name":"Alice","mes":"wrapped backup"}\n', { name: 'data/default-user/backups/chat_alice_20260101-120000.jsonl' });
+            arc.append('appledouble', { name: '__MACOSX/data/default-user/settings.json' });
+            arc.append(JSON.stringify({ user_name: 'internal-noise' }), { name: 'data/_internal/settings.json' });
+            arc.finalize();
+        });
+
+        const liveRoot = path.join(dataRoot, 'realuser-wrapped');
+        const liveDirs = {
+            root: liveRoot,
+            backups: path.join(liveRoot, 'backups'),
+            characters: path.join(liveRoot, 'characters'),
+            avatars: path.join(liveRoot, 'User Avatars'),
+            backgrounds: path.join(liveRoot, 'backgrounds'),
+            assets: path.join(liveRoot, 'assets'),
+            files: path.join(liveRoot, 'user', 'files'),
+            userImages: path.join(liveRoot, 'user', 'images'),
+            comfyWorkflows: path.join(liveRoot, 'user', 'workflows'),
+            extensions: path.join(liveRoot, 'extensions'),
+            vectors: path.join(liveRoot, 'vectors'),
+        };
+        fs.mkdirSync(liveDirs.root, { recursive: true });
+        sqliteEngine = new SqliteEngine({ directoriesByHandle: () => liveDirs });
+
+        const result = await crossModeRestore(
+            zipPath,
+            { engineKind: 'fs' },
+            liveDirs,
+            { settings: true, chats: true, lorebooks: true, characters: true },
+            'overwrite',
+            { dataRoot, currentEngine: sqliteEngine },
+        );
+
+        expect(result.restoredCount).toBe(2);
+        expect(result.crossMode.converted.settings).toBe(1);
+        expect(result.crossMode.converted.chats).toBe(1);
+        expect(result.crossMode.converted.worlds).toBe(1);
+        expect((await new SettingsRepo({ engine: sqliteEngine }).get('realuser-wrapped'))?.user_name).toBe('wrapped-sqlite');
+        const chat = await new ChatRepo({ engine: sqliteEngine }).get('realuser-wrapped', 'Alice', 'c1');
+        expect(chat?.body[0]?.mes).toBe('wrapped chat message');
+        expect(await new WorldInfoRepo({ engine: sqliteEngine }).get('realuser-wrapped', 'W1')).toBeTruthy();
+        expect(fs.readFileSync(path.join(liveDirs.characters, 'Alice.png'), 'utf8')).toBe('PNGDATA');
+        expect(fs.existsSync(path.join(liveDirs.backups, 'chat_alice_20260101-120000.jsonl'))).toBe(true);
     });
 });
