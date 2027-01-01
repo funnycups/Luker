@@ -4,9 +4,15 @@ import { Buffer } from 'node:buffer';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { ReadableStream } from 'node:stream/web';
+import { ByteLengthQueuingStrategy, ReadableStream } from 'node:stream/web';
 import types from 'node:util/types';
 import { createFetchAbortError } from './abort.js';
+
+// Demand-driven Web ReadableStream backpressure ceiling (256 KiB unread bytes).
+// `ByteLengthQueuingStrategy({ highWaterMark: 0 })` avoids eager pulling before
+// the caller consumes `response.body` while eliminating per-chunk pause/resume
+// churn during active streaming.
+const STREAM_BACKPRESSURE_HIGH_WATER_MARK_BYTES = 256 * 1024;
 
 function normalizeTransportError(err, fallbackMessage) {
     if ((typeof Error.isError === 'function' && Error.isError(err)) || types.isNativeError(err)) {
@@ -439,7 +445,7 @@ export function sendH1Request({
                             : (types.isUint8Array(chunk) ? chunk : new Uint8Array(Buffer.from(chunk)));
                         try {
                             streamController.enqueue(bytes);
-                            if ((streamController.desiredSize ?? 1) <= 0) {
+                            if ((streamController.desiredSize ?? 0) <= -STREAM_BACKPRESSURE_HIGH_WATER_MARK_BYTES) {
                                 res.pause();
                             }
                         } catch {
@@ -459,16 +465,39 @@ export function sendH1Request({
                     });
                 },
                 pull() {
-                    if (!terminated && !res.destroyed) {
-                        res.resume();
+                    if (terminated) {
+                        return;
                     }
+                    if (res.destroyed) {
+                        if (res.complete && streamController) {
+                            let chunk;
+                            while ((chunk = res.read()) !== null) {
+                                const bytes = Buffer.isBuffer(chunk)
+                                    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                                    : (types.isUint8Array(chunk) ? chunk : new Uint8Array(Buffer.from(chunk)));
+                                try {
+                                    streamController.enqueue(bytes);
+                                } catch {
+                                    teardown({ destroySocket: true });
+                                    return;
+                                }
+                            }
+                            streamEndedCleanly = true;
+                            const ctrl = streamController;
+                            streamController = null;
+                            teardown({ destroySocket: Boolean(preDialedSocket) });
+                            try { ctrl.close(); } catch { /* ignore */ }
+                        }
+                        return;
+                    }
+                    res.resume();
                 },
                 cancel() {
                     streamEndedCleanly = true;
                     streamController = null;
                     teardown({ destroySocket: true });
                 },
-            });
+            }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
 
             resolve({
                 status,
