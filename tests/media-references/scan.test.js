@@ -23,6 +23,24 @@ describe('extractLocalMediaPaths', () => {
         expect(paths.some(p => p.endsWith('.png)'))).toBe(false);
     });
 
+    test.each(['Jeanne d\'Arc', 'Tom & Jerry'])('finds images of %s in fields and escaped markup', (name) => {
+        const escaped = name.replaceAll('&', '&amp;').replaceAll('\'', '&#39;');
+        const raw = JSON.stringify({
+            mes: `<img src="/user/images/${escaped}/marked.png" alt="x"> ![x](${encodeURI(`/user/images/${name}/linked.png`)})`,
+            swipe_info: [{ extra: { media: [{ url: `/user/images/${name}/field.png` }] } }],
+        });
+        expect(extractLocalMediaPaths(raw)).toEqual(expect.arrayContaining([
+            `/user/images/${name}/marked.png`,
+            `/user/images/${name}/linked.png`,
+            `/user/images/${name}/field.png`,
+        ]));
+    });
+
+    test('an apostrophe after a bare path does not hide later references', () => {
+        const raw = JSON.stringify({ mes: '/user/images/Ash/a.png isn\'t as nice as ![b](/user/images/Ash/b.png)' });
+        expect(extractLocalMediaPaths(raw)).toContain('/user/images/Ash/b.png');
+    });
+
     test('ignores external and data URIs', () => {
         const raw = 'https://cdn.example.com/user/images/x.png data:image/png;base64,AAAA /user/images/Ash/ok.png';
         expect(extractLocalMediaPaths(raw)).toEqual(['/user/images/Ash/ok.png']);

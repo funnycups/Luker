@@ -54,7 +54,7 @@ function isWithinOrEqual(parentDir, candidatePath) {
  * @param {boolean} [options.allowSandboxTmp=false] Allow files inside `<userImages>/_sandbox_tmp`
  * @param {boolean} [options.rejectSymlinks=true] Reject leaf symbolic links via `lstat`
  * @param {boolean} [options.requireFile=true] Reject non-regular files when target exists
- * @param {boolean} [options.mustExist=false] Return null when target does not exist (`ENOENT`)
+ * @param {boolean} [options.mustExist=false] Return null when target does not exist
  * @returns {Promise<{
  *   diskPath: string,
  *   realPath: string,
@@ -144,7 +144,8 @@ export async function resolveConfinedMediaPath(userRoot, relativeOrAbsPath, opti
         stat = await fsPromises.lstat(diskPath);
         exists = true;
     } catch (error) {
-        if (error?.code !== 'ENOENT') {
+        // Text right after a path in a chat can turn it into one that cannot exist.
+        if (!['ENOENT', 'ENAMETOOLONG', 'ENOTDIR'].includes(error?.code)) {
             throw error;
         }
     }
