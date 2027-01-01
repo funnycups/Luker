@@ -6,7 +6,7 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.11.0-rc.3 (2027-01-01)
 
 - **Cross-Platform C++ Native Core & Rewrites**: Shipped the C++ native core across official Docker images, desktop installers, and prebuilt packages for macOS, Linux, and Windows, rewrote and upgraded HuggingFace BPE tokenization, local vector search, PNG codecs, and character card image handling, and upgraded server outbound HTTP transport to HTTP/2.
 - **Security Hardening & Execution Approval**: Added per-character source review approval for CardApp execution and end-to-end custom tool approval for Multi-Agent Orchestrator, tightened authentication, reverse-proxy, CORS, storage quota, and archive and image decode safeguards, and strengthened desktop and mobile app bridges and official update verification.
@@ -119,6 +119,12 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Hardened WebView native bridge origin checks across Android, iOS, and HarmonyOS by splitting privileged Android bridge channels, removing the iOS release debug endpoint setter, sanitizing HarmonyOS download filenames, switching the embedded HarmonyOS server to dynamic local port selection, and automatically pruning old diagnostic export bundles.
 
 </details>
+
+### New Contributors
+
+* @leaf17421-max made their first contribution in https://github.com/funnycups/Luker/pull/134
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0-rc.2...v2.11.0-rc.3
 
 ## v2.11.0-rc.2 (2026-12-29)
 
