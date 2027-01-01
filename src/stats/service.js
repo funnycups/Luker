@@ -27,12 +27,52 @@ const STATS = new Map();
  * @type {Set<string>} Handles with pending updates, independent of clock skew and timestamp precision.
  */
 const DIRTY = new Set();
+/**
+ * @type {Map<string, number>} Revision of each user's in-memory stats. Numbers come from
+ * one counter and are never reused, so a save can tell whether the stats changed meanwhile.
+ */
+const REVISIONS = new Map();
+let lastRevision = 0;
+/**
+ * @type {Map<string, Promise<void>>} The last queued save of each user.
+ */
+const SAVE_QUEUES = new Map();
 
 /**
  * @type {Map<string, Object>} The stats each user last saved or loaded, the
  * base of a merge with a synced `stats.json`.
  */
 const SAVED = new Map();
+
+/**
+ * Caches stats that match storage, dropping any pending update.
+ *
+ * @param {string} handle
+ * @param {Object} stats
+ */
+function setSavedStats(handle, stats) {
+    STATS.set(handle, stats);
+    REVISIONS.set(handle, ++lastRevision);
+    DIRTY.delete(handle);
+    SAVED.set(handle, structuredClone(stats));
+}
+
+/**
+ * Runs the saves of one user one after another. Call it inside `runGatedWrite`, never
+ * around it: a queued save that waits for the gate would deadlock with a storage
+ * migration, which flushes stats while it holds the writer locks.
+ *
+ * @param {string} handle
+ * @param {() => Promise<void>} task
+ * @returns {Promise<void>}
+ */
+function serializeSave(handle, task) {
+    const run = (SAVE_QUEUES.get(handle) ?? Promise.resolve()).then(task);
+    const tail = run.catch(() => undefined);
+    SAVE_QUEUES.set(handle, tail);
+    tail.then(() => { if (SAVE_QUEUES.get(handle) === tail) SAVE_QUEUES.delete(handle); });
+    return run;
+}
 
 /**
  * Computes UTF-8 byte length of a chat record's header and body payloads.
@@ -101,10 +141,10 @@ export async function recreateStats(handle, _chatsPath, charactersPath) {
     const stats = await collectAndCreateStats(handle, charactersPath);
     // Persist directly through StatsRepo so a single user can recreate
     // without iterating every user's saved stats.
-    await getStatsRepo().save(handle, stats);
-    STATS.set(handle, stats);
-    DIRTY.delete(handle);
-    SAVED.set(handle, structuredClone(stats));
+    await serializeSave(handle, async () => {
+        await getStatsRepo().save(handle, stats);
+        setSavedStats(handle, stats);
+    });
 }
 
 /**
@@ -121,9 +161,7 @@ export async function init() {
                 if (stats == null) {
                     await recreateStats(handle, directories.chats, directories.characters);
                 } else {
-                    STATS.set(handle, stats);
-                    DIRTY.delete(handle);
-                    SAVED.set(handle, structuredClone(stats));
+                    setSavedStats(handle, stats);
                 }
             } catch (err) {
                 console.error(`Failed to initialize stats for user ${handle}:`, err);
@@ -160,6 +198,7 @@ export function updateCharStatsForHandle(handle, body) {
     assertWritable();
     body.timestamp = Date.now();
     STATS.set(handle, body);
+    REVISIONS.set(handle, ++lastRevision);
     DIRTY.add(handle);
 }
 
@@ -171,6 +210,7 @@ export function updateCharStatsForHandle(handle, body) {
  */
 export function evictStatsForHandle(handle) {
     STATS.delete(handle);
+    REVISIONS.delete(handle);
     DIRTY.delete(handle);
     SAVED.delete(handle);
 }
@@ -187,9 +227,7 @@ export async function replaceStatsFromStorage(handle) {
         evictStatsForHandle(handle);
         return;
     }
-    STATS.set(handle, stats);
-    DIRTY.delete(handle);
-    SAVED.set(handle, structuredClone(stats));
+    setSavedStats(handle, stats);
 }
 
 /**
@@ -202,14 +240,15 @@ export async function replaceStatsFromStorage(handle) {
  */
 export async function flushStatsForHandle({ handle, userRoot }, { dirty = true } = {}) {
     if (!DIRTY.has(handle)) return;
-    await runGatedWrite({ handle, userRoot }, async () => {
+    await runGatedWrite({ handle, userRoot }, () => serializeSave(handle, async () => {
         if (!DIRTY.has(handle)) return;
-        const stats = STATS.get(handle);
-        await getStatsRepo().save(handle, stats);
-        // A newer POST can replace the cached document while this save is in flight.
-        if (STATS.get(handle) === stats) DIRTY.delete(handle);
-        SAVED.set(handle, structuredClone(stats));
-    }, { dirty });
+        const revision = REVISIONS.get(handle);
+        // Callers hold references to the cached object and can change it during the save.
+        const snapshot = structuredClone(STATS.get(handle));
+        await getStatsRepo().save(handle, snapshot);
+        if (REVISIONS.get(handle) === revision) DIRTY.delete(handle);
+        SAVED.set(handle, snapshot);
+    }), { dirty });
 }
 
 /**
@@ -237,7 +276,7 @@ export async function flushAllStats() {
 export async function replaceAllStatsFromStorage() {
     const userHandles = await getAllUserHandles();
     const activeHandles = new Set(userHandles);
-    for (const handle of new Set([...STATS.keys(), ...SAVED.keys()])) {
+    for (const handle of new Set([...STATS.keys(), ...REVISIONS.keys(), ...DIRTY, ...SAVED.keys()])) {
         if (!activeHandles.has(handle)) {
             evictStatsForHandle(handle);
         }
@@ -273,10 +312,11 @@ export async function reloadStatsForHandle(handle) {
     }
     if (DIRTY.has(handle)) {
         STATS.set(handle, mergeStatsDocuments(SAVED.get(handle), STATS.get(handle), stats));
+        REVISIONS.set(handle, ++lastRevision);
+        SAVED.set(handle, structuredClone(stats));
     } else {
-        STATS.set(handle, stats);
+        setSavedStats(handle, stats);
     }
-    SAVED.set(handle, structuredClone(stats));
 }
 
 /**
