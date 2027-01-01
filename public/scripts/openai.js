@@ -6933,7 +6933,6 @@ function loadOpenAISettings(data, settings) {
     characterBoundPresetState.runtimeOptions.clear();
     characterBoundPresetState.active = false;
     updateCharacterBoundPresetBadge(false);
-    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
     updateReverseProxyConflictWarning();
     if (String(oai_settings.reverse_proxy || '').trim() !== '') {
         const legacyProxyDrawer = document.getElementById('legacy_proxy_presets_drawer');
@@ -9693,8 +9692,6 @@ async function onModelChange(_event, data) {
         oai_settings.openai_max_context = Math.min(oai_settings.openai_max_context, Number($('#openai_max_context').attr('max')));
         $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
 
-        $('#openai_reverse_proxy').attr('placeholder', 'https://api.anthropic.com/v1');
-
         oai_settings.temp_openai = Math.min(claude_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', claude_max_temp).val(oai_settings.temp_openai).trigger('input');
     }
@@ -9703,8 +9700,6 @@ async function onModelChange(_event, data) {
         $('#openai_max_context').attr('max', getCapabilityMaxContext(oai_settings.chat_completion_source, value, oai_settings.max_context_unlocked, max_128k));
         oai_settings.openai_max_context = Math.min(oai_settings.openai_max_context, Number($('#openai_max_context').attr('max')));
         $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
-
-        $('#openai_reverse_proxy').attr('placeholder', 'https://api.openai.com/v1');
 
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
@@ -9951,18 +9946,51 @@ async function onNewPresetClick() {
 }
 
 /**
- * Warns when Base URL and the legacy reverse proxy URL are both set, because
- * URL resolution prefers `reverse_proxy` and silently ignores `base_url`.
+ * Syncs visibility of legacy reverse-proxy warnings and Base URL conflict warnings.
+ * Legacy proxy warnings only apply when `reverse_proxy` is set; `base_url` uses
+ * the provider's regular API key and ignores `proxy_password`.
  */
 export function updateReverseProxyConflictWarning() {
     const hasProxy = String(oai_settings.reverse_proxy || '').trim() !== '';
     const hasBaseUrl = String(oai_settings.base_url || '').trim() !== '';
+    $('.reverse_proxy_warning').toggle(hasProxy);
     $('#reverse_proxy_conflict_warning').toggle(hasProxy && hasBaseUrl);
+}
+
+const ENDPOINT_URL_PLACEHOLDERS = Object.freeze({
+    [chat_completion_sources.OPENAI]: 'https://api.openai.com/v1',
+    [chat_completion_sources.CLAUDE]: 'https://api.anthropic.com/v1',
+    [chat_completion_sources.OPENROUTER]: 'https://openrouter.ai/api/v1',
+    [chat_completion_sources.AI21]: 'https://api.ai21.com/studio/v1',
+    [chat_completion_sources.MAKERSUITE]: 'https://generativelanguage.googleapis.com',
+    [chat_completion_sources.VERTEXAI]: 'https://aiplatform.googleapis.com',
+    [chat_completion_sources.MISTRALAI]: 'https://api.mistral.ai/v1',
+    [chat_completion_sources.COHERE]: 'https://api.cohere.ai/v2',
+    [chat_completion_sources.PERPLEXITY]: 'https://api.perplexity.ai',
+    [chat_completion_sources.GROQ]: 'https://api.groq.com/openai/v1',
+    [chat_completion_sources.ELECTRONHUB]: 'https://api.electronhub.ai/v1',
+    [chat_completion_sources.CHUTES]: 'https://llm.chutes.ai/v1',
+    [chat_completion_sources.NANOGPT]: 'https://nano-gpt.com/api/v1',
+    [chat_completion_sources.DEEPSEEK]: 'https://api.deepseek.com',
+    [chat_completion_sources.AIMLAPI]: 'https://api.aimlapi.com/v1',
+    [chat_completion_sources.XAI]: 'https://api.x.ai/v1',
+    [chat_completion_sources.POLLINATIONS]: 'https://gen.pollinations.ai/v1',
+    [chat_completion_sources.MOONSHOT]: 'https://api.moonshot.ai/v1',
+    [chat_completion_sources.FIREWORKS]: 'https://api.fireworks.ai/inference/v1',
+    [chat_completion_sources.ZAI]: 'https://api.z.ai/api/paas/v4',
+    [chat_completion_sources.SILICONFLOW]: 'https://api.siliconflow.com/v1',
+    [chat_completion_sources.WORKERS_AI]: 'https://api.cloudflare.com/client/v4/accounts',
+    [chat_completion_sources.MINIMAX]: 'https://api.minimax.io/v1',
+});
+
+function updateEndpointUrlPlaceholders(source = oai_settings.chat_completion_source) {
+    const placeholder = ENDPOINT_URL_PLACEHOLDERS[source] || 'https://api.openai.com/v1';
+    $('#openai_base_url').attr('placeholder', placeholder);
+    $('#openai_reverse_proxy').attr('placeholder', placeholder);
 }
 
 function onReverseProxyInput() {
     oai_settings.reverse_proxy = String($(this).val());
-    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
     updateReverseProxyConflictWarning();
     updateFeatureSupportFlags();
     saveSettingsDebounced();
@@ -10166,6 +10194,7 @@ function toggleChatCompletionForms() {
     applyCustomProviderControls();
     setToolReasoningControls();
     updateKimiPartialNameVisibility();
+    updateEndpointUrlPlaceholders();
     renderAdditionalParametersSummary();
 }
 
@@ -10720,6 +10749,7 @@ $('#delete_proxy').on('click', async function () {
         $('#openai_reverse_proxy').val(selected_proxy.url);
         oai_settings.proxy_password = selected_proxy.password;
         $('#openai_proxy_access_key').val(selected_proxy.password);
+        updateReverseProxyConflictWarning();
 
         saveSettingsDebounced();
         $('#openai_proxy_preset').val(selected_proxy.name);
@@ -12038,7 +12068,6 @@ export function initOpenAI() {
             const restoredBaseUrl = String(slotMap[nextSource] || '').trim();
             oai_settings.base_url = restoredBaseUrl;
             $('#openai_base_url').val(restoredBaseUrl);
-            $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
             updateReverseProxyConflictWarning();
         }
         toggleChatCompletionForms();
@@ -12102,7 +12131,6 @@ export function initOpenAI() {
     $('#openai_base_url').on('input', function () {
         oai_settings.base_url = String($(this).val()).trim();
         syncBaseUrlSlotForSource(oai_settings.chat_completion_source, oai_settings.base_url);
-        $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
         updateReverseProxyConflictWarning();
         updateFeatureSupportFlags();
         saveSettingsDebounced();
