@@ -48,7 +48,11 @@ describe('character statistics', () => {
         expect(ensureCharacterStats(stats, 'Alice.png', 'Hello there')).toEqual({ entry, created: false });
 
         // Names found on Object.prototype are ordinary character names.
-        expect(ensureCharacterStats(stats, 'constructor.png', '')).toMatchObject({ created: true, entry: { user_msg_count: 0 } });
+        for (const name of ['constructor', '__proto__']) {
+            expect(ensureCharacterStats(stats, `${name}.png`, '')).toMatchObject({ created: true, entry: { user_msg_count: 0 } });
+            expect(ensureCharacterStats(stats, `${name}.png`, '').created).toBe(false);
+            expect(Object.keys(JSON.parse(JSON.stringify(stats)))).toContain(name);
+        }
     });
 
     test.each([[0], [-1], [null], [undefined], [NO_CHAT]])('a first chat date of %s is unset until the first message', date => {

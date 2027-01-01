@@ -325,9 +325,15 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             return text;
         };
 
+        // The popup opens even if the new entry cannot be saved.
+        await callStats('update');
+        await page.route('**/api/stats/update', route => route.abort());
+        expect(await openStats()).toMatch(/First Interaction:\s+Never\s+Chat Time/);
+        await page.unroute('**/api/stats/update');
+
         // Counters rebuilt by the server for a character without chats, next to an old avatar entry.
         await callStats('update', { default_Seraphina: { user_msg_count: 7, date_first_chat: 0, date_last_chat: 0 }, 'default_Seraphina.png': { user_msg_count: 0 } });
-        expect(await openStats()).toMatch(/First Interaction:\s+Never\s/);
+        expect(await openStats()).toMatch(/First Interaction:\s+Never\s+Chat Time:[^]*User Messages:\s+7\s/);
 
         // The message reads its stats before the reply is counted and gets them after.
         let firstRead = true;

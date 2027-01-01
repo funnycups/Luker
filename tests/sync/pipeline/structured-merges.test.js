@@ -295,6 +295,8 @@ describe('stats.json merge', () => {
             { timestamp: 2, Alice: char({ user_msg_count: 6, user_word_count: 30 }) },
             { timestamp: 3, 'Alice.png': char({ user_msg_count: 8 }), 'timestamp.png': char() },
         )).toEqual({ timestamp: 3, Alice: char({ user_msg_count: 8, user_word_count: 30 }), 'timestamp.png': char() });
+        expect(mergeStatsDocuments({}, { 'Alice.png': char({ user_msg_count: 8 }) }, { Alice: char() })).toEqual({ Alice: char({ user_msg_count: 8 }) });
+        expect(mergeStatsDocuments({ 'Alice.png': char() }, { Alice: char() }, {})).toEqual({});
 
         const ours = JSON.parse(`{"timestamp":2,"__proto__":${JSON.stringify(char())}}`);
         const protoMerged = mergeStatsDocuments({ timestamp: 1, constructor: char() }, ours, { timestamp: 3, constructor: char({ chat_size: 9 }) });

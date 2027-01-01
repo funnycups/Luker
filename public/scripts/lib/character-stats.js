@@ -108,7 +108,8 @@ export function ensureCharacterStats(stats, avatar, firstMessage) {
         date_last_chat: 0,
         date_first_chat: 0,
     };
-    stats[key] = entry;
+    // Assigning a character named `__proto__` would replace the prototype instead.
+    Object.defineProperty(stats, key, { value: entry, configurable: true, enumerable: true, writable: true });
     return { entry, created: true };
 }
 

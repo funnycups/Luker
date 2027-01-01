@@ -114,7 +114,7 @@ async function characterStatsHandler(characters, this_chid) {
     const myStats = await queueStatsOperation(async () => {
         await getStats();
         const { entry, created } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
-        if (created) await updateStats();
+        if (created) await updateStats().catch(error => console.error('Failed to update stats', error));
         return entry;
     });
     // Create HTML with stats
@@ -197,7 +197,7 @@ async function statMesProcess(line, type, characters, this_chid, oldMessage) {
     await queueStatsOperation(async () => {
         await getStats();
         const { entry } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
-        // A streamed reply is still empty when this function is called, so read it as late as possible.
+        // A streamed reply has hardly any text when this function is called, so read it as late as possible.
         addMessageCounts(entry, getMessageCounts(line, type, oldMessage));
         await updateStats();
     });
