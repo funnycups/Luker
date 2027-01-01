@@ -93,6 +93,12 @@ async function selectCharacterForEditingViaUI(page, name) {
     if (await drawerIcon.evaluate(el => el.classList.contains('closedIcon'))) {
         await drawerIcon.click();
     }
+    await page.waitForFunction(() => {
+        const drawer = document.getElementById('right-nav-panel');
+        if (!drawer || !drawer.classList.contains('openDrawer')) return false;
+        const animations = typeof drawer.getAnimations === 'function' ? drawer.getAnimations() : [];
+        return animations.every((anim) => anim.playState !== 'running');
+    }, undefined, { timeout: 10_000 });
 
     const listBlock = page.locator('#rm_print_characters_block');
     if (!(await listBlock.isVisible())) {
@@ -102,9 +108,10 @@ async function selectCharacterForEditingViaUI(page, name) {
 
     const card = listBlock.locator('.character_select', { hasText: name }).first();
     await card.waitFor({ state: 'visible', timeout: 10_000 });
+    await card.scrollIntoViewIfNeeded();
     await card.click();
 
-    await expect(page.locator('#rm_ch_create_block')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#rm_ch_create_block')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('#description_textarea')).toBeVisible({ timeout: 10_000 });
 }
 
@@ -319,10 +326,13 @@ test.describe.serial('Atomic character lifecycle and trash undo UI E2E', () => {
 
             const nameDialog = page.locator('dialog.popup[open]').last();
             await expect(nameDialog.locator('.popup-input')).toBeVisible({ timeout: 5_000 });
+            await expect(nameDialog).toHaveAttribute('data-id', /.+/);
+            const nameDialogId = await nameDialog.getAttribute('data-id');
             await nameDialog.locator('.popup-input').fill(newName);
             await nameDialog.locator('.popup-button-ok').click();
+            await page.locator(`dialog.popup[data-id="${nameDialogId}"]`).waitFor({ state: 'detached', timeout: 5_000 });
 
-            const pastChatsConfirm = page.locator('dialog.popup[open]').last();
+            const pastChatsConfirm = page.locator('dialog.popup[open]', { hasText: /Past chats/i }).last();
             await expect(pastChatsConfirm).toBeVisible({ timeout: 5_000 });
 
             const renameResponsePromise = page.waitForResponse(

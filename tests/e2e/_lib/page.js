@@ -791,16 +791,25 @@ export async function getRenderedChatTexts(page) {
  * Accept the topmost popup (ST's in-DOM popup, not window.confirm). Used
  * for delete-character, delete-world-info, etc.
  */
+async function dismissTopmostPopupButton(page, buttonSelector, { timeoutMs = 5000 } = {}) {
+    const popup = page.locator('dialog.popup[open], .popup:visible').last();
+    const button = popup.locator(buttonSelector);
+    await button.waitFor({ state: 'visible', timeout: timeoutMs });
+    const popupId = await popup.getAttribute('data-id');
+    await button.click();
+    if (popupId) {
+        await page.locator(`.popup[data-id="${popupId}"]`).waitFor({ state: 'detached', timeout: timeoutMs });
+    } else {
+        await button.waitFor({ state: 'hidden', timeout: timeoutMs });
+    }
+}
+
 export async function acceptTopmostPopup(page, { timeoutMs = 5000 } = {}) {
-    const ok = page.locator('.popup .popup-button-ok').last();
-    await ok.waitFor({ state: 'visible', timeout: timeoutMs });
-    await ok.click();
+    await dismissTopmostPopupButton(page, '.popup-button-ok', { timeoutMs });
 }
 
 export async function cancelTopmostPopup(page, { timeoutMs = 5000 } = {}) {
-    const cancel = page.locator('.popup .popup-button-cancel').last();
-    await cancel.waitFor({ state: 'visible', timeout: timeoutMs });
-    await cancel.click();
+    await dismissTopmostPopupButton(page, '.popup-button-cancel', { timeoutMs });
 }
 
 /**

@@ -439,6 +439,17 @@ for (const kind of ['HTTP', 'network', 'invalid JSON', 'non-array']) {
             const group = await createGroup(scope, page);
             await readyGreeting(page);
             const id = await importChat(scope, page);
+            // Opening an imported chat triggers CHAT_CHANGED metadata defaults
+            // (author's note, persona tracking, variables) via saveMetadataDebounced;
+            // wait for that initial sync to land before freezing the reload baseline.
+            await expect.poll(
+                () => Boolean(file(scope.server, id)?.[0]?.chat_metadata?.last_user_persona),
+                { timeout: 15_000 },
+            ).toBe(true);
+            await expect.poll(
+                async () => Boolean((await state(page, id)).metadataSnapshot?.last_user_persona),
+                { timeout: 15_000 },
+            ).toBe(true);
             const bytes = stored(scope.server, id);
             const before = await state(page, id);
             const start = scope.network.length;

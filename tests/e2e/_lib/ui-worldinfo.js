@@ -15,6 +15,12 @@ export async function openWorldInfoDrawer(page) {
         await icon.click();
     }
     await page.locator('#world_popup').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(() => {
+        const drawer = document.getElementById('WorldInfo');
+        if (!drawer || !drawer.classList.contains('openDrawer')) return false;
+        const animations = typeof drawer.getAnimations === 'function' ? drawer.getAnimations() : [];
+        return animations.every((anim) => anim.playState !== 'running');
+    }, undefined, { timeout: 5000 });
 }
 
 /**
