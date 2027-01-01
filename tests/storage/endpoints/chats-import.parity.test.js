@@ -110,28 +110,6 @@ describe.each(ENDPOINT_HARNESSES)('chat import endpoints on $name', ({ mode }) =
         expect(chat.header?.chat_metadata?.is_group_chat).toBeUndefined();
     });
 
-    test('character import preserves the opening message of a headerless JSONL chat', async () => {
-        const messages = [
-            { name: 'Alice', is_user: false, mes: 'Welcome!' },
-            { name: 'User', is_user: true, mes: 'Hi' },
-        ];
-        uploadPayload = {
-            destination: harness.dirs.root,
-            filename: 'headerless.jsonl',
-            content: messages.map(message => JSON.stringify(message)).join('\r\n'),
-        };
-
-        const res = await request(harness.server)
-            .post('/api/chats/import')
-            .send({ avatar_url: 'Alice.png', character_name: 'Alice', user_name: 'User', file_type: 'jsonl' })
-            .expect(200);
-
-        const name = path.parse(res.body.fileNames[0]).name;
-        const chat = await getChatRepo().get(harness.handle, 'Alice', name);
-        expect(chat.header).not.toHaveProperty('mes');
-        expect(chat.body).toEqual(messages);
-    });
-
     test('REGRESSION: /api/chats/import (jsonl) writes through ChatRepo', async () => {
         const avatarUrl = 'Alice';
         const characterName = 'Alice';

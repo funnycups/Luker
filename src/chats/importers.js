@@ -111,12 +111,12 @@ function flattenChubLineData(lineData) {
         return lineData;
     }
 
-    if (lineData.mes && _.isObjectLike(lineData.mes) && lineData.mes.message) {
+    if (_.isObjectLike(lineData.mes) && typeof lineData.mes.message === 'string') {
         lineData.mes = lineData.mes.message;
     }
 
     if (Array.isArray(lineData.swipes)) {
-        lineData.swipes = lineData.swipes.map(swipe => (swipe?.message ? swipe.message : swipe));
+        lineData.swipes = lineData.swipes.map(swipe => (typeof swipe?.message === 'string' ? swipe.message : swipe));
     }
 
     return lineData;
@@ -225,6 +225,7 @@ export function parseCharacterJsonlImport(userName, characterName, rawText) {
     }
 
     if (!(parsedHeader.user_name !== undefined
+        || parsedHeader.character_name !== undefined
         || parsedHeader.name !== undefined
         || parsedHeader.chat_metadata !== undefined)) {
         throw new ChatValidationError('invalid_jsonl_format', 400);
@@ -236,7 +237,7 @@ export function parseCharacterJsonlImport(userName, characterName, rawText) {
         && !Object.hasOwn(parsedHeader, 'chat_metadata')
         && !Object.hasOwn(parsedHeader, 'user_name')
         && !Object.hasOwn(parsedHeader, 'character_name')) {
-        return { header: createChatHeader(), body: flattened };
+        return { header: createChatHeader({}), body: flattened };
     }
     return {
         header: flattened[0],
