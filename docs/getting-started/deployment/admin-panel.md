@@ -281,7 +281,7 @@ Open **User Settings → Admin Panel → Server → Storage Backend** to inspect
 
 Binary assets (avatars, character card PNGs, backgrounds, attachments, vector indexes, and extensions) always remain on disk in every mode; only structured documents (chats, settings, presets, world books, groups, stats, named docs) migrate into the database engine.
 
-When targeting **MySQL** or **PostgreSQL**, enter the connection **URL** and optional **Pool size**, or leave them blank to reuse `storage.mysql.url` / `storage.postgres.url` from `config.yaml`. Clicking **Migrate Now** puts the server into read-only mode, shows live per-user progress and record counts, saves a permanent pre-migration backup under `<dataRoot>/_storage-migrations/`, switches the live engine, and writes `storage.mode` into `config.yaml`. If a run fails partway through, reopen **Storage Backend** to retry from the remaining users or click **Reset migration state** to start clean.
+When targeting **MySQL** or **PostgreSQL**, enter the connection **URL** and optional **Pool size**, or leave them blank to reuse `storage.mysql.url` / `storage.postgres.url` from `config.yaml`. Clicking **Migrate Now** puts the server into read-only mode, shows live per-user progress and record counts, saves a permanent pre-migration backup under `<dataRoot>/_storage-migrations/`, switches the live engine, and writes `storage.mode` into `config.yaml`. If a run fails partway through, reopen **Storage Backend** to retry, which copies all users again, or click **Reset migration state** to start clean.
 
 ## Other Server Management Pages {#server-tools}
 

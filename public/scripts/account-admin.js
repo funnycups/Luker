@@ -1451,7 +1451,7 @@ export class AdminPages {
         tp.db ??= { mysqlUrl: '', mysqlPoolSize: '', postgresUrl: '', postgresPoolSize: '' };
         const running = this.migrating || s.migrationInProgress;
         // `state` outlives the request that produced it: a failed run keeps
-        // per-user resume state so a retry can skip the users that finished.
+        // per-user results so the admin can see who failed before retrying.
         // Only `migrationInProgress` means work is executing right now.
         const resumable = !running && s.state != null;
         if (tp.target === s.currentMode) tp.target = null;
@@ -1607,7 +1607,7 @@ export class AdminPages {
         }
     }
 
-    /** Clears the resume state a failed migration left behind. */
+    /** Clears the state a failed migration left behind. */
     async migrateReset() {
         const ok = await this.w.confirm({
             title: t`Reset migration state?`,

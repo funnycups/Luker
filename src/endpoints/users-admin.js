@@ -1462,8 +1462,8 @@ router.post('/announcements/delete', requireAdminMiddleware, async (request, res
 // they pick up `requireAdminMiddleware` automatically (same pattern as the
 // existing /storage/* user-account endpoints above).
 //
-// Concurrency model: a module-level `_migrationState` object holds resume
-// state for the most recent attempt (null before the first run and after a
+// Concurrency model: a module-level `_migrationState` object holds the
+// progress of the most recent attempt (null before the first run and after a
 // successful swap); `_migrationActive` says whether a request is executing
 // right now. The on-disk migration lock blocks overlapping migrations whose
 // target fingerprint differs. The migration itself is synchronous from the
@@ -1476,8 +1476,8 @@ router.post('/announcements/delete', requireAdminMiddleware, async (request, res
 
 let _migrationState = null;
 // Whether a /storage/migrate request is executing right now. Distinct from
-// `_migrationState`, which is retained after a failed run so a retry can
-// resume the users that already finished.
+// `_migrationState`, which is retained after a failed run so the admin can see
+// who failed before retrying.
 let _migrationActive = false;
 let _lastMigrationAt = null;
 
@@ -1656,23 +1656,11 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
     };
     try {
         const handles = await getAllUserHandles();
-        if (decision.kind === 'fresh') {
-            _migrationState = createState({
-                targetMode, fingerprint, handles, now: new Date().toISOString(),
-            });
-        } else {
-            // Resume: detect users registered since the original attempt to avoid
-            // silently dropping them on the dest swap. Operator must reset and retry.
-            const knownHandles = new Set(Object.keys(_migrationState.perUser));
-            const newHandles = handles.filter(h => !knownHandles.has(h));
-            if (newHandles.length > 0) {
-                return response.status(409).send({
-                    error: 'migration_handles_changed',
-                    message: 'new users registered since the original migration attempt; POST /storage/migrate/reset and retry',
-                    newHandles,
-                });
-            }
-        }
+        // The source engine stays live after a partial failure, so copies from
+        // an earlier attempt may be stale. Every attempt copies all current users.
+        _migrationState = createState({
+            targetMode, fingerprint, handles, now: new Date().toISOString(),
+        });
 
         const sourceEngine = getStorageEngine();
         const sourceRepos = buildRepos(sourceEngine);
@@ -1771,7 +1759,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
                         perUser: _migrationState.perUser,
                         durationMs: Date.now() - startedAt,
                         currentMode: sourceMode,
-                        message: 'one or more users failed to migrate; source engine retained, run POST /storage/migrate again to resume',
+                        message: 'one or more users failed to migrate; source engine retained, run POST /storage/migrate again to retry',
                     });
                 }
 

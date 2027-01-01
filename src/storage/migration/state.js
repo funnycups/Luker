@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 /**
  * Stable SHA-256 hex digest over (targetMode, db urls). Used to decide whether
- * a subsequent POST /storage/migrate is a resume of a prior failed attempt or a
+ * a subsequent POST /storage/migrate is a retry of a prior failed attempt or a
  * fresh start against a different target.
  *
  * urls contain credentials; the hash is one-way so we never expose them back in
