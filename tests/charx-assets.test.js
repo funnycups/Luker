@@ -50,6 +50,31 @@ describe('persistCharXAssets', () => {
         expect(fs.readFileSync(path.join(directories.characters, 'seraphina.png'), 'utf8')).toBe('card');
     });
 
+    test('keeps every asset when different names are stored under the same one', async () => {
+        const assets = [
+            ...['开心1', '生气1', '难过1', 'joy!', 'joy?', 'joy-1'].map(name => ({ type: 'emotion', name })),
+            ...['教室1', '海边1'].map(name => ({ type: 'background', name })),
+            { type: 'x-map', name: 'map' },
+            { type: 'x-map', name: 'map', ext: 'webp' },
+            // Lists the file of joy! again.
+            { type: 'expression', name: 'joy!', uri: 'embeded://assets/3.png' },
+        ].map((x, i) => ({ ext: 'png', uri: `embeded://assets/${i}.png`, ...x }));
+        const pngPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+        const zip = new AdmZip();
+        zip.addFile('card.json', Buffer.from(JSON.stringify({ spec: 'chara_card_v3', spec_version: '3.0', data: { name: 'Alice', assets } })));
+        assets.forEach((_, i) => zip.addFile(`assets/${i}.png`, pngPixel));
+
+        const parsed = await new CharXParser(zip.toBuffer()).parse();
+        persistCharXAssets(parsed.auxiliaryAssets, parsed.extractedBuffers, directories, 'Alice');
+
+        const folder = path.join(directories.characters, 'Alice');
+        expect(listFiles(folder)).toEqual([
+            ...['1.png', '1-1.png', '1-2.png', 'joy.png', 'joy-1.png', 'joy-2.png'],
+            ...['1.png', '1_1.png'],
+        ].sort());
+        expect(listFiles(directories.userImages)).toEqual(['map.png', 'map.webp']);
+    });
+
     test('CharXParser streams auxiliary assets to disk without holding them in memory, skips zero-filled fakes, and rejects oversized card.json', async () => {
         const pngPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
         const card = {

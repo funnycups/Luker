@@ -434,7 +434,7 @@ export class CharXParser {
     }
 
     mapCharXAssetsForStorage(assets) {
-        return assets.reduce((acc, asset) => {
+        const mapped = assets.reduce((acc, asset) => {
             if (!asset?.zipPath) {
                 return acc;
             }
@@ -471,6 +471,42 @@ export class CharXParser {
 
             return acc;
         }, []);
+        this.numberEqualBaseNames(mapped);
+        return mapped;
+    }
+
+    /**
+     * Different names can normalize to the same one. Numbers the later assets like additional sprites (joy-1.png),
+     * because they would replace the earlier ones otherwise.
+     * @param {CharXAsset[]} assets - Mapped assets, changed in place
+     */
+    numberEqualBaseNames(assets) {
+        // Misc assets only replace each other when the extension is the same too.
+        const toKey = ({ storageCategory, ext }, name) => `${storageCategory}/${name}${storageCategory === 'misc' ? `.${ext}` : ''}`;
+        const usedKeys = new Set(assets.map(asset => toKey(asset, asset.baseName)));
+        /** @type {Map<string, number>} */
+        const nextNumbers = new Map();
+        /** @type {Map<string, string>} */
+        const storedNames = new Map();
+        for (const asset of assets) {
+            const { baseName, storageCategory } = asset;
+            const key = toKey(asset, baseName);
+            const fileKey = `${key}/${asset.zipPath}`;
+            if (storedNames.has(fileKey)) {
+                // The card lists the same file twice.
+                asset.baseName = storedNames.get(fileKey);
+                continue;
+            }
+            let number = nextNumbers.get(key) ?? 0;
+            if (number > 0) {
+                const separator = storageCategory === 'sprite' ? '-' : '_';
+                while (usedKeys.has(toKey(asset, `${baseName}${separator}${number}`))) number++;
+                asset.baseName = `${baseName}${separator}${number}`;
+                usedKeys.add(toKey(asset, asset.baseName));
+            }
+            nextNumbers.set(key, number + 1);
+            storedNames.set(fileKey, asset.baseName);
+        }
     }
 }
 
