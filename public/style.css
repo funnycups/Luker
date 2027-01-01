@@ -645,12 +645,17 @@ input[type='checkbox']:focus-visible {
     max-width: 100%;
 }
 
+/* downstream-limit(gpu-texture): cap uncollapsed message code blocks inside one
+ * viewport so oversized multi-thousand-line blocks stay scrollable instead of
+ * crossing mobile WebView single-layer rasterization caps (~8192 px). */
 .mes_text pre code,
 .mes_reasoning pre code {
     position: relative;
     display: block;
     box-sizing: border-box;
-    overflow-x: auto;
+    max-height: 65vh;
+    max-height: 65dvh;
+    overflow: auto;
     padding: 1em;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
