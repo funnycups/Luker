@@ -276,6 +276,25 @@ describe('shared lorebook follows the stored entry set', () => {
         expect(managedEntryIds(harness.books)).toEqual(['first']);
     });
 
+    test('rolling back to a larger set keeps entries already in the lorebook', async () => {
+        chatRef.value = [userMsg('u1'), asstMsg('a1'), userMsg('u2'), asstMsg('a2')];
+        await commitManagedEntries(harness.context, { chatIndex: 0 }, [
+            entrySpec('alpha', 'alpha body'),
+            entrySpec('beta', 'beta body'),
+            entrySpec('zeta', 'zeta body'),
+        ]);
+        await commitManagedEntries(harness.context, { chatIndex: 2 }, [entrySpec('zeta', 'zeta body')]);
+
+        await primeLorebook();
+        expect(managedEntryIds(harness.books)).toEqual(['zeta']);
+
+        chatRef.value = chatRef.value.slice(0, 2);
+        await harness.eventSource.emit(event_types.MESSAGE_DELETED, chatRef.value.length, {});
+        await flush();
+
+        expect(managedEntryIds(harness.books)).toEqual(['alpha', 'beta', 'zeta']);
+    });
+
     test('clears the managed entries when the only owning turn is deleted', async () => {
         chatRef.value = [userMsg('u1'), asstMsg('a1')];
         await commitManagedEntries(harness.context, { chatIndex: 0 }, [entrySpec('only', 'only body')]);

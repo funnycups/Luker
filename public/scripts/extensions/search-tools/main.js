@@ -1222,11 +1222,12 @@ function applyManagedEntriesToLorebook(data, settings, managedEntries = []) {
     const existingManagedEntries = listManagedEntries(data);
     const existingById = new Map(existingManagedEntries.map(entry => [entry.entryId, entry]));
     const existingRawById = new Map(existingManagedEntries.map(entry => [entry.entryId, data.entries[entry.uid]]));
+    // Retained entries keep their uid, so allocate new ones before clearing the book.
+    let nextUid = getNextLorebookUid(data.entries);
     for (const entry of existingManagedEntries) {
         delete data.entries[entry.uid];
     }
 
-    let nextUid = getNextLorebookUid(data.entries);
     for (const spec of normalizedEntries) {
         const existing = existingById.get(spec.entryId) || null;
         const uid = existing ? Number(existing.uid) : nextUid;
