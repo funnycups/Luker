@@ -124,11 +124,7 @@ function resolveDuckDuckGoResultUrl(rawHref) {
         if (isRedirect) {
             const target = parsed.searchParams.get('uddg');
             if (target) {
-                try {
-                    return decodeURIComponent(target);
-                } catch {
-                    return target;
-                }
+                return target;
             }
         }
         return parsed.toString();
