@@ -313,36 +313,33 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Alice.user_word_count).toBe(17);
     });
 
-    testWithResources('POST /api/stats/recreate preserves saved and pending stats if the character path is not a directory', async (scope) => {
-        const h = await makeEndpointHarness({ scope, mode: 'fs', handle: 'bad-characters-path', mount: mountStats });
-        touchedHandles.add(h.handle);
-        const saved = { Alice: { user_word_count: 7 }, timestamp: 100 };
-        await getStatsRepo().save(h.handle, saved);
-        updateCharStatsForHandle(h.handle, { Alice: { user_word_count: 9 } });
-        fs.renameSync(h.dirs.characters, h.dirs.characters + '-original');
-        fs.writeFileSync(h.dirs.characters, 'not a directory');
-
-        await request(h.server).post('/api/stats/recreate').send({}).expect(500);
-
-        expect(await getStatsRepo().get(h.handle)).toEqual(saved);
-        expect(getStatsForHandle(h.handle).Alice.user_word_count).toBe(9);
-    });
-
-    testWithResources('a missing character directory still allows initial stats creation', async (scope) => {
-        const h = await makeEndpointHarness({ scope, mode: 'fs', handle: 'new-stats', mount: mountStats });
-        touchedHandles.add(h.handle);
-        const missing = path.join(h.dirs.root, 'not-created-yet');
-
-        await recreateStats(h.handle, h.dirs.chats, missing);
-
-        expect(await getStatsRepo().get(h.handle)).toEqual({ timestamp: expect.any(Number) });
-    });
-
-    testWithResources('recreateStats leaves prior STATS intact when StatsRepo.save rejects', async (scope) => {
+    testWithResources('recreateStats preserves prior stats on directory or save errors and initializes missing directories', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'save-fail-recreate', mount: mountStats });
         touchedHandles.add(harness.handle);
+        const owner = { handle: harness.handle, userRoot: harness.dirs.root };
 
+        // Missing characters directory still initializes a timestamp-only stats document.
+        const missingDir = path.join(harness.dirs.root, 'not-created-yet');
+        await recreateStats(harness.handle, harness.dirs.chats, missingDir);
+        expect(await getStatsRepo().get(harness.handle)).toEqual({ timestamp: expect.any(Number) });
+
+        // Non-ENOENT directory error returns 500 and preserves both saved and pending stats.
+        const saved = { Existing: { user_word_count: 50 }, timestamp: 100 };
+        await getStatsRepo().save(harness.handle, saved);
         updateCharStatsForHandle(harness.handle, { Existing: { user_word_count: 55 } });
+        const backupDir = `${harness.dirs.characters}-original`;
+        fs.renameSync(harness.dirs.characters, backupDir);
+        try {
+            fs.writeFileSync(harness.dirs.characters, 'not a directory');
+            await request(harness.server).post('/api/stats/recreate').send({}).expect(500);
+            expect(await getStatsRepo().get(harness.handle)).toEqual(saved);
+            expect(getStatsForHandle(harness.handle).Existing.user_word_count).toBe(55);
+        } finally {
+            fs.rmSync(harness.dirs.characters, { force: true });
+            fs.renameSync(backupDir, harness.dirs.characters);
+        }
+
+        // Repository save rejection also leaves prior pending stats intact and flushable.
         const statsRepo = getStatsRepo();
         const saveSpy = jest.spyOn(statsRepo, 'save').mockRejectedValueOnce(new Error('disk full'));
 
@@ -351,6 +348,8 @@ describe('stats service lifecycle and bounded recreation', () => {
 
         expect(saveSpy).toHaveBeenCalledTimes(1);
         expect(getStatsForHandle(harness.handle).Existing.user_word_count).toBe(55);
+        await flushStatsForHandle(owner);
+        expect((await getStatsRepo().get(harness.handle)).Existing.user_word_count).toBe(55);
     });
 
     testWithResources('init seeds TIMESTAMPS for persisted stats so reloadStatsForHandle with null evicts cleanly', async (scope) => {
