@@ -1187,6 +1187,11 @@ export function isOdd(number) {
  * @returns {number} A negative number if a is before b, a positive number if a is after b, or 0 if they are equal.
  */
 export function sortMoments(a, b) {
+    const aValid = a.isValid();
+    const bValid = b.isValid();
+    if (!aValid || !bValid) {
+        return Number(bValid) - Number(aValid);
+    }
     if (a.isBefore(b)) {
         return 1;
     } else if (a.isAfter(b)) {
@@ -1239,6 +1244,7 @@ function parseTimestamp(timestamp) {
     }
 
     // ISO 8601
+    if (typeof timestamp !== 'string') return;
     if (moment(timestamp, moment.ISO_8601, true).isValid()) {
         return timestamp;
     }
