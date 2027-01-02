@@ -11,8 +11,8 @@ import {
     selectionToRunnerCategories,
 } from '../../../src/storage/migration/selection-mapping.js';
 import {
-    computeFingerprint, createState, shouldResume,
-    pendingHandles, markStart, markStage, markDone, markFailed,
+    computeFingerprint, createState, hasConflictingTarget,
+    markStart, markStage, markDone, markFailed,
     isAllDone, serializeStatus,
 } from '../../../src/storage/migration/state.js';
 
@@ -201,16 +201,15 @@ describe('migration state machine', () => {
         expect(computeFingerprint({ targetMode: 'fs' })).toBe(computeFingerprint({ targetMode: 'fs' }));
     });
 
-    test('shouldResume, pendingHandles, isAllDone, serializeStatus, and progress transitions', () => {
-        expect(shouldResume(null, 'fp1').kind).toBe('fresh');
+    test('hasConflictingTarget, isAllDone, serializeStatus, and progress transitions', () => {
+        expect(hasConflictingTarget(null, 'fp1')).toBe(false);
         expect(serializeStatus(null, '2026-06-19T00:00:00.000Z')).toBeNull();
 
         const state = createState({
             targetMode: 'postgres', fingerprint: 'fp1', handles: ['a', 'b', 'c'], now: '2026-06-19T00:00:00.000Z',
         });
-        expect(shouldResume(state, 'fp1').kind).toBe('resume');
-        expect(shouldResume(state, 'fp2').kind).toBe('conflict');
-        expect(pendingHandles(state)).toEqual(['a', 'b', 'c']);
+        expect(hasConflictingTarget(state, 'fp1')).toBe(false);
+        expect(hasConflictingTarget(state, 'fp2')).toBe(true);
         expect(isAllDone(state)).toBe(false);
 
         const view = serializeStatus(state, '2026-06-19T00:05:00.000Z');
@@ -237,7 +236,6 @@ describe('migration state machine', () => {
         markStage(state, 'b', { stage: 'chats-copied', counts: { chats: 7 } }, '2026-06-19T00:00:13.000Z');
         markFailed(state, 'b', 'boom', '2026-06-19T00:00:14.000Z');
         expect(state.perUser.b).toMatchObject({ status: 'failed', error: 'boom', stage: 'chats-copied', counts: { chats: 7 } });
-        expect(pendingHandles(state)).toEqual(['b', 'c']);
         expect(isAllDone(state)).toBe(false);
 
         markDone(state, 'b', '2026-06-19T00:00:15.000Z');

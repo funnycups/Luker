@@ -219,7 +219,12 @@ describe('POST /storage/migrate against real FsEngine, SqliteEngine, and Migrati
         expect(conflictRes.body.error).toBe('migration_in_progress_different_target');
         expect(conflictRes.body.currentTargetMode).toBe('sqlite');
 
-        // Repair user b's settings and resume migration with the same target.
+        // Between attempts the source engine is live: user a keeps saving, user d registers, and user b is repaired.
+        const d = uniqueHandle('res_d');
+        await seedUserData(a, 'after_a');
+        await getWorldInfoRepo().save(a, 'lore_ok_a', { entries: {} });
+        await registerUsers([d]);
+        await seedUserData(d, 'new_d');
         fs.writeFileSync(bSettingsPath, JSON.stringify({ user_name: 'name_repaired_b', marker: 'repaired_b' }), 'utf8');
         const resumeRes = await request(app)
             .post('/storage/migrate')
@@ -231,59 +236,14 @@ describe('POST /storage/migrate against real FsEngine, SqliteEngine, and Migrati
         expect(resumeRes.body.perUser[a].status).toBe('done');
         expect(resumeRes.body.perUser[b].status).toBe('done');
         expect(resumeRes.body.perUser[c].status).toBe('done');
+        expect(resumeRes.body.perUser[d].status).toBe('done');
         expect(getStorageEngine().kind).toBe('sqlite');
-        expect((await getSettingsRepo().get(a)).marker).toBe('ok_a');
+        expect((await getSettingsRepo().get(a)).marker).toBe('after_a');
+        expect((await getWorldInfoRepo().get(a, 'lore_after_a'))?.entries['0'].content).toBe('entry_after_a');
+        expect((await getWorldInfoRepo().get(a, 'lore_ok_a')).entries).toEqual({});
         expect((await getSettingsRepo().get(b)).marker).toBe('repaired_b');
         expect((await getSettingsRepo().get(c)).marker).toBe('ok_c');
-    });
-
-    test('a retry copies what finished users changed since the failed attempt', async () => {
-        const [a, b] = [uniqueHandle('stale_a'), uniqueHandle('stale_b')];
-        await registerUsers([a, b]);
-        await seedUserData(a, 'before');
-        await seedUserData(b, 'ok_b');
-        const bSettingsPath = path.join(getUserDirectories(b).root, 'settings.json');
-        fs.writeFileSync(bSettingsPath, '{ invalid json', 'utf8');
-
-        const app = makeApp();
-        const failRes = await request(app).post('/storage/migrate').send({ targetMode: 'sqlite' });
-        expect(failRes.status).toBe(500);
-        expect(failRes.body.perUser[a].status).toBe('done');
-
-        // The source engine is live again, so user a keeps working on it.
-        await seedUserData(a, 'after');
-        await getWorldInfoRepo().save(a, 'lore_before', { entries: {} });
-        fs.writeFileSync(bSettingsPath, JSON.stringify({ marker: 'repaired_b' }), 'utf8');
-
-        const retryRes = await request(app).post('/storage/migrate').send({ targetMode: 'sqlite' });
-        expect(retryRes.status).toBe(200);
-        expect(retryRes.body.perUser[a].status).toBe('done');
-        expect(getStorageEngine().kind).toBe('sqlite');
-        expect((await getSettingsRepo().get(a)).marker).toBe('after');
-        expect((await getWorldInfoRepo().get(a, 'lore_after'))?.entries['0'].content).toBe('entry_after');
-        expect((await getWorldInfoRepo().get(a, 'lore_before')).entries).toEqual({});
-        expect((await getSettingsRepo().get(b)).marker).toBe('repaired_b');
-    });
-
-    test('a retry includes users registered since the failed attempt', async () => {
-        const [a, b] = [uniqueHandle('joined_a'), uniqueHandle('joined_b')];
-        await registerUsers([a]);
-        await seedUserData(a, 'ok_a');
-        const aSettingsPath = path.join(getUserDirectories(a).root, 'settings.json');
-        fs.writeFileSync(aSettingsPath, '{ invalid json', 'utf8');
-
-        const app = makeApp();
-        const failRes = await request(app).post('/storage/migrate').send({ targetMode: 'sqlite' });
-        expect(failRes.status).toBe(500);
-
-        await registerUsers([b]);
-        await seedUserData(b, 'new_b');
-        fs.writeFileSync(aSettingsPath, JSON.stringify({ marker: 'repaired_a' }), 'utf8');
-
-        const retryRes = await request(app).post('/storage/migrate').send({ targetMode: 'sqlite' });
-        expect(retryRes.status).toBe(200);
-        expect((await getSettingsRepo().get(a)).marker).toBe('repaired_a');
-        expect((await getSettingsRepo().get(b)).marker).toBe('new_b');
+        expect((await getSettingsRepo().get(d)).marker).toBe('new_d');
     });
 
     test('reset requires confirm: true and clears failed migration state', async () => {
