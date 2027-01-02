@@ -416,7 +416,7 @@ export function getGuidanceScale() {
         };
     }
 
-    if (charaCfg && (!selected_group || groupchatCharOverride) && charaCfg.guidance_scale !== 1) {
+    if (charaCfg && (!selected_group || groupchatCharOverride) && (charaCfg.guidance_scale ?? 1) !== 1) {
         return {
             type: cfgType.chara,
             value: charaCfg.guidance_scale,
