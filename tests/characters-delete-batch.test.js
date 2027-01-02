@@ -423,6 +423,8 @@ describe.each(ENDPOINT_HARNESSES)('atomic character batch delete and trash undo 
         const ownerOfSharedPng = seedCard(harness.dirs.characters, 'OwnerA.png', { name: 'OwnerA', world: 'SharedPrimaryBook' });
         seedCard(harness.dirs.characters, 'SurvivorPrimary.png', { name: 'SurvivorPrimary', world: 'SharedPrimaryBook' });
         seedCard(harness.dirs.characters, 'SurvivorAux.png', { name: 'SurvivorAux' });
+        // Valid non-card PNG (e.g. a stray plain image without chara/ccv3 chunks) must not fail batch deletion with bound lorebooks.
+        fs.writeFileSync(path.join(harness.dirs.characters, 'current.png'), SEED_BUFFER);
 
         await settingsRepo.save(harness.handle, {
             world_info_settings: {

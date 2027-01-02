@@ -72,6 +72,7 @@ export async function assertWorldNotBound(charactersDirectory, worldName, except
 
     for (const [avatar, entry] of index) {
         if (excludedNames.has(avatar)) continue;
+        if (entry.notCharacterCard) continue;
         if (entry.error) {
             if (await isExcludedByInode(avatar)) continue;
             throw new Error(`Cannot inspect world book binding in character '${avatar}': ${entry.error.message}`, { cause: entry.error });

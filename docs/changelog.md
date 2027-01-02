@@ -31,6 +31,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed custom reasoning tag auto-parsing when streaming replies begin with whitespace, prior to chat persistence, and across non-last message swipes.
 - Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 - Reduced redundant DOM writes and broad style recalculation when reopening the User Settings and Backgrounds drawers in long chats.
+- Fixed deleting a character together with its bound lorebook failing with a server error when the characters directory contains plain PNG images without character card metadata.
 
 ### Server Plugins
 

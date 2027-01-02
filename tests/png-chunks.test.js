@@ -7,6 +7,8 @@ import PNGtext from 'png-chunk-text';
 import encode from '../src/png/encode.js';
 import extract, { hasPngSignature, isValidPngBuffer } from '../src/png/extract.js';
 import {
+    PNG_NO_METADATA_ERROR_CODE,
+    isNoPngMetadataError,
     projectCharacterCardToV2,
     projectCharacterCardToV3,
     read,
@@ -118,7 +120,30 @@ describe('PNG chunk extract, encode, and card metadata I/O', () => {
             });
 
             const stripped = stripCharacterMetadata(buffer);
-            expect(() => read(stripped)).toThrow(/No PNG metadata/);
+            let strippedError;
+            try {
+                read(stripped);
+            } catch (error) {
+                strippedError = error;
+            }
+            expect(strippedError).toBeDefined();
+            expect(strippedError.message).toBe('No PNG metadata.');
+            expect(strippedError.code).toBe(PNG_NO_METADATA_ERROR_CODE);
+            expect(isNoPngMetadataError(strippedError)).toBe(true);
+
+            const nonCardTextChunks = extract(stripped);
+            nonCardTextChunks.splice(-1, 0, PNGtext.encode('Comment', 'plain png comment'));
+            const nonCardTextPng = Buffer.from(encode(nonCardTextChunks));
+            let nonCardTextError;
+            try {
+                read(nonCardTextPng);
+            } catch (error) {
+                nonCardTextError = error;
+            }
+            expect(nonCardTextError).toBeDefined();
+            expect(nonCardTextError.message).toBe('No PNG metadata.');
+            expect(nonCardTextError.code).toBe(PNG_NO_METADATA_ERROR_CODE);
+            expect(isNoPngMetadataError(nonCardTextError)).toBe(true);
         } finally {
             parseSpy.mockRestore();
         }

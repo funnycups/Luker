@@ -2,12 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
+import { types } from 'node:util';
 
 import bytes from 'bytes';
 import sanitize from 'sanitize-filename';
 import storage from 'node-persist';
 
-import { parse } from '../character-card-parser.js';
+import { isNoPngMetadataError, parse } from '../character-card-parser.js';
 import { USER_DIRECTORY_TEMPLATE } from '../constants.js';
 import { buildGroupedCharacterStructure } from '../character-resource-view.js';
 import { createPrivateRepresentation } from '../http-resource-cache.js';
@@ -847,6 +848,20 @@ async function readCharacterMetadataEntry(filePath, avatar, stat) {
         if (error?.code === 'ENOENT') {
             return { avatar, missing: true };
         }
+        if (isNoPngMetadataError(error)) {
+            return {
+                avatar,
+                entry: {
+                    mtimeMs: stat.mtimeMs,
+                    size: stat.size,
+                    folderName: '',
+                    boundWorld: '',
+                    dedicatedPersonaLorebooks: [],
+                    notCharacterCard: true,
+                },
+                cacheable: true,
+            };
+        }
         return {
             avatar,
             entry: {
@@ -855,7 +870,7 @@ async function readCharacterMetadataEntry(filePath, avatar, stat) {
                 folderName: '',
                 boundWorld: '',
                 dedicatedPersonaLorebooks: [],
-                error: error instanceof Error ? error : new Error(String(error)),
+                error: (error instanceof Error || types.isNativeError(error)) ? error : new Error(String(error)),
             },
             cacheable: true,
         };
@@ -925,7 +940,7 @@ async function buildCharacterMetadataIndex(dirKey, startGen) {
  * Returns a cached per-directory metadata index of character PNGs, refreshing changed or added files
  * and evicting removed files based on `(mtimeMs, size)`.
  * @param {object | string} ownerOrDir Character owner `{ handle?, directories: { characters } }` or characters directory path
- * @returns {Promise<Map<string, { mtimeMs: number, size: number, folderName: string, boundWorld: string, error?: Error }>>}
+ * @returns {Promise<Map<string, { mtimeMs: number, size: number, folderName: string, boundWorld: string, dedicatedPersonaLorebooks: string[], notCharacterCard?: boolean, error?: Error }>>}
  */
 export async function getCharacterMetadataIndex(ownerOrDir) {
     const dirKey = resolveCharactersDirectory(ownerOrDir);

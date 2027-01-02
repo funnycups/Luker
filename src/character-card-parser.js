@@ -327,6 +327,25 @@ export const writeWithMetadata = (image, data, { parsedData, mode = 'v3' } = {})
  */
 export const write = (image, data, options) => writeWithMetadata(image, data, options).buffer;
 
+export const PNG_NO_METADATA_ERROR_CODE = 'PNG_NO_METADATA';
+
+function createNoPngMetadataError() {
+    const error = new Error('No PNG metadata.');
+    error.code = PNG_NO_METADATA_ERROR_CODE;
+    return error;
+}
+
+/**
+ * Whether an error indicates a structurally valid PNG that contains no
+ * character card metadata chunks (`chara` / `ccv3`).
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isNoPngMetadataError(error) {
+    return error !== null && typeof error === 'object' && error.code === PNG_NO_METADATA_ERROR_CODE;
+}
+
 /**
  * Reads Character metadata from a PNG image buffer.
  * Supports both V2 (chara) and V3 (ccv3). V3 (ccv3) takes precedence.
@@ -345,7 +364,7 @@ export const read = (image) => {
 
     if (textChunks.length === 0) {
         console.error('PNG metadata does not contain any text chunks.');
-        throw new Error('No PNG metadata.');
+        throw createNoPngMetadataError();
     }
 
     const findChunk = (keyword) => textChunks.find((chunk) => readTextChunkKeyword(chunk.data).toLowerCase() === keyword);
@@ -356,7 +375,7 @@ export const read = (image) => {
     }
 
     console.error('PNG metadata does not contain any character data.');
-    throw new Error('No PNG metadata.');
+    throw createNoPngMetadataError();
 };
 
 /**

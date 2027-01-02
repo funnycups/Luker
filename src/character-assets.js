@@ -62,6 +62,9 @@ export async function isCharacterFolderNameShared(charactersDir, folderName, { e
         if (excluded.has(avatar)) {
             continue;
         }
+        if (entry.notCharacterCard) {
+            continue;
+        }
         if (entry.folderName && entry.folderName === folderName) {
             return true;
         }
