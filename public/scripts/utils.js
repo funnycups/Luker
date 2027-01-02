@@ -16,6 +16,7 @@ import { getTagsList } from './tags.js';
 import { groups, selected_group } from './group-chats.js';
 import { getCurrentLocale, t } from './i18n.js';
 import { importWorldInfo } from './world-info.js';
+import { normalizeChatTimestampMs } from './lib/chat-timestamp.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/import-host-approval.js';
@@ -1186,6 +1187,11 @@ export function isOdd(number) {
  * @returns {number} A negative number if a is before b, a positive number if a is after b, or 0 if they are equal.
  */
 export function sortMoments(a, b) {
+    const aValid = a.isValid();
+    const bValid = b.isValid();
+    if (!aValid || !bValid) {
+        return Number(bValid) - Number(aValid);
+    }
     if (a.isBefore(b)) {
         return 1;
     } else if (a.isAfter(b)) {
@@ -1225,7 +1231,7 @@ function parseTimestamp(timestamp) {
 
     // Date object
     if (timestamp instanceof Date) {
-        return timestamp.toISOString();
+        return Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : undefined;
     }
 
     // Unix time (legacy TAI / tags)
@@ -1233,10 +1239,12 @@ function parseTimestamp(timestamp) {
         const unixTime = Number(timestamp);
         const isValid = Number.isFinite(unixTime) && !Number.isNaN(unixTime) && unixTime >= 0;
         if (!isValid) return;
-        return new Date(unixTime).toISOString();
+        const date = new Date(normalizeChatTimestampMs(unixTime));
+        return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
     }
 
     // ISO 8601
+    if (typeof timestamp !== 'string') return;
     if (moment(timestamp, moment.ISO_8601, true).isValid()) {
         return timestamp;
     }
