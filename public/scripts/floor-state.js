@@ -35,7 +35,6 @@ import {
     pruneInactiveCommitsAboveFloor,
     truncateCommits,
     removeSwipeFromCommits,
-    inferCommitTargetFromChat,
     resolveCommitTarget,
     isTransientReason,
 } from './floor-state/core.js';
@@ -85,6 +84,10 @@ async function makeDefaultDeps() {
         buildObjectPatchOperationsAsync: script.buildObjectPatchOperationsAsync,
         getChat: () => script.chat,
         getCurrentChatId: script.getCurrentChatId,
+        getTarget: () => script.resolveChatStateTarget(),
+        getChatTransitionEpoch: script.getChatTransitionEpoch,
+        isChatTransitionInProgress: script.isChatTransitionInProgress,
+        watchChatOpens: script.watchChatOpens,
     };
 }
 
@@ -100,6 +103,39 @@ async function makeDefaultDeps() {
  * gate; the registry only enumerates them.
  */
 const allInstances = new Set();
+
+/**
+ * Capture the chat an operation is started in. The operation only uses this
+ * target and these swipes, because opening or reloading a chat replaces the
+ * live ones while its requests are running.
+ */
+function captureOrigin(runtime) {
+    const chat = runtime.getChat?.();
+    const epoch = runtime.getChatTransitionEpoch?.();
+    const isOpenOutdated = runtime.watchChatOpens?.();
+    const isLoading = Boolean(runtime.isChatTransitionInProgress?.());
+    return {
+        target: runtime.getTarget?.() ?? null,
+        chatLength: Array.isArray(chat) ? chat.length : 0,
+        swipeMap: buildSwipeMapFromChat(chat),
+        isOutdated: () => isLoading || runtime.getChatTransitionEpoch?.() !== epoch || Boolean(isOpenOutdated?.()),
+    };
+}
+
+/** Return the error to stop with when there was no active chat or its messages were replaced, otherwise null. */
+function checkOrigin(origin) {
+    if (!origin.target) return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'no active chat');
+    if (origin.isOutdated()) return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'a chat was opened or reloaded meanwhile');
+    return null;
+}
+
+/**
+ * Pair every live instance with the chat that is open now, because the user
+ * can open another chat before the last instance has settled.
+ */
+function captureOrigins() {
+    return [...allInstances].map(inst => [inst, inst.__captureOrigin()]);
+}
 
 /**
  * Drive every live instance through a floor-truncation settle (deleting,
@@ -120,8 +156,8 @@ const allInstances = new Set();
  * @returns {Promise<void>}
  */
 export async function settleMessageDeleted(fromFloor) {
-    for (const inst of allInstances) {
-        await inst.__handleMessageDeleted(fromFloor);
+    for (const [inst, origin] of captureOrigins()) {
+        await inst.__handleMessageDeleted(fromFloor, origin);
     }
 }
 
@@ -142,8 +178,8 @@ export async function settleMessageSwiped() {
  * @param {{messageId: number, swipeId: number, newSwipeId?: number, wasActive?: boolean}} payload
  */
 export async function settleMessageSwipeDeleted(payload) {
-    for (const inst of allInstances) {
-        await inst.__handleSwipeDeleted(payload);
+    for (const [inst, origin] of captureOrigins()) {
+        await inst.__handleSwipeDeleted(payload, origin);
     }
 }
 
@@ -261,9 +297,12 @@ export async function readFloorStateSnapshot(options, depsOverride = null) {
     }
 
     const logNamespace = `${namespace}${LOG_SUFFIX}`;
+    const origin = captureOrigin(runtime);
+    const originError = checkOrigin(origin);
+    if (originError) return { ...originError, state: null };
     let logResult;
     try {
-        logResult = await runtime.getChatState(logNamespace);
+        logResult = await runtime.getChatState(logNamespace, { target: origin.target });
     } catch (error) {
         return {
             ok: false,
@@ -272,6 +311,8 @@ export async function readFloorStateSnapshot(options, depsOverride = null) {
             hint: String(error?.message || error),
         };
     }
+    const changedError = checkOrigin(origin);
+    if (changedError) return { ...changedError, state: null };
     if (logResult && logResult.ok === false) {
         return {
             ok: false,
@@ -287,9 +328,8 @@ export async function readFloorStateSnapshot(options, depsOverride = null) {
         return { ok: true, state: null };
     }
 
-    const swipeMap = buildSwipeMapFromChat(Array.isArray(chat) ? chat : []);
     try {
-        const state = computeTargetState(log.commits, swipeMap);
+        const state = computeTargetState(log.commits, origin.swipeMap);
         return { ok: true, state: state === null ? null : structuredClone(state) };
     } catch (error) {
         return {
@@ -355,6 +395,8 @@ export function createFloorStateWithDeps(options, deps) {
     // mutation lands.
     const CACHE_UNSET = Symbol('floor-state:cache-unset');
     let cachedReplay = CACHE_UNSET;
+    let cachedOrigin = null;
+    let cacheVersion = 0;
     let migrationDone = false;
     let migrationPromise = null;
     // Serialize every write op — update / patch / reset / handleMessageDeleted
@@ -388,6 +430,7 @@ export function createFloorStateWithDeps(options, deps) {
 
     function invalidateCache() {
         cachedReplay = CACHE_UNSET;
+        cacheVersion++;
     }
 
     /**
@@ -398,12 +441,10 @@ export function createFloorStateWithDeps(options, deps) {
      * `{ ok: false, log: null, reason, hint }` so callers never mistake an I/O
      * failure for an empty log or poison `cachedReplay` with `null`.
      */
-    async function readLog(readOptions = undefined) {
+    async function readLog(target) {
         let result;
         try {
-            result = readOptions !== undefined
-                ? await runtime.getChatState(logNamespace, readOptions)
-                : await runtime.getChatState(logNamespace);
+            result = await runtime.getChatState(logNamespace, { target });
         } catch (error) {
             return {
                 ok: false,
@@ -430,8 +471,8 @@ export function createFloorStateWithDeps(options, deps) {
      *
      * @returns {Promise<{ok: true} | {ok: false, reason: string, hint: string}>}
      */
-    async function writeLog(nextLog) {
-        const result = await runtime.updateChatState(logNamespace, () => nextLog);
+    async function writeLog(nextLog, target) {
+        const result = await runtime.updateChatState(logNamespace, () => nextLog, { target });
         if (!result || result.ok === false) {
             const hint = logWriteFailedHint(namespace, result?.hint);
             console.warn(`[floor-state:${namespace}] writeLog failed`, result);
@@ -445,8 +486,8 @@ export function createFloorStateWithDeps(options, deps) {
      * own retry semantics; commit log lives in its own namespace so this
      * does not contend with business writes.
      *
-     * Enforces active-timeline floor monotonicity against the live chat's
-     * swipeMap: refuses any commit whose floor sits below an active commit
+     * Enforces active-timeline floor monotonicity against the chat's
+     * `swipeMap`: refuses any commit whose floor sits below an active commit
      * (including one written concurrently before this updateChatState turn),
      * and prunes unreachable commits strictly above `commit.floor` (floors
      * beyond `chat.length` or inactive swipes on higher floors) so the stored
@@ -455,7 +496,7 @@ export function createFloorStateWithDeps(options, deps) {
      *
      * @returns {Promise<{ok: true} | {ok: false, reason: string, hint: string}>}
      */
-    async function appendCommit(commit) {
+    async function appendCommit(commit, swipeMap, target) {
         if (!isValidCommit(commit)) {
             return makeStateError(
                 STATE_ERROR_REASONS.VALIDATION_COMMIT,
@@ -466,8 +507,7 @@ export function createFloorStateWithDeps(options, deps) {
         const result = await runtime.updateChatState(logNamespace, (current) => {
             monotonicityViolation = null;
             const next = normalizeLog(current);
-            const liveSwipeMap = buildSwipeMapFromChat(runtime.getChat());
-            const activeTailFloor = getActiveLogTailFloor(next.commits, liveSwipeMap);
+            const activeTailFloor = getActiveLogTailFloor(next.commits, swipeMap);
             if (activeTailFloor > commit.floor) {
                 monotonicityViolation = makeStateError(
                     STATE_ERROR_REASONS.VALIDATION_COMMIT,
@@ -475,7 +515,7 @@ export function createFloorStateWithDeps(options, deps) {
                 );
                 return current;
             }
-            const pruned = pruneInactiveCommitsAboveFloor(next.commits, commit.floor, liveSwipeMap);
+            const pruned = pruneInactiveCommitsAboveFloor(next.commits, commit.floor, swipeMap);
             if (pruned.length < next.commits.length) {
                 console.info(
                     `[floor-state:${namespace}] pruned ${next.commits.length - pruned.length} inactive commit(s) above floor ${commit.floor} before append`,
@@ -484,7 +524,7 @@ export function createFloorStateWithDeps(options, deps) {
             }
             next.commits.push(commit);
             return next;
-        });
+        }, { target });
         if (monotonicityViolation) {
             return monotonicityViolation;
         }
@@ -502,13 +542,13 @@ export function createFloorStateWithDeps(options, deps) {
      * Enqueued through `updateQueue` so it can't observe / clobber an
      * in-flight update/patch/reset — same contract as every other write.
      */
-    async function handleMessageDeleted(fromFloor) {
-        if (destroyed) return;
+    async function handleMessageDeleted(fromFloor, { target } = captureOrigin(runtime)) {
+        if (destroyed || !target) return;
         return enqueueWrite(async () => {
             if (destroyed) return;
             beginPending();
             try {
-                const logRes = await readLog();
+                const logRes = await readLog(target);
                 if (!logRes.ok) {
                     console.warn(`[floor-state:${namespace}] truncate failed`, logRes.rawError || logRes);
                     return;
@@ -516,7 +556,7 @@ export function createFloorStateWithDeps(options, deps) {
                 const log = logRes.log;
                 const survivors = truncateCommits(log.commits, Number(fromFloor));
                 if (survivors.length !== log.commits.length) {
-                    const writeResult = await writeLog({ version: LOG_VERSION, commits: survivors });
+                    const writeResult = await writeLog({ version: LOG_VERSION, commits: survivors }, target);
                     if (!writeResult.ok) {
                         console.warn(`[floor-state:${namespace}] truncate write failed (${writeResult.reason}): ${writeResult.hint}`);
                         return; // stale cache matches stale log on disk
@@ -538,8 +578,8 @@ export function createFloorStateWithDeps(options, deps) {
      *
      * Enqueued through `updateQueue`; see handleMessageDeleted note.
      */
-    async function handleSwipeDeleted(payload) {
-        if (destroyed) return;
+    async function handleSwipeDeleted(payload, { target } = captureOrigin(runtime)) {
+        if (destroyed || !target) return;
         const messageId = Number(payload?.messageId);
         const swipeId = Number(payload?.swipeId);
         const truncateAfter = Boolean(payload?.wasActive);
@@ -548,7 +588,7 @@ export function createFloorStateWithDeps(options, deps) {
             if (destroyed) return;
             beginPending();
             try {
-                const logRes = await readLog();
+                const logRes = await readLog(target);
                 if (!logRes.ok) {
                     console.warn(`[floor-state:${namespace}] swipe-delete failed`, logRes.rawError || logRes);
                     return;
@@ -556,7 +596,7 @@ export function createFloorStateWithDeps(options, deps) {
                 const log = logRes.log;
                 const next = removeSwipeFromCommits(log.commits, messageId, swipeId, { truncateAfter });
                 if (next.length !== log.commits.length || next.some((c, i) => c !== log.commits[i])) {
-                    const writeResult = await writeLog({ version: LOG_VERSION, commits: next });
+                    const writeResult = await writeLog({ version: LOG_VERSION, commits: next }, target);
                     if (!writeResult.ok) {
                         console.warn(`[floor-state:${namespace}] swipe-delete write failed (${writeResult.reason}): ${writeResult.hint}`);
                         return; // stale cache matches stale log on disk
@@ -594,7 +634,7 @@ export function createFloorStateWithDeps(options, deps) {
         return enqueueWrite(async () => {
             if (destroyed) return;
             try {
-                const sourceRes = await readLog({ target: sourceTarget });
+                const sourceRes = await readLog(sourceTarget);
                 if (!sourceRes.ok) {
                     console.warn(`[floor-state:${namespace}] branch inheritance read failed (${sourceRes.reason}): ${sourceRes.hint || 'log read failed'}`);
                     return;
@@ -627,8 +667,8 @@ export function createFloorStateWithDeps(options, deps) {
         if (destroyed) return;
         invalidateCache();
     };
-    const __handleMessageDeleted = (fromFloor) => handleMessageDeleted(fromFloor);
-    const __handleSwipeDeleted = (payload) => handleSwipeDeleted(payload);
+    const __handleMessageDeleted = (fromFloor, origin) => handleMessageDeleted(fromFloor, origin);
+    const __handleSwipeDeleted = (payload, origin) => handleSwipeDeleted(payload, origin);
     const __handleBranchCreated = (payload) => handleBranchCreated(payload);
 
     // --- public API ---
@@ -677,13 +717,20 @@ export function createFloorStateWithDeps(options, deps) {
         if (operations.length === 0) {
             return makeStateOk({ updated: false });
         }
+        const origin = captureCommitOrigin(options);
         return enqueueWrite(async () => {
             if (destroyed) {
                 return makeStateError(STATE_ERROR_REASONS.INSTANCE_DESTROYED,
                     `floor-state instance for namespace=${namespace} was destroyed`);
             }
-            return patchImpl(operations, options);
+            return patchImpl(operations, options, origin);
         });
+    }
+
+    /** Capture the origin of a write together with the floor and swipe its commit belongs to. */
+    function captureCommitOrigin(options) {
+        const override = options && typeof options === 'object' ? options : null;
+        return { ...captureReadOrigin(), commitTarget: resolveCommitTarget(runtime.getChat(), override) };
     }
 
     /**
@@ -694,24 +741,21 @@ export function createFloorStateWithDeps(options, deps) {
      * would deadlock (Promise chain never resolves because the outer task
      * is waiting on the inner enqueue slot, which waits on the outer task).
      *
-     * Reads chat/log inline so target resolution and monotonicity checks
-     * observe queue-coherent state. Callers that computed target off a
-     * stale snapshot would otherwise land patches whose floor is below
-     * the log tail written by an earlier queued op.
+     * The floor and swipe come from `origin`, captured when the write was
+     * requested. The log is read inline, so the monotonicity check observes
+     * the commits of earlier queued ops.
      */
-    async function patchImpl(operations, options) {
-        const chat = runtime.getChat();
+    async function patchImpl(operations, options, origin) {
+        const originError = checkOrigin(origin);
+        if (originError) return originError;
         const hasOverride = options !== null && options !== undefined
             && typeof options === 'object'
             && options.floor !== undefined && options.floor !== null;
-        const target = hasOverride
-            ? resolveCommitTarget(chat, options)
-            : inferCommitTargetFromChat(chat);
-        if (!target) {
+        const { target, swipeMap, commitTarget } = origin;
+        if (!commitTarget) {
             if (hasOverride) {
-                const len = Array.isArray(chat) ? chat.length : 0;
                 return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
-                    `override floor=${options?.floor} out of range (chat.length=${len})`);
+                    `override floor=${options?.floor} out of range (chat.length=${origin.chatLength})`);
             }
             return makeStateOk({ updated: false });
         }
@@ -719,28 +763,29 @@ export function createFloorStateWithDeps(options, deps) {
         // Monotonicity check against the active replay timeline: refuse an
         // override below the highest surviving commit on the live chat, while
         // letting `appendCommit` prune unreachable commits (inactive swipes or
-        // out-of-range floors) strictly above `target.floor`.
+        // out-of-range floors) strictly above `commitTarget.floor`.
         if (hasOverride) {
-            const logRes = await readLog();
+            const logRes = await readLog(target);
+            const changedError = checkOrigin(origin);
+            if (changedError) return changedError;
             if (!logRes.ok) {
                 return makeStateError(logRes.reason, logRes.hint || 'failed to read commit log');
             }
             const log = logRes.log;
-            const swipeMap = buildSwipeMapFromChat(chat);
             const activeTailFloor = getActiveLogTailFloor(log.commits, swipeMap);
-            if (activeTailFloor > target.floor) {
+            if (activeTailFloor > commitTarget.floor) {
                 return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
-                    `override floor=${target.floor} below log tail=${activeTailFloor}, would violate monotonicity`);
+                    `override floor=${commitTarget.floor} below log tail=${activeTailFloor}, would violate monotonicity`);
             }
         }
 
         beginPending();
         try {
             const appendResult = await appendCommit({
-                floor: target.floor,
-                swipeId: target.swipeId,
+                floor: commitTarget.floor,
+                swipeId: commitTarget.swipeId,
                 patches: operations,
-            });
+            }, swipeMap, target);
             if (!appendResult.ok) return appendResult;
             invalidateCache();
             return makeStateOk({ updated: true });
@@ -776,12 +821,13 @@ export function createFloorStateWithDeps(options, deps) {
             return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS,
                 `updater must be a function (got: ${typeof reducer})`);
         }
+        const origin = captureCommitOrigin(options);
         return enqueueWrite(async () => {
             if (destroyed) {
                 return makeStateError(STATE_ERROR_REASONS.INSTANCE_DESTROYED,
                     `floor-state instance for namespace=${namespace} was destroyed`);
             }
-            const readResult = await get();
+            const readResult = await readState(origin);
             if (!readResult.ok) return readResult;
             const current = readResult.state ?? {};
             let next;
@@ -802,7 +848,7 @@ export function createFloorStateWithDeps(options, deps) {
             }
             // Call patchImpl directly — we already own the queue slot; going
             // through patch() would re-enqueue and deadlock.
-            return patchImpl(operations, options);
+            return patchImpl(operations, options, origin);
         });
     }
 
@@ -831,27 +877,29 @@ export function createFloorStateWithDeps(options, deps) {
         if (!Array.isArray(commits)) {
             return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'commits must be an array');
         }
+        const origin = captureOrigin(runtime);
         return enqueueWrite(async () => {
             if (destroyed) {
                 return makeStateError(STATE_ERROR_REASONS.INSTANCE_DESTROYED,
                     `floor-state instance for namespace=${namespace} was destroyed`);
             }
-            const chat = runtime.getChat();
-            const chatLen = Array.isArray(chat) ? chat.length : 0;
+            const originError = checkOrigin(origin);
+            if (originError) return originError;
+            const { target, chatLength } = origin;
             for (let i = 0; i < commits.length; i++) {
                 const commit = commits[i];
                 if (!isValidCommit(commit)) {
                     return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
                         `commit #${i}: malformed`);
                 }
-                if (commit.floor >= chatLen) {
+                if (commit.floor >= chatLength) {
                     return makeStateError(STATE_ERROR_REASONS.VALIDATION_COMMIT,
-                        `commit #${i}: floor=${commit.floor} out of range (chat.length=${chatLen})`);
+                        `commit #${i}: floor=${commit.floor} out of range (chat.length=${chatLength})`);
                 }
             }
             beginPending();
             try {
-                const writeResult = await writeLog({ version: LOG_VERSION, commits });
+                const writeResult = await writeLog({ version: LOG_VERSION, commits }, target);
                 if (!writeResult.ok) return writeResult;
                 invalidateCache();
                 return makeStateOk({ updated: true });
@@ -883,16 +931,30 @@ export function createFloorStateWithDeps(options, deps) {
      * @returns {Promise<object|null>}
      */
     async function get() {
+        return readState(captureReadOrigin());
+    }
+
+    /** Capture the origin of a read together with the cache version, which a later swipe or write changes. */
+    function captureReadOrigin() {
+        return { ...captureOrigin(runtime), cacheVersion };
+    }
+
+    async function readState(origin) {
         if (destroyed) {
             return { ok: false, state: null,
                 reason: STATE_ERROR_REASONS.INSTANCE_DESTROYED,
                 hint: `floor-state instance for namespace=${namespace} was destroyed` };
         }
-        await migrateIfNeeded();
-        if (cachedReplay !== CACHE_UNSET) {
+        const originError = checkOrigin(origin);
+        if (originError) return { ...originError, state: null };
+        await migrateIfNeeded(origin);
+        const isCurrent = () => origin.cacheVersion === cacheVersion && !origin.isOutdated();
+        if (cachedReplay !== CACHE_UNSET && !cachedOrigin.isOutdated() && isCurrent()) {
             return { ok: true, state: cachedReplay === null ? null : structuredClone(cachedReplay) };
         }
-        const logRes = await readLog();
+        const logRes = await readLog(origin.target);
+        const changedError = checkOrigin(origin);
+        if (changedError) return { ...changedError, state: null };
         if (!logRes.ok) {
             return {
                 ok: false,
@@ -902,25 +964,30 @@ export function createFloorStateWithDeps(options, deps) {
             };
         }
         const log = logRes.log;
-        if (log.commits.length === 0) {
-            cachedReplay = null;
-            return { ok: true, state: null };
-        }
-        const swipeMap = buildSwipeMapFromChat(runtime.getChat());
+        let state = null;
         let recoveredThisCall = false;
-        try {
-            cachedReplay = computeTargetState(log.commits, swipeMap);
-        } catch (error) {
-            console.warn(`[floor-state:${namespace}] replay failed, truncating by broken floor`, error);
-            const recovered = await recoverByTruncatingBrokenFloor(log, swipeMap, error);
-            if (recovered && recovered.ok === false) {
-                cachedReplay = CACHE_UNSET;
-                return recovered;
+        if (log.commits.length > 0) {
+            try {
+                state = computeTargetState(log.commits, origin.swipeMap);
+            } catch (error) {
+                console.warn(`[floor-state:${namespace}] replay failed, truncating by broken floor`, error);
+                const recovered = await recoverByTruncatingBrokenFloor(log, origin, error);
+                const changedError = checkOrigin(origin);
+                if (changedError) return { ...changedError, state: null };
+                if (recovered && recovered.ok === false) {
+                    invalidateCache();
+                    return recovered;
+                }
+                state = recovered;
+                recoveredThisCall = true;
             }
-            cachedReplay = recovered;
-            recoveredThisCall = true;
         }
-        const envelope = { ok: true, state: cachedReplay === null ? null : structuredClone(cachedReplay) };
+        // A swipe or a write since the start makes this result too old to keep.
+        if (isCurrent()) {
+            cachedReplay = state;
+            cachedOrigin = origin;
+        }
+        const envelope = { ok: true, state: state === null ? null : structuredClone(state) };
         // One-shot signal: only the caller whose fs.get() actually drove the
         // truncate-recovery sees `recovered: true`. Subsequent calls hit the
         // `cachedReplay !== CACHE_UNSET` fast path above and get the plain
@@ -946,7 +1013,7 @@ export function createFloorStateWithDeps(options, deps) {
      * the user manually deleting that message — which is what they'd do
      * anyway once they noticed the broken state.
      */
-    async function recoverByTruncatingBrokenFloor(log, swipeMap, replayError) {
+    async function recoverByTruncatingBrokenFloor(log, { target, swipeMap }, replayError) {
         let probe = {};
         let brokenIndex = -1;
         for (let i = 0; i < log.commits.length; i++) {
@@ -970,21 +1037,21 @@ export function createFloorStateWithDeps(options, deps) {
                     brokenFloor,
                     brokenLog: log,
                 }),
-                { maxOperations: 16000 },
+                { target, maxOperations: 16000 },
             );
             if (!backupResult.ok) {
                 console.warn(`[floor-state:${namespace}] recovery: orphans backup write failed (${backupResult.reason}): ${backupResult.hint}, continuing`);
             }
         }
         const survivors = log.commits.filter((c) => c.floor < brokenFloor);
-        const writeResult = await writeLog({ version: LOG_VERSION, commits: survivors });
+        const writeResult = await writeLog({ version: LOG_VERSION, commits: survivors }, target);
         if (!writeResult.ok) {
             return { ok: false, state: null,
                 reason: STATE_ERROR_REASONS.REPLAY_BROKEN,
                 hint: `replay failed at commit #${brokenIndex} (floor=${brokenFloor}); recovery write also failed: ${writeResult.hint}` };
         }
         if (survivors.length === 0) return null;
-        return computeTargetState(survivors, buildSwipeMapFromChat(runtime.getChat()));
+        return computeTargetState(survivors, swipeMap);
     }
 
     /**
@@ -1006,12 +1073,12 @@ export function createFloorStateWithDeps(options, deps) {
      * done — we don't want to loop on a permanently broken state; the next
      * `get()` will surface the underlying error to the caller.
      */
-    async function migrateIfNeeded() {
+    async function migrateIfNeeded({ target, swipeMap }) {
         if (migrationDone) return;
         if (migrationPromise) return migrationPromise;
         migrationPromise = (async () => {
             try {
-                const dataResult = await runtime.getChatState(namespace);
+                const dataResult = await runtime.getChatState(namespace, { target });
                 // Read failed transiently? Don't latch — retry on next get().
                 if (dataResult && dataResult.ok === false) {
                     if (isTransientReason(dataResult.reason)) {
@@ -1027,7 +1094,7 @@ export function createFloorStateWithDeps(options, deps) {
                     migrationDone = true;
                     return;
                 }
-                const logRes = await readLog();
+                const logRes = await readLog(target);
                 if (!logRes.ok) {
                     if (isTransientReason(logRes.reason)) {
                         console.warn(`[floor-state:${namespace}] migration log read failed transiently (${logRes.reason}): ${logRes.hint}; will retry on next get()`);
@@ -1040,9 +1107,9 @@ export function createFloorStateWithDeps(options, deps) {
                 const log = logRes.log;
                 let replay = {};
                 if (log.commits.length > 0) {
-                    try { replay = computeTargetState(log.commits, buildSwipeMapFromChat(runtime.getChat())); } catch (_) { /* leave replay as {} */ }
+                    try { replay = computeTargetState(log.commits, swipeMap); } catch (_) { /* leave replay as {} */ }
                 }
-                await captureOrphansAndDeleteData(data, replay);
+                await captureOrphansAndDeleteData(data, replay, target);
                 migrationDone = true;
             } catch (error) {
                 if (error?.retryable) {
@@ -1058,7 +1125,7 @@ export function createFloorStateWithDeps(options, deps) {
         return migrationPromise;
     }
 
-    async function captureOrphansAndDeleteData(data, replay) {
+    async function captureOrphansAndDeleteData(data, replay, target) {
         let diff = [];
         if (typeof runtime.buildObjectPatchOperationsAsync === 'function') {
             try {
@@ -1072,7 +1139,7 @@ export function createFloorStateWithDeps(options, deps) {
             const backupResult = await runtime.updateChatState(
                 `${namespace}__orphans`,
                 () => ({ dataPayload: data, replayPayload: replay, diff }),
-                { maxOperations: 16000 },
+                { target, maxOperations: 16000 },
             );
             if (!backupResult.ok) {
                 console.warn(`[floor-state:${namespace}] migration: orphans backup write failed (${backupResult.reason}): ${backupResult.hint}; preserving legacy data, will retry next mount`);
@@ -1082,7 +1149,7 @@ export function createFloorStateWithDeps(options, deps) {
             }
         }
         if (typeof runtime.deleteChatState === 'function') {
-            const deleteResult = await runtime.deleteChatState(namespace);
+            const deleteResult = await runtime.deleteChatState(namespace, { target });
             if (!deleteResult.ok) {
                 console.warn(`[floor-state:${namespace}] migration: delete failed (${deleteResult.reason}): ${deleteResult.hint}; will retry next mount`);
                 const retryErr = new Error('migration delete failed');
@@ -1120,6 +1187,7 @@ export function createFloorStateWithDeps(options, deps) {
      */
     async function destroy({ purge = false } = {}) {
         if (destroyed) return makeStateOk();
+        const { target } = captureOrigin(runtime);
         destroyed = true;
         allInstances.delete(instance);
         pendingCount = 0;
@@ -1131,7 +1199,8 @@ export function createFloorStateWithDeps(options, deps) {
             return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS,
                 'deleteChatState dep is missing');
         }
-        const deleteResult = await runtime.deleteChatState(logNamespace);
+        if (!target) return makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'no active chat');
+        const deleteResult = await runtime.deleteChatState(logNamespace, { target });
         if (!deleteResult || deleteResult.ok === false) {
             const hint = deleteResult?.hint || 'log sidecar delete rejected';
             console.warn(`[floor-state:${namespace}] destroy(purge): delete failed: ${hint}`);
@@ -1156,8 +1225,9 @@ export function createFloorStateWithDeps(options, deps) {
      * would diff `realLog → empty` and persist a graph-wiping commit.
      */
     async function getLogSize() {
-        if (destroyed) return 0;
-        const logRes = await readLog();
+        const { target } = captureOrigin(runtime);
+        if (destroyed || !target) return 0;
+        const logRes = await readLog(target);
         return logRes.ok && Array.isArray(logRes.log?.commits) ? logRes.log.commits.length : 0;
     }
 
@@ -1171,6 +1241,7 @@ export function createFloorStateWithDeps(options, deps) {
         ready,
         destroy,
         // Internal handlers driven by floor-state.settle* / invalidateFloorStateCache — not for plugin use.
+        __captureOrigin: () => captureOrigin(runtime),
         __invalidateCache: invalidateCache,
         __invalidateChatStateCache: typeof runtime.invalidateChatStateCache === 'function'
             ? runtime.invalidateChatStateCache

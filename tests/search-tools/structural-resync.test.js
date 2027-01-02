@@ -15,7 +15,7 @@
  * `tests/search-tools/entries-store.test.js`.
  */
 
-import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
+import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach, jest } from '@jest/globals';
 import {
     installBrowserModuleContext,
     installDomReadyJQuery,
@@ -98,7 +98,7 @@ function makeStore() {
             return { ok: true, state: part.get(k) ?? null, updated: true };
         },
         _clear() { partitions.clear(); },
-        get _raw() { return partitionFor(undefined); },
+        _rawFor(target) { return partitionFor(target); },
     };
 }
 
@@ -153,6 +153,7 @@ function makeMainContext(chatRef) {
         eventSource,
         event_types,
         getChat: () => chatRef.value,
+        getTarget: () => ({ avatar_url: 'a.png', file_name: context.chatId }),
     };
     const context = {
         eventSource,
@@ -177,7 +178,7 @@ function makeMainContext(chatRef) {
         patchChatState: fsDeps.patchChatState,
         updateChatState: fsDeps.updateChatState,
         deleteChatState: async (ns) => {
-            store._raw.delete(String(ns ?? '').trim().toLowerCase());
+            store._rawFor(fsDeps.getTarget()).delete(String(ns ?? '').trim().toLowerCase());
             return { ok: true };
         },
         buildObjectPatchOperationsAsync,
@@ -195,6 +196,7 @@ function makeMainContext(chatRef) {
         eventSource,
         books,
         store,
+        fsDeps,
         reset() {
             store._clear();
             for (const key of Object.keys(books)) delete books[key];
@@ -327,5 +329,63 @@ describe('shared lorebook follows the stored entry set', () => {
         await flush();
 
         expect(managedEntryIds(harness.books)).toEqual(['second']);
+    });
+
+    test('a load that is stopped by a reload of the chat is not reported as an error', async () => {
+        const { fsDeps, eventSource } = harness;
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        fsDeps.isChatTransitionInProgress = () => true;
+        try {
+            await eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            expect(error).not.toHaveBeenCalled();
+        } finally {
+            delete fsDeps.isChatTransitionInProgress;
+            error.mockRestore();
+        }
+    });
+
+    test.each([
+        ['getChatState', null],
+        ['getChatState', 'group'],
+        ['loadWorldInfo', null],
+    ])('a load that ends after another chat was opened changes nothing (%s, group: %s)', async (method, groupId) => {
+        const { context, books, eventSource, store } = harness;
+        context.groupId = groupId;
+        chatRef.value = [userMsg('u1'), asstMsg('a1')];
+        await commitManagedEntries(context, { chatIndex: 0 }, [entrySpec('first', 'first body')]);
+        await primeLorebook();
+        expect(managedEntryIds(books)).toEqual(['first']);
+        if (method === 'loadWorldInfo') {
+            // The chat still keeps its entries in a lorebook of its own.
+            books.old = structuredClone(books['__SEARCH_TOOLS__']);
+            context.chatMetadata = { world_info: 'old' };
+            store._clear();
+        }
+
+        const source = method === 'getChatState' ? harness.fsDeps : context;
+        const original = source[method];
+        let release;
+        const arrival = new Promise((resolve) => { release = resolve; });
+        source[method] = async (...args) => {
+            if (method === 'getChatState' ? args[1].target.file_name === 'chat1' : args[0] === 'old') await arrival;
+            return original(...args);
+        };
+        try {
+            await eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            context.chatId = 'chat2';
+            context.chatMetadata = {};
+            await eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            expect(managedEntryIds(books)).toEqual([]);
+            release();
+            await flush();
+            expect(managedEntryIds(books)).toEqual([]);
+        } finally {
+            context.chatId = 'chat1';
+            context.groupId = null;
+            source[method] = original;
+        }
     });
 });

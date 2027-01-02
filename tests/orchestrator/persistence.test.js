@@ -8,7 +8,7 @@
  * sidecars.
  */
 
-import { afterEach, describe, test, expect } from '@jest/globals';
+import { afterEach, describe, test, expect, jest } from '@jest/globals';
 
 import {
     createFloorStateWithDeps as rawCreateFloorStateWithDeps,
@@ -40,6 +40,16 @@ import {
     migrateLegacyAnchorsIfNeeded,
     pickLatestValidSnapshot,
 } from '../../public/scripts/extensions/orchestrator/persistence.js';
+import { attachNotesFloorState } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
+import {
+    clearCacheForChatChange,
+    getActiveSnapshot,
+    getLoadedAnchorMap,
+    loadOrchestratorChatState,
+    persistEditedSnapshotToFloorState,
+    refreshOrchestratorStateAfterStructuralEvent,
+    storeCompletedOrchestrationSnapshot,
+} from '../../public/scripts/extensions/orchestrator/snapshot-cache.js';
 import {
     buildLastUserAnchor,
     buildLastUserAnchorFromMessages,
@@ -47,16 +57,20 @@ import {
     normalizeNodeOutputForSnapshot,
 } from '../../public/scripts/extensions/orchestrator/anchors.js';
 
+const CURRENT_CHAT = { avatar_url: 'alice.png', file_name: 'chat' };
+const OTHER_CHAT = { avatar_url: 'alice.png', file_name: 'other chat' };
+
 // --- mocks (shape mirrors tests/memory-graph/adapter.test.js) ---
 
 function makeStore() {
     const partitions = new Map();
+    let openTarget = CURRENT_CHAT; // used by requests without a target, like in the real client
     function targetKey(target) {
         if (!target || typeof target !== 'object') return '';
         if (target.is_group) return `g:${String(target.id ?? '')}`;
         return `c:${String(target.avatar_url ?? '')}/${String(target.file_name ?? '')}`;
     }
-    function partitionFor(target) {
+    function partitionFor(target = openTarget) {
         const key = targetKey(target);
         if (!partitions.has(key)) partitions.set(key, new Map());
         return partitions.get(key);
@@ -90,7 +104,9 @@ function makeStore() {
             }
             return { ok: true, state: part.get(k) ?? null, updated: true };
         },
-        get _raw() { return partitionFor(undefined); },
+        get _raw() { return partitionFor(CURRENT_CHAT); },
+        _rawFor(target) { return partitionFor(target); },
+        _open(target) { openTarget = target; },
     };
 }
 
@@ -155,9 +171,14 @@ function makeContext(chatRef) {
         eventSource,
         event_types,
         getChat: () => chatRef.value,
+        getTarget: () => openTarget,
     };
     let createdInstance = null;
+    let openTarget = CURRENT_CHAT;
     const context = {
+        resolveChatStateTarget: () => openTarget,
+        characterId: 0,
+        characters: [{ avatar: CURRENT_CHAT.avatar_url }],
         chat: chatRef.value,
         // Context-level wrappers expose the state-API envelope shape
         // (`{ok, state, ...}` / `{ok, reason, hint}`). The dep-level
@@ -167,9 +188,9 @@ function makeContext(chatRef) {
         getChatState: fsDeps.getChatState,
         patchChatState: fsDeps.patchChatState,
         updateChatState: fsDeps.updateChatState,
-        deleteChatState: async (ns) => {
+        deleteChatState: async (ns, options) => {
             const k = String(ns ?? '').trim().toLowerCase();
-            store._raw.delete(k);
+            store._rawFor(options?.target).delete(k);
             return { ok: true };
         },
         buildObjectPatchOperationsAsync,
@@ -181,7 +202,30 @@ function makeContext(chatRef) {
     Object.defineProperty(context, 'chat', {
         get() { return chatRef.value; },
     });
-    return { store, eventSource, context, getInstance: () => createdInstance };
+    Object.defineProperty(context, 'chatId', {
+        get() { return openTarget?.file_name; },
+    });
+    const openChat = (target, messages) => {
+        openTarget = target;
+        store._open(target);
+        chatRef.value = messages;
+    };
+    return { store, eventSource, context, fsDeps, openChat, getInstance: () => createdInstance };
+}
+
+/** Delays the calls of `object[method]` for `namespace` of the first chat until the returned function is called. */
+function hold(object, method, namespace) {
+    const original = object[method];
+    let release;
+    const arrival = new Promise((resolve) => { release = resolve; });
+    object[method] = async (ns, ...args) => {
+        if (ns === namespace && args.at(-1)?.target === CURRENT_CHAT) await arrival;
+        return original(ns, ...args);
+    };
+    return () => {
+        object[method] = original;
+        release();
+    };
 }
 
 function userMsg(text, { swipe_id = 0 } = {}) {
@@ -493,6 +537,77 @@ describe('pickLatestValidSnapshot', () => {
 
 // --- legacy migration ---
 
+describe('saving a snapshot while another chat is opened', () => {
+    const messages = [userMsg('u1')];
+    const anchor = buildAnchorAt(messages, 0);
+    const save = {
+        'a completed run': context => storeCompletedOrchestrationSnapshot(context, anchor, 'saved', []),
+        'an edited result': context => persistEditedSnapshotToFloorState(context, { anchorChatIndex: 0, anchorHash: anchor.hash, capsuleText: 'saved' }),
+    };
+
+    const LOG = bindingConstants.FLOOR_LOG_NAMESPACE;
+    test.each(Object.entries(save))('%s is stored in its own chat and stays out of the cache', async (_name, run) => {
+        const { store, context, fsDeps, openChat } = makeContext({ value: messages });
+        const release = hold(fsDeps, 'updateChatState', LOG);
+        const saving = run(context);
+        await flush();
+        clearCacheForChatChange();
+        openChat(OTHER_CHAT, messages);
+        release();
+        await saving;
+        expect(store._raw.get(LOG).commits).toHaveLength(1);
+        expect(store._rawFor(OTHER_CHAT).size).toBe(0);
+        expect(getActiveSnapshot()).toBeNull();
+        openChat(CURRENT_CHAT, messages);
+        expect(getLoadedAnchorMap(context)).toEqual({}); // read again when the chat is opened
+    });
+
+    test.each([
+        ['load', loadOrchestratorChatState],
+        ['refresh', refreshOrchestratorStateAfterStructuralEvent],
+    ])('the %s of a chat stays out of the cache of the other one', async (_name, run) => {
+        const { store, context, fsDeps, openChat } = makeContext({ value: messages });
+        const other = { anchorHash: anchor.hash, capsuleText: 'other', stageOutputs: [] };
+        for (const target of [CURRENT_CHAT, OTHER_CHAT]) store._rawFor(target).set(bindingConstants.SCHEMA_NAMESPACE, { version: bindingConstants.SCHEMA_VERSION });
+        store._rawFor(OTHER_CHAT).set(LOG, { version: 1, commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/0', value: other }] }] });
+        const release = hold(fsDeps, 'getChatState', LOG);
+        const loading = run(context);
+        await flush();
+        openChat(OTHER_CHAT, messages);
+        await loadOrchestratorChatState(context);
+        release();
+        await loading;
+        expect(getLoadedAnchorMap(context)).toMatchObject({ 0: { capsuleText: 'other' } });
+    });
+
+    test('a note that waits for an earlier one is stored in its own chat', async () => {
+        const { store, context, fsDeps, openChat } = makeContext({ value: messages });
+        await attachNotesFloorState(context);
+        const release = hold(fsDeps, 'updateChatState', 'luker_orch_loop_notes__floor_log');
+        const notes = ['first', 'second'].map(text => context.__floorStateForNotes.appendForFloor(0, text));
+        await flush();
+        openChat(OTHER_CHAT, messages);
+        release();
+        expect(await Promise.all(notes)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+        expect(store._raw.get('luker_orch_loop_notes__floor_log').commits).toHaveLength(2);
+        expect(store._rawFor(OTHER_CHAT).size).toBe(0);
+    });
+
+    test('runs and loads end quietly while their chat is being reloaded', async () => {
+        const { context, fsDeps } = makeContext({ value: messages });
+        fsDeps.isChatTransitionInProgress = () => true;
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            expect(await save['a completed run'](context)).toBeNull();
+            await loadOrchestratorChatState(context);
+            await refreshOrchestratorStateAfterStructuralEvent(context);
+            expect(error).not.toHaveBeenCalled();
+        } finally {
+            error.mockRestore();
+        }
+    });
+});
+
 describe('migrateLegacyAnchorsIfNeeded', () => {
     test('migrates an index + per-anchor sidecars into floor-state commits keyed by chatIndex and deletes legacy data', async () => {
         const chatRef = {
@@ -639,6 +754,81 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         expect(store._raw.has(bindingConstants.LEGACY_INDEX_NAMESPACE)).toBe(true);
         expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`)).toBe(true);
         expect(store._raw.has(bindingConstants.SCHEMA_NAMESPACE)).toBe(false);
+    });
+
+    test.each(['v0', 'v1'])('a %s upgrade stops when another chat is opened or this one is reloaded, and is done once it is open again', async (version) => {
+        const messages = [userMsg('u1'), asstMsg('a1'), userMsg('u2')];
+        const { store, context, openChat } = makeContext({ value: messages });
+        const snapshot = (floor, capsuleText) => ({ anchorHash: buildAnchorAt(messages, floor).hash, capsuleText, stageOutputs: [] });
+        const commit = (floor, key, capsuleText) => ({ floor, swipeId: 0, patches: [{ op: 'add', path: `/${key}`, value: snapshot(floor, capsuleText) }] });
+        const { LEGACY_INDEX_NAMESPACE, LEGACY_ANCHOR_NAMESPACE_PREFIX, FLOOR_LOG_NAMESPACE, SCHEMA_NAMESPACE, SCHEMA_VERSION } = bindingConstants;
+        if (version === 'v0') {
+            store._raw.set(LEGACY_INDEX_NAMESPACE, { version: 2, anchors: [1, 3] });
+            store._raw.set(`${LEGACY_ANCHOR_NAMESPACE_PREFIX}1`, snapshot(0, 'first'));
+            store._raw.set(`${LEGACY_ANCHOR_NAMESPACE_PREFIX}3`, snapshot(2, 'second'));
+        } else {
+            store._raw.set(FLOOR_LOG_NAMESPACE, { version: 1, commits: [commit(0, 1, 'first'), commit(2, 3, 'second')] });
+        }
+        store._rawFor(OTHER_CHAT).set(SCHEMA_NAMESPACE, { version: SCHEMA_VERSION });
+        store._rawFor(OTHER_CHAT).set(FLOOR_LOG_NAMESPACE, { version: 1, commits: [commit(0, 0, 'other')] });
+        const stored = () => structuredClone([CURRENT_CHAT, OTHER_CHAT].map(target => [...store._rawFor(target)]));
+        const before = stored();
+
+        for (const [target, liveMessages] of [[OTHER_CHAT, messages], [CURRENT_CHAT, []]]) {
+            const release = hold(context, 'getChatState', version === 'v0' ? LEGACY_INDEX_NAMESPACE : FLOOR_LOG_NAMESPACE);
+            const upgrade = migrateLegacyAnchorsIfNeeded(context).catch(error => error);
+            await flush();
+            openChat(target, liveMessages);
+            release();
+            expect((await upgrade).migrated).not.toBe(true);
+            expect(stored()).toEqual(before);
+            openChat(CURRENT_CHAT, messages);
+        }
+
+        expect(await migrateLegacyAnchorsIfNeeded(context)).toMatchObject({ migrated: true });
+        expect(await loadAnchorMap(context)).toMatchObject({ 0: { capsuleText: 'first' }, 2: { capsuleText: 'second' } });
+    });
+
+    test('a v0 upgrade keeps the old data when the chat is reloaded between two of its writes', async () => {
+        const messages = [userMsg('u1'), asstMsg('a1'), userMsg('u2')];
+        const { store, context, fsDeps } = makeContext({ value: messages });
+        const { LEGACY_INDEX_NAMESPACE, LEGACY_ANCHOR_NAMESPACE_PREFIX, FLOOR_LOG_NAMESPACE } = bindingConstants;
+        store._raw.set(LEGACY_INDEX_NAMESPACE, { version: 2, anchors: [1, 3] });
+        for (const floor of [0, 2]) store._raw.set(`${LEGACY_ANCHOR_NAMESPACE_PREFIX}${floor + 1}`, { anchorHash: buildAnchorAt(messages, floor).hash, capsuleText: 'old', stageOutputs: [] });
+        const update = fsDeps.updateChatState;
+        fsDeps.updateChatState = async (...args) => {
+            fsDeps.isChatTransitionInProgress = () => true;
+            return update(...args);
+        };
+        await expect(migrateLegacyAnchorsIfNeeded(context)).rejects.toMatchObject({ reason: 'VALIDATION_TARGET' });
+        expect(store._raw.get(FLOOR_LOG_NAMESPACE).commits).toHaveLength(1);
+        expect(store._raw.has(LEGACY_INDEX_NAMESPACE)).toBe(true);
+    });
+
+    test('a v0 upgrade finishes in its own chat when another one is opened during its last write', async () => {
+        const messages = [userMsg('u1')];
+        const { store, context, fsDeps, openChat } = makeContext({ value: messages });
+        const { LEGACY_INDEX_NAMESPACE, LEGACY_ANCHOR_NAMESPACE_PREFIX, FLOOR_LOG_NAMESPACE, SCHEMA_NAMESPACE } = bindingConstants;
+        for (const target of [CURRENT_CHAT, OTHER_CHAT]) {
+            store._rawFor(target).set(LEGACY_INDEX_NAMESPACE, { version: 2, anchors: [1] });
+            store._rawFor(target).set(`${LEGACY_ANCHOR_NAMESPACE_PREFIX}1`, { anchorHash: buildAnchorAt(messages, 0).hash, capsuleText: 'old', stageOutputs: [] });
+        }
+        const before = [...store._rawFor(OTHER_CHAT)];
+        const release = hold(fsDeps, 'updateChatState', FLOOR_LOG_NAMESPACE);
+        const upgrade = migrateLegacyAnchorsIfNeeded(context);
+        await flush();
+        openChat(OTHER_CHAT, messages);
+        release();
+        expect(await upgrade).toMatchObject({ migrated: true, committed: 1 });
+        expect([...store._raw.keys()].sort()).toEqual([FLOOR_LOG_NAMESPACE, SCHEMA_NAMESPACE].sort());
+        expect([...store._rawFor(OTHER_CHAT)]).toEqual(before);
+    });
+
+    test('does nothing without an active chat', async () => {
+        const { store, context, openChat } = makeContext({ value: [] });
+        openChat(null, []);
+        expect(await migrateLegacyAnchorsIfNeeded(context)).toEqual({ migrated: false, reason: 'no-active-chat' });
+        expect(store._rawFor(null).size).toBe(0);
     });
 
     test('throws when schema version read fails instead of falling back to version 0', async () => {

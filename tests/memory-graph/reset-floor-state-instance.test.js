@@ -43,6 +43,7 @@ describe('memory-graph FloorState singleton reset lifecycle', () => {
             deleteChatState: async () => ({ ok: true }),
             buildObjectPatchOperationsAsync: async () => [],
             getChat: () => liveChat,
+            getTarget: () => ({ avatar_url: 'alice.png', file_name: 'chat-a' }),
             getCurrentChatId: () => 'chat-a',
         };
         const mockContext = {
@@ -99,6 +100,7 @@ describe('memory-graph FloorState singleton reset lifecycle', () => {
             deleteChatState: async () => ({ ok: true }),
             buildObjectPatchOperationsAsync: async () => [],
             getChat: () => liveChat,
+            getTarget: () => ({ avatar_url: 'alice.png', file_name: 'chat-a' }),
             getCurrentChatId: () => 'chat-a',
         };
         const mockContext = {

@@ -86,6 +86,12 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
         })).toBe(false);
     });
 
+    test('the chats of a group have different chat keys but share their saved override', () => {
+        const chats = ['first', 'second'].map(chatId => ({ groupId: 'g1', chatId }));
+        expect(chats.map(sc.getChatKey)).toEqual(['group:g1:first', 'group:g1:second']);
+        expect(chats.map(sc.getChatOverrideKey)).toEqual(['group:g1', 'group:g1']);
+    });
+
     test('supports chatIndex 0 for cache reuse', () => {
         const chatKey = 'char:ash.png:zero-index';
         sc.setLatestOrchestrationSnapshotFromPick(chatKey, {

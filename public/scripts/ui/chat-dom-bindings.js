@@ -610,10 +610,12 @@ export function createChatDomBindings(host) {
                 chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
                 chat.length = this_del_mes;
                 chat_metadata.tainted = true;
+                // Requested before saving, as another chat can be opened during the save.
+                const settled = settleMessageDeleted(this_del_mes);
                 await host.saveChatConditional();
                 chatElement.scrollTop(chatElement[0].scrollHeight);
                 const updatedChatLength = chat.length;
-                await settleMessageDeleted(updatedChatLength);
+                await settled;
                 await eventSource.emit(event_types.MESSAGE_DELETED, updatedChatLength, {
                     kind: 'delete',
                     deletedFromIndex: updatedChatLength,
@@ -811,8 +813,10 @@ export function createChatDomBindings(host) {
             this_edit_mes_element.after(newMessageElement);
 
             host.updateViewMessageIds();
+            // Requested before saving, as another chat can be opened during the save.
+            const settled = settleMessageDeleted(insertAt);
             await host.saveChatConditional();
-            await settleMessageDeleted(insertAt);
+            await settled;
             chatElement[0].scrollTop = oldScroll;
             host.showSwipeButtons();
         });

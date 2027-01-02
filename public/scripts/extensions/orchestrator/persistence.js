@@ -47,6 +47,7 @@ import {
 import { DEFAULT_LOOP_SYSTEM_PROMPT } from './loop-default-prompt.js';
 import { sanitizeCustomTools } from './custom-tools-sanitize.js';
 import { seedDefaultCustomToolsIfNeeded } from './seed-default-custom-tools.js';
+import { getChatStateTargetKey } from '../../lib/chat-integrity-recovery.js';
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 import { sanitizeLorebookFilter } from './lorebook-filter.js';
 
@@ -665,12 +666,25 @@ function getLegacyAnchorNamespace(playableFloor) {
 }
 
 /**
+ * The upgrade reads `context.chat` and writes through floor-state, and both
+ * follow the open chat. Throws when that is no longer the chat in `target`,
+ * or when its messages are just being reloaded.
+ */
+function assertChatLoaded(context, target) {
+    const current = context.resolveChatStateTarget?.() ?? null;
+    if (getChatStateTargetKey(current) === getChatStateTargetKey(target) && context.chat?.length) return;
+    throw Object.assign(new Error('[orchestrator] migration aborted: another chat was opened'), {
+        reason: STATE_ERROR_REASONS.VALIDATION_TARGET,
+    });
+}
+
+/**
  * Read the schema sidecar that records whether legacy data has been
  * migrated for this chat. Returns 0 when no sidecar exists.
  */
-async function readSchemaVersion(context) {
+async function readSchemaVersion(context, target) {
     if (typeof context?.getChatState !== 'function') return 0;
-    const result = await context.getChatState(SCHEMA_NAMESPACE, {});
+    const result = await context.getChatState(SCHEMA_NAMESPACE, { target });
     if (!result.ok) {
         throw new Error(`[orchestrator] readSchemaVersion failed (${result.reason}): ${result.hint || result.reason}`);
     }
@@ -678,11 +692,12 @@ async function readSchemaVersion(context) {
     return Math.max(0, Math.floor(Number(raw?.version || 0)));
 }
 
-async function writeSchemaVersion(context, version) {
+async function writeSchemaVersion(context, version, target) {
     if (typeof context?.updateChatState !== 'function') return;
     const result = await context.updateChatState(SCHEMA_NAMESPACE, () => ({ version: Number(version) || 0 }), {
         maxOperations: 4,
         maxRetries: 1,
+        target,
     });
     if (!result.ok) {
         throw new Error(`[orchestrator] writeSchemaVersion failed (${result.reason}): ${result.hint || result.reason}`);
@@ -690,14 +705,14 @@ async function writeSchemaVersion(context, version) {
 }
 
 /**
- * Read every entry in the legacy index + anchor sidecars for the current
+ * Read every entry in the legacy index + anchor sidecars for the given
  * chat. Returns the parsed legacy payload plus the per-anchor snapshots
  * already keyed by playable floor, or `null` when no legacy data is
  * present (fresh chat or already migrated).
  */
-async function readLegacyOrchestratorState(context) {
+async function readLegacyOrchestratorState(context, target) {
     if (typeof context?.getChatState !== 'function') return null;
-    const indexResult = await context.getChatState(LEGACY_INDEX_NAMESPACE, {});
+    const indexResult = await context.getChatState(LEGACY_INDEX_NAMESPACE, { target });
     if (!indexResult.ok) {
         console.warn(`[orchestrator] legacy index read failed (reason=${indexResult.reason}, hint=${indexResult.hint})`);
         // Throw — caller's migrateLegacyAnchorsIfNeeded must NOT proceed to schema-stamp if we couldn't read legacy
@@ -720,7 +735,7 @@ async function readLegacyOrchestratorState(context) {
     for (const anchorPlayableFloor of anchors) {
         const ns = getLegacyAnchorNamespace(anchorPlayableFloor);
         if (!ns) continue;
-        const sidecarResult = await context.getChatState(ns, {});
+        const sidecarResult = await context.getChatState(ns, { target });
         if (!sidecarResult.ok) {
             console.warn(`[orchestrator] legacy sidecar read failed for ${ns} (reason=${sidecarResult.reason}, hint=${sidecarResult.hint})`);
             throw new Error(`[orchestrator] legacy sidecar read failed: ${sidecarResult.hint}`);
@@ -758,17 +773,17 @@ async function readLegacyOrchestratorState(context) {
  * a missing `deleteChatState` helper just leaves orphan files behind,
  * which the consumer ignores anyway.
  */
-async function deleteLegacyOrchestratorState(context, anchors) {
+async function deleteLegacyOrchestratorState(context, anchors, target) {
     if (typeof context?.deleteChatState !== 'function') return;
     for (const playableFloor of anchors) {
         const ns = getLegacyAnchorNamespace(playableFloor);
         if (!ns) continue;
-        const result = await context.deleteChatState(ns, {});
+        const result = await context.deleteChatState(ns, { target });
         if (!result.ok) {
             console.warn(`[orchestrator] legacy cleanup failed for ${ns} (reason=${result.reason}, hint=${result.hint})`);
         }
     }
-    const indexResult = await context.deleteChatState(LEGACY_INDEX_NAMESPACE, {});
+    const indexResult = await context.deleteChatState(LEGACY_INDEX_NAMESPACE, { target });
     if (!indexResult.ok) {
         console.warn(`[orchestrator] legacy index cleanup failed (reason=${indexResult.reason}, hint=${indexResult.hint})`);
     }
@@ -780,13 +795,14 @@ async function deleteLegacyOrchestratorState(context, anchors) {
  * located in the current chat (e.g. truncated since the snapshot was
  * taken) are dropped.
  */
-async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
+async function replayLegacyAnchorsAsCommits(context, fs, legacy, chatTarget) {
     const messages = Array.isArray(context?.chat) ? context.chat : [];
     let committed = 0;
     let skipped = 0;
     for (const playableFloor of legacy.anchors) {
         const snapshot = legacy.snapshots.get(playableFloor);
         if (!snapshot) continue;
+        assertChatLoaded(context, chatTarget);
         const target = getLegacyPlayableMessageAt(messages, playableFloor);
         if (!target?.message || !target.message.is_user) continue;
         const swipeIdRaw = target.message.swipe_id;
@@ -801,8 +817,10 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
         }
         if (result.reason === STATE_ERROR_REASONS.REPLAY_BROKEN
             || result.reason === STATE_ERROR_REASONS.INSTANCE_DESTROYED
-            || result.reason === STATE_ERROR_REASONS.LOG_WRITE_FAILED) {
-            throw new Error(`[orchestrator] migration aborted at anchor F${playableFloor} (${result.reason}): ${result.hint || result.reason}`);
+            || result.reason === STATE_ERROR_REASONS.LOG_WRITE_FAILED
+            || result.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+            const error = new Error(`[orchestrator] migration aborted at anchor F${playableFloor} (${result.reason}): ${result.hint || result.reason}`);
+            throw Object.assign(error, { reason: result.reason });
         }
         skipped += 1;
         console.warn(`[orchestrator] migration: anchor F${playableFloor} dropped (reason=${result.reason}, hint=${result.hint})`);
@@ -817,26 +835,29 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
  * `commit.floor`, this also recovers historical turns whose `/playableFloor`
  * keys collided under sliding-window `/hide`.
  */
-async function migrateV1FloorLogToChatIndexKeys(context) {
+async function migrateV1FloorLogToChatIndexKeys(context, target) {
     if (typeof context?.getChatState !== 'function') {
-        await writeSchemaVersion(context, SCHEMA_VERSION);
+        await writeSchemaVersion(context, SCHEMA_VERSION, target);
         return { migrated: false, reason: 'no-legacy-data' };
     }
-    const logResult = await context.getChatState(FLOOR_LOG_NAMESPACE, {});
+    const logResult = await context.getChatState(FLOOR_LOG_NAMESPACE, { target });
     if (!logResult.ok) {
         console.warn(`[orchestrator] v1 floor-log read failed (reason=${logResult.reason}, hint=${logResult.hint})`);
         throw new Error(`[orchestrator] v1 floor-log unreadable: ${logResult.hint}`);
     }
     const rawCommits = Array.isArray(logResult.state?.commits) ? logResult.state.commits : [];
     if (rawCommits.length === 0) {
-        await writeSchemaVersion(context, SCHEMA_VERSION);
+        await writeSchemaVersion(context, SCHEMA_VERSION, target);
         return { migrated: false, reason: 'no-legacy-data' };
     }
 
+    const fs = await getFloorStateInstance(context);
+    await fs.ready();
     const messages = Array.isArray(context?.chat) ? context.chat : [];
     if (messages.length === 0) {
         return { migrated: false, reason: 'chat-not-loaded' };
     }
+    assertChatLoaded(context, target);
 
     const migratedCommits = [];
     for (const commit of rawCommits) {
@@ -858,15 +879,14 @@ async function migrateV1FloorLogToChatIndexKeys(context) {
         }
     }
 
-    const fs = await getFloorStateInstance(context);
-    await fs.ready();
     const resetResult = await fs.reset(migratedCommits);
     if (!resetResult.ok) {
         console.warn(`[orchestrator] v1→v2 floor-log reset failed (reason=${resetResult.reason}, hint=${resetResult.hint})`);
-        throw new Error(`[orchestrator] v1→v2 floor-log reset failed: ${resetResult.hint || resetResult.reason}`);
+        const error = new Error(`[orchestrator] v1→v2 floor-log reset failed: ${resetResult.hint || resetResult.reason}`);
+        throw Object.assign(error, { reason: resetResult.reason });
     }
 
-    await writeSchemaVersion(context, SCHEMA_VERSION);
+    await writeSchemaVersion(context, SCHEMA_VERSION, target);
     return { migrated: true, committed: migratedCommits.length };
 }
 
@@ -874,29 +894,33 @@ async function migrateV1FloorLogToChatIndexKeys(context) {
  * One-shot legacy upgrade (v0 → v2 and v1 → v2). Idempotent — when the
  * schema sidecar already records `SCHEMA_VERSION`, returns immediately
  * without I/O on legacy namespaces. Safe to call from any chat-loaded
- * entry point.
+ * entry point. Stops with a `VALIDATION_TARGET` error when another chat is
+ * opened meanwhile; the upgrade then starts over when this one is loaded
+ * again.
  */
 export async function migrateLegacyAnchorsIfNeeded(context) {
-    const currentVersion = await readSchemaVersion(context);
+    const target = context?.resolveChatStateTarget?.() ?? null;
+    if (!target) return { migrated: false, reason: 'no-active-chat' };
+    const currentVersion = await readSchemaVersion(context, target);
     if (currentVersion >= SCHEMA_VERSION) {
         return { migrated: false, reason: 'already-migrated' };
     }
 
     if (currentVersion < 1) {
-        const legacy = await readLegacyOrchestratorState(context);
+        const legacy = await readLegacyOrchestratorState(context, target);
         if (legacy) {
             const fs = await getFloorStateInstance(context);
             await fs.ready();
-            const { committed } = await replayLegacyAnchorsAsCommits(context, fs, legacy);
+            const { committed } = await replayLegacyAnchorsAsCommits(context, fs, legacy, target);
 
-            await writeSchemaVersion(context, SCHEMA_VERSION);
-            await deleteLegacyOrchestratorState(context, legacy.anchors);
+            await writeSchemaVersion(context, SCHEMA_VERSION, target);
+            await deleteLegacyOrchestratorState(context, legacy.anchors, target);
 
             return { migrated: true, committed, anchors: legacy.anchors.slice() };
         }
     }
 
-    return migrateV1FloorLogToChatIndexKeys(context);
+    return migrateV1FloorLogToChatIndexKeys(context, target);
 }
 
 /**
@@ -908,7 +932,8 @@ export async function loadAnchorMap(context) {
     await fs.ready();
     const result = await fs.get();
     if (!result.ok) {
-        throw new Error(`[orchestrator] loadAnchorMap failed (${result.reason}): ${result.hint || result.reason}`);
+        const error = new Error(`[orchestrator] loadAnchorMap failed (${result.reason}): ${result.hint || result.reason}`);
+        throw Object.assign(error, { reason: result.reason });
     }
     const data = result.state;
     return data && typeof data === 'object' && !Array.isArray(data) ? data : {};

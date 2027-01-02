@@ -128,7 +128,7 @@ import {
     seqToFloor,
 } from './persistence.js';
 import { evictInactiveMemoryCaches } from './cache-eviction.js';
-import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
+import { STATE_ERROR_REASONS, makeStateError } from '../../lib/state-errors.js';
 import {
     LEVEL,
     normalizeText,
@@ -816,13 +816,14 @@ async function importMemoryGraphStore(context, parsed) {
         ? importPlan.exportedFloor
         : Math.max(1, Math.floor(Number(importPlan.bindFloor || 0)));
     await new Promise(resolve => setTimeout(resolve, 0));
-    await commitMemoryStoreReplaceByChatKey(
+    const result = await commitMemoryStoreReplaceByChatKey(
         context,
         chatKey,
         nextStore,
         persistSeq,
         { syncPersistentProjection: true, floor: seqToFloor(context, persistSeq) },
     );
+    if (result.skipped) throw new Error(result.hint || result.reason);
     clearRollbackHistory(chatKey);
     latestRecallSnapshot = null;
     refreshUiStats();
@@ -950,7 +951,10 @@ function formatPersistFailure({ op, stage, seq, floor, chatLen, reason }) {
  * loggedSeqTo). It doubles as the seq that derived the floor, but the floor
  * is supplied explicitly so callers don't all re-derive it.
  */
-async function replaceGraphLogForTarget(context, store, seq, floor, validate) {
+async function replaceGraphLogForTarget(context, chatKey, store, seq, floor, validate) {
+    const floorResolved = Number.isInteger(floor) && floor >= 0;
+    // Read before waiting, as the messages are missing during a reload.
+    const swipeId = floorResolved ? (activeSwipeIdAtFloor(context, floor) ?? 0) : 0;
     const fs = await getFloorStateInstance(context);
     await fs.ready();
     const normalizedStore = normalizeStoreForRuntime(store);
@@ -960,10 +964,17 @@ async function replaceGraphLogForTarget(context, store, seq, floor, validate) {
     finalPayload.appliedSeqTo = Math.max(finalPayload.appliedSeqTo, normalizedSeq);
     finalPayload.loggedSeqTo = Math.max(finalPayload.loggedSeqTo, normalizedSeq);
 
-    const floorResolved = Number.isInteger(floor) && floor >= 0;
-    const swipeId = floorResolved ? (activeSwipeIdAtFloor(context, floor) ?? 0) : 0;
     const buildObjectPatchOperationsAsync = context.buildObjectPatchOperationsAsync;
     const patches = await buildObjectPatchOperationsAsync({}, finalPayload);
+    // Floor-state reads and writes the chat that is open now, which must still be this one.
+    const otherChat = {
+        payload: finalPayload,
+        hasCommit: false,
+        skipped: true,
+        reason: STATE_ERROR_REASONS.VALIDATION_TARGET,
+        hint: 'another chat was opened',
+    };
+    if (getChatKey(context) !== chatKey) return otherChat;
 
     if (Array.isArray(patches) && patches.length > 0 && floorResolved) {
         validate?.();
@@ -1019,6 +1030,7 @@ async function replaceGraphLogForTarget(context, store, seq, floor, validate) {
             };
         }
     }
+    if (getChatKey(context) !== chatKey) return otherChat;
     validate?.();
     const result = await fs.reset([]);
     return {
@@ -1030,10 +1042,12 @@ async function replaceGraphLogForTarget(context, store, seq, floor, validate) {
     };
 }
 
+/** Returns null when another chat is opened or this one is reloaded meanwhile. */
 async function loadMemoryStoreByTarget(context, target) {
     if (typeof context.getChatState !== 'function') {
         throw new Error('Chat state API is unavailable in extension context.');
     }
+    const isOtherChatOpen = () => getChatKey(context) !== getChatKey(context, target);
     const metaResult = await context.getChatState(META_NAMESPACE, { target });
     const meta = metaResult?.ok ? metaResult.state : null;
     const isV2 = meta && Number(meta.schemaVersion || 0) >= META_SCHEMA_VERSION;
@@ -1044,7 +1058,9 @@ async function loadMemoryStoreByTarget(context, target) {
         // in fs.get(). We never read the log namespace directly here.
         const fs = await getFloorStateInstance(context);
         await fs.ready();
+        if (isOtherChatOpen()) return null;
         const payloadResult = await fs.get();
+        if (payloadResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) return null;
         if (!payloadResult.ok) {
             // A read failure (transient HTTP / REPLAY_BROKEN / destroyed) must
             // NOT degrade to an empty payload — the caller would cache an
@@ -1073,6 +1089,7 @@ async function loadMemoryStoreByTarget(context, target) {
     // v1 / legacy raw fallback: opLog inside main namespace, no __meta.
     // Schema-migration will hoist this to v2 on the next ensureMemoryStoreLoaded.
     const dataResult = await context.getChatState(CHAT_STATE_NAMESPACE, { target });
+    if (isOtherChatOpen()) return null;
     const data = dataResult?.ok ? dataResult.state : null;
     const { state, migrated } = normalizePersistedMemoryState(data, context);
     return {
@@ -1126,7 +1143,7 @@ async function commitMemoryStoreReplaceByChatKey(context, chatKey, store, seq, {
     const normalizedStore = normalizeStoreForRuntime(store);
     const normalizedSeq = resolveStoreCommitSeq(seq, normalizedStore);
 
-    const replaceResult = await replaceGraphLogForTarget(context, normalizedStore, normalizedSeq, floor, validate);
+    const replaceResult = await replaceGraphLogForTarget(context, chatKey, normalizedStore, normalizedSeq, floor, validate);
     if (replaceResult.skipped) {
         // Disk untouched; do not advance the in-memory cache to a state that
         // is not persisted. Existing cache stays the source of truth until
@@ -1226,7 +1243,10 @@ async function commitMemoryStoreDiffByChatKey(context, chatKey, beforeStore, aft
         }
         let committed;
         try {
-            committed = await fs.update(() => afterPayload, { floor });
+            // Floor-state writes to the chat that is open now, which must still be this one.
+            committed = getChatKey(context) === chatKey
+                ? await fs.update(() => afterPayload, { floor })
+                : makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, 'another chat was opened');
         } catch (error) {
             // fs.update is envelope-typed now and shouldn't throw, but if a
             // dep injection bug or older build leaks through we still
@@ -1278,7 +1298,11 @@ async function commitMemoryStoreDiffByChatKey(context, chatKey, beforeStore, aft
     // in-memory `afterPayload` we wrote — the commit itself landed on disk,
     // so the cache stays in sync with what users see on reload; only the
     // REPLAY_BROKEN case warrants a toast (data may be unrecoverable).
-    const latestResult = await fs.get();
+    const latestResult = getChatKey(context) === chatKey ? await fs.get() : null;
+    if (getChatKey(context) !== chatKey) {
+        // The cache only follows the open chat; this one is read again when it is reopened.
+        return { store: normalizedAfter, skipped: false, reason: null, hint: null };
+    }
     let payload = afterPayload;
     if (latestResult.ok && latestResult.state && typeof latestResult.state === 'object') {
         payload = latestResult.state;
@@ -1339,7 +1363,10 @@ export async function ensureMemoryStoreLoaded(context, { force = false, skipMigr
         return memoryStoreCache.get(chatKey);
     }
     if (!force && memoryLoadTasks.has(chatKey)) {
-        return await memoryLoadTasks.get(chatKey);
+        const store = await memoryLoadTasks.get(chatKey);
+        if (store || getChatKey(context) !== chatKey) return store;
+        // That load was started before a reload of this chat, which stopped it.
+        return ensureMemoryStoreLoaded(context, { skipMigration });
     }
 
     const task = (async () => {
@@ -1360,6 +1387,7 @@ export async function ensureMemoryStoreLoaded(context, { force = false, skipMigr
         }
 
         const loaded = await loadMemoryStoreByTarget(context, target);
+        if (!loaded) return null;
 
         setCachedMeta(chatKey, loaded.meta || metaFieldsFromStore(loaded.store));
         memoryStoreCache.set(chatKey, loaded.store);
@@ -1613,6 +1641,7 @@ export async function commitSessionMutation(context, chatKey, beforeStore, after
     clearRollbackHistory(key);
 
     const anchor = resolveInFlightAnchor(context);
+    let result;
     if (anchor !== null) {
         // Diff-mode: append one incremental commit at the in-flight floor.
         // anchor.floor is the chat-tail slot the director's write belongs
@@ -1620,7 +1649,7 @@ export async function commitSessionMutation(context, chatKey, beforeStore, after
         // even when the tail is an empty assistant placeholder (director
         // tool calls can fire before streaming has produced any text), and
         // satisfies commitMemoryStoreDiffByChatKey's required `floor` arg.
-        await commitMemoryStoreDiffByChatKey(
+        result = await commitMemoryStoreDiffByChatKey(
             context, key, beforeStore || store, store, anchor.turnSeq,
             { syncPersistentProjection: false, floor: anchor.floor },
         );
@@ -1628,8 +1657,9 @@ export async function commitSessionMutation(context, chatKey, beforeStore, after
         // Legacy replace-flush for callers without an in-flight chat tail
         // (e.g. test fixtures, future non-orchestrator session consumers).
         const seq = getStoreCoveredSeqTo(store);
-        await replacePersistedGraphWithStore(context, key, store, seq, { floor: seqToFloor(context, seq) });
+        result = await replacePersistedGraphWithStore(context, key, store, seq, { floor: seqToFloor(context, seq) });
     }
+    if (result.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) throw new Error(result.hint);
 
     try {
         await persistMemoryStoreByChatKey(context, key, store, { syncPersistentProjection: true });
@@ -8175,6 +8205,7 @@ async function rebuildStoreFromCurrentChat(context, { abortSignal = null, onBatc
         finalSeq,
         { syncPersistentProjection: true, floor: seqToFloor(context, finalSeq) },
     );
+    if (persistResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) throw new Error(persistResult.hint);
     return persistResult.store;
 }
 
@@ -10059,6 +10090,7 @@ async function runPartialRebuildFromSeq(context, startSeq, {
                 finalSeq,
                 { syncPersistentProjection: true, floor: seqToFloor(context, finalSeq) },
             );
+            if (persistResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) throw new Error(persistResult.hint);
             const persistedStore = persistResult.store;
             const committedDebug = persistedStore?.lastExtractionDebug || debug;
             const committedLatestSeq = Number(committedDebug.latestSeq || latestSeq);
@@ -10378,6 +10410,7 @@ export async function runFillGraph(context, settings = getSettings()) {
                 finalSeq,
                 { syncPersistentProjection: true, floor: seqToFloor(context, finalSeq) },
             );
+            if (finalResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) throw new Error(finalResult.hint);
             const finalStore = finalResult.store;
             const debug = finalStore?.lastExtractionDebug || workingStore.lastExtractionDebug || {};
             updateUiStatus(i18nFormat(
@@ -10419,6 +10452,7 @@ export function openMemoryConfigStudio(context = getContext(), _settings = getSe
 /** Runs manual compression with already-collected options. */
 export async function runManualCompression(context, settings, values) {
     await ensureMemoryStoreLoaded(context);
+    const chatKey = getChatKey(context);
     const store = getMemoryStore(context);
     if (!store) {
         notifyError(i18n('No active chat selected.'));
@@ -10495,14 +10529,15 @@ export async function runManualCompression(context, settings, values) {
                 notifySuccess(i18n('Manual compression made no changes.'));
                 return;
             }
-            await commitMemoryStoreDiffByChatKey(
+            const result = await commitMemoryStoreDiffByChatKey(
                 context,
-                getChatKey(context),
+                chatKey,
                 beforeStore,
                 workingStore,
                 highestRoundSeqTo,
                 { syncPersistentProjection: true, floor: seqToFloor(context, highestRoundSeqTo) },
             );
+            if (result.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) throw new Error(result.hint);
             const afterNodes = Object.values(workingStore.nodes || {});
             const afterNodeCount = afterNodes.length;
             const afterArchivedCount = afterNodes.filter(node => Boolean(node?.archived)).length;
@@ -10523,7 +10558,7 @@ export async function runManualCompression(context, settings, values) {
                 try {
                     await commitMemoryStoreDiffByChatKey(
                         context,
-                        getChatKey(context),
+                        chatKey,
                         beforeStore,
                         workingStore,
                         highestRoundSeqTo,
@@ -10606,6 +10641,7 @@ function ensureUi() {
 async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
     if (!chatKey || chatKey === 'invalid_target') return null;
     const target = memoryStoreTargets.get(chatKey);
+    const isOtherChatOpen = () => getChatKey(runtimeContext) !== chatKey;
     // fs.get() owns migration + replay-failure recovery. It returns an
     // envelope: hard failures (REPLAY_BROKEN, INSTANCE_DESTROYED) surface
     // to the user; transient soft failures keep the cache as-is rather
@@ -10617,7 +10653,13 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
     try {
         const fs = await getFloorStateInstance(runtimeContext);
         await fs.ready();
+        if (isOtherChatOpen()) {
+            return memoryStoreCache.get(chatKey) || null;
+        }
         const getResult = await fs.get();
+        if (getResult.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+            return memoryStoreCache.get(chatKey) || null;
+        }
         if (!getResult.ok) {
             console.error(`[${MODULE_NAME}] floor-state get failed during cache refresh (reason=${getResult.reason}, hint=${getResult.hint})`);
             notifyError(i18nFormat('Memory graph load failed: ${0}', getResult.hint || getResult.reason || i18n('reason unknown')));
@@ -10641,6 +10683,9 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
         // and fs.reset([]) the log entirely.
         if (typeof fs.getLogSize === 'function') {
             logSize = await fs.getLogSize();
+        }
+        if (isOtherChatOpen()) {
+            return memoryStoreCache.get(chatKey) || null;
         }
     } catch (error) {
         console.error(`[${MODULE_NAME}] floor-state get threw during cache refresh`, error);
@@ -10668,6 +10713,9 @@ async function refreshMemoryStoreCacheFromFloorState(runtimeContext, chatKey) {
         } catch (error) {
             console.warn(`[${MODULE_NAME}] meta sidecar read failed during cache refresh`, error);
         }
+    }
+    if (isOtherChatOpen()) {
+        return memoryStoreCache.get(chatKey) || null;
     }
     if (meta) setCachedMeta(chatKey, meta);
     const runtimeStore = buildRuntimeStoreFromGraphPayloadAndMeta(payload, meta || getCachedMeta(chatKey));
@@ -10716,7 +10764,7 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
     const normalizedFromChatIndex = Number.isInteger(fromChatIndex) && fromChatIndex >= 0
         ? fromChatIndex
         : null;
-    const isCurrentChat = getChatKey(liveContext) === chatKey;
+    const isCurrentChat = () => getChatKey(liveContext) === chatKey;
     const preserveLatestRecallSnapshot = shouldPreserveLatestRecallSnapshotForAssistantMutation(
         liveContext,
         normalizedFromSeq,
@@ -10762,7 +10810,7 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
         if (decision === 'abort_no_metadata'
             || decision === 'abort_committed_hit'
             || decision === 'abort_in_flight_batch') {
-            if (isCurrentChat) {
+            if (isCurrentChat()) {
                 clearRuntimeInfoToast('extraction');
             }
             activeExtractionAbortController.abort();
@@ -10790,7 +10838,7 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
         } catch (error) {
             console.warn(`[${MODULE_NAME}] Failed to persist meta after mutation for ${chatKey}`, error);
         }
-        if (isCurrentChat) {
+        if (isCurrentChat()) {
             const effectiveSettings = getEffectiveSettings(liveContext, getSettings());
             try {
                 if (!effectiveSettings.enabled) {
@@ -10816,7 +10864,7 @@ async function applyMutationInvalidationImpl(fromSeq = null, { scheduleReplay = 
     // GENERATION_ENDED's abortedByUser path, which returns early and
     // drops the rerun whenever streamingProcessor's abort signal is
     // dirty from a prior turn.
-    if (scheduleReplay && isCurrentChat && kind === 'refresh') {
+    if (scheduleReplay && isCurrentChat() && kind === 'refresh') {
         scheduleExtraction(getContext());
     }
 }

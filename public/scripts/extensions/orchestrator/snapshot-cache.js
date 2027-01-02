@@ -57,15 +57,20 @@ export function getCurrentAvatar(context) {
 }
 
 export function getChatKey(context) {
+    const chatId = String(context?.chatId || context?.getCurrentChatId?.() || '').trim();
     if (context?.groupId) {
-        return `group:${context.groupId}`;
+        return `group:${context.groupId}:${chatId}`;
     }
     const avatar = String(context?.characters?.[context?.characterId]?.avatar || '').trim();
-    const chatId = String(context?.chatId || context?.getCurrentChatId?.() || '').trim();
     if (!avatar || !chatId) {
         return '';
     }
     return `char:${avatar}:${chatId}`;
+}
+
+/** Key of the saved `chatOverrides` setting. The override of a group applies to all of its chats. */
+export function getChatOverrideKey(context) {
+    return context?.groupId ? `group:${context.groupId}` : getChatKey(context);
 }
 
 export function getActiveSnapshot() {
@@ -163,9 +168,12 @@ export async function loadOrchestratorChatState(context) {
     try {
         await migrateLegacyAnchorsIfNeeded(context);
         const map = await loadAnchorMap(context);
+        if (getChatKey(context) !== chatKey) return;
         setLatestAnchorMap(chatKey, map);
         refreshActiveSnapshotFromCache(context);
     } catch (error) {
+        // Another chat was opened meanwhile and loads its own state.
+        if (error?.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) return;
         console.error(`[${MODULE_NAME}] Failed to load orchestration state`, error);
         globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
     }
@@ -238,6 +246,10 @@ export async function storeCompletedOrchestrationSnapshot(context, anchor, capsu
     };
 
     const result = await commitAnchorSnapshot(context, anchor, nextSnapshot);
+    // Another chat was opened meanwhile, and the cache holds its anchors now.
+    if (getChatKey(context) !== chatKey || result.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+        return null;
+    }
     if (!result.ok) {
         throw new Error(`Failed to persist orchestration snapshot (${result.reason}): ${result.hint}`);
     }
@@ -292,10 +304,14 @@ export async function refreshOrchestratorStateAfterStructuralEvent(context) {
     try {
         map = await loadAnchorMap(context);
     } catch (error) {
+        if (error?.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) {
+            return { activeChanged: false, mapChanged: false };
+        }
         console.error(`[${MODULE_NAME}] Failed to refresh orchestration state`, error);
         globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
         return { activeChanged: false, mapChanged: false };
     }
+    if (getChatKey(context) !== chatKey) return { activeChanged: false, mapChanged: false };
     setLatestAnchorMap(chatKey, map);
     refreshActiveSnapshotFromCache(context);
 
@@ -322,6 +338,7 @@ export async function persistEditedSnapshotToFloorState(context, snapshot) {
     if (anchorChatIndex < 0) {
         return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, 'snapshot anchorChatIndex missing or invalid');
     }
+    const chatKey = getChatKey(context);
     const messages = Array.isArray(context?.chat) ? context.chat : [];
     const target = getAnchorMessageAt(messages, anchorChatIndex);
     if (!target?.message || !target.message.is_user) {
@@ -341,8 +358,7 @@ export async function persistEditedSnapshotToFloorState(context, snapshot) {
     };
     const result = await commitAnchorSnapshot(context, anchor, dataSnapshot);
     if (!result.ok) return result;
-    const chatKey = getChatKey(context);
-    if (chatKey) {
+    if (chatKey && getChatKey(context) === chatKey) {
         const map = { ...getLoadedAnchorMap(context), [anchorChatIndex]: dataSnapshot };
         setLatestAnchorMap(chatKey, map);
     }

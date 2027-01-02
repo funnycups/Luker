@@ -16,6 +16,7 @@ import {
     settleMessageSwipeDeleted,
     settleMessageSwiped,
 } from '../../public/scripts/floor-state.js';
+import { createChatTransitionCoordinator } from '../../public/scripts/lib/chat-transition-coordinator.js';
 
 const liveFloorStates = new Set();
 
@@ -34,11 +35,12 @@ afterEach(async () => {
 
 // --- minimal in-memory mocks ---
 
+const CURRENT_CHAT = { avatar_url: 'alice.png', file_name: 'chat' };
+
 function makeStore() {
-    // Targets are partitioned: each target gets its own namespace map. The
-    // empty-key partition stands in for "current chat" (calls without an
-    // explicit options.target). This lets tests exercise cross-target ops
-    // (e.g. branch inheritance) without leaking state across chats.
+    // Targets are partitioned: each target gets its own namespace map, so
+    // tests can exercise cross-target ops (e.g. branch inheritance) without
+    // leaking state across chats.
     const partitions = new Map();
     function targetKey(target) {
         if (!target || typeof target !== 'object') return '';
@@ -85,9 +87,8 @@ function makeStore() {
             part.delete(k);
             return { ok: true };
         },
-        // Backwards-compatible alias for tests that pre-seed / inspect the
-        // default-target partition directly.
-        get _raw() { return partitionFor(undefined); },
+        // For tests that pre-seed / inspect the partition of the open chat directly.
+        get _raw() { return partitionFor(CURRENT_CHAT); },
         _rawFor(target) { return partitionFor(target); },
     };
 }
@@ -192,6 +193,7 @@ function makeDeps(chatRef) {
             eventSource,
             event_types,
             getChat: () => chatRef.value,
+            getTarget: () => CURRENT_CHAT,
         },
     };
 }
@@ -1165,14 +1167,7 @@ describe('branch inheritance via CHAT_BRANCH_CREATED', () => {
 
         // Caller flow: openChat(branch) swaps chat to the truncated content.
         chatRef.value = [msg(0), msg(0), msg(0)];
-        const branchDeps = {
-            ...deps,
-            getChatState: (ns, options) => deps.getChatState(ns, { ...options, target: options?.target ?? TARGET }),
-            patchChatState: (ns, ops, options) => deps.patchChatState(ns, ops, { ...options, target: options?.target ?? TARGET }),
-            updateChatState: (ns, updater, options) => deps.updateChatState(ns, updater, { ...options, target: options?.target ?? TARGET }),
-            deleteChatState: (ns, options) => deps.deleteChatState(ns, { ...options, target: options?.target ?? TARGET }),
-        };
-        const branchFs = createFloorStateWithDeps({ namespace: 'foo' }, branchDeps);
+        const branchFs = createFloorStateWithDeps({ namespace: 'foo' }, { ...deps, getTarget: () => TARGET });
         await branchFs.ready();
 
         expect((await branchFs.get()).state).toEqual({ a: 1, b: 2 });
@@ -1687,6 +1682,227 @@ describe('envelope shape', () => {
     });
 });
 
+describe('opening or reloading a chat while an operation is running', () => {
+    const LOG = 'foo__floor_log';
+    const OTHER_LOG = 'bar__floor_log';
+    const ALICE = CURRENT_CHAT;
+    const BOB = { avatar_url: 'bob.png', file_name: 'chat' };
+    const MESSAGES = new Map([[ALICE, [msg(0), msg(0)]], [BOB, [msg(0), msg(1)]], [null, []]]);
+    const commit = (floor, name, value) => ({ floor, swipeId: 0, patches: [{ op: 'add', path: `/${name}`, value }] });
+    const states = {
+        [ALICE.avatar_url]: { owner: 'alice', last: 'alice' },
+        [BOB.avatar_url]: { owner: 'bob' }, // the last message shows another swipe
+    };
+
+    /** Two stored chats, Alice's open. The transition bookkeeping is the one the app uses. */
+    function setup() {
+        const chatRef = { value: [...MESSAGES.get(ALICE)] };
+        const { deps, store } = makeDeps(chatRef);
+        const transitions = createChatTransitionCoordinator({});
+        let open = ALICE;
+        let opens = 0;
+        let held = null;
+        for (const [target, owner] of [[ALICE, 'alice'], [BOB, 'bob']]) {
+            for (const log of [LOG, OTHER_LOG]) {
+                store._rawFor(target).set(log, { version: 1, commits: [commit(0, 'owner', owner), commit(1, 'last', owner)] });
+            }
+        }
+        /** Delays the `method` requests for the log in Alice's chat until the returned function is called. */
+        const hold = (method) => {
+            let release;
+            held = { method, wait: new Promise((resolve) => { release = resolve; }) };
+            return release;
+        };
+        const request = method => jest.fn(async (namespace, ...args) => {
+            const target = args.at(-1)?.target ?? open; // what the real client does without a target
+            if (target === ALICE && namespace === LOG && held?.method === method) await held.wait;
+            return deps[method](namespace, ...(method === 'updateChatState' ? [args[0]] : []), { target });
+        });
+        const requests = Object.fromEntries(['getChatState', 'updateChatState', 'deleteChatState'].map(method => [method, request(method)]));
+        const chatDeps = {
+            ...deps,
+            ...requests,
+            getTarget: () => open,
+            getChatTransitionEpoch: transitions.getChatTransitionEpoch,
+            isChatTransitionInProgress: transitions.isChatTransitionInProgress,
+            watchChatOpens: () => (count => () => count !== opens)(opens),
+        };
+        const fs = createFloorStateWithDeps({ namespace: 'foo' }, chatDeps);
+        /** Empties chat[] like the app does; the returned function loads the messages of `target`. */
+        const startOpening = (target) => {
+            opens++;
+            transitions.beginChatTransition();
+            chatRef.value.length = 0;
+            open = target;
+            return async ({ settle = true } = {}) => {
+                chatRef.value.push(...MESSAGES.get(target));
+                transitions.endChatTransition();
+                if (settle) await settleChatChanged();
+            };
+        };
+        return {
+            fs,
+            chatDeps,
+            hold,
+            requests,
+            chatRef,
+            startOpening,
+            requestOpening: () => { opens++; },
+            openChat: target => startOpening(target)(),
+            stateOf: target => store._rawFor(target),
+            logOf: (target, log = LOG) => store._rawFor(target).get(log).commits,
+        };
+    }
+
+    const startAll = fs => [
+        fs.get(),
+        fs.update(state => ({ ...state, note: 'for alice' }), { floor: 1 }),
+        fs.patch([{ op: 'add', path: '/note', value: 'for alice' }]),
+        fs.patch([{ op: 'add', path: '/note', value: 'for alice' }], { floor: 1 }),
+        fs.reset([]),
+    ];
+    const expectStopped = async (pending) => {
+        for (const result of await Promise.all(pending)) expect(result).toMatchObject({ ok: false, reason: 'VALIDATION_TARGET' });
+    };
+
+    test.each([
+        ['another chat is opened', [BOB]],
+        ['another chat and then this one again is opened', [BOB, ALICE]],
+        ['the chat is reloaded', [ALICE]],
+    ])('operations stop when %s', async (_name, targets) => {
+        const { fs, hold, logOf, openChat, startOpening } = setup();
+        const logs = structuredClone([logOf(ALICE), logOf(BOB)]);
+        const release = hold('getChatState');
+        const pending = startAll(fs);
+        await flush();
+        for (const target of targets.slice(0, -1)) await openChat(target);
+        const load = startOpening(targets.at(-1));
+        const whileLoading = startAll(fs);
+        release();
+        await expectStopped([...pending, ...whileLoading]); // the requests end while chat[] is still empty
+        await load();
+        expect([logOf(ALICE), logOf(BOB)]).toEqual(logs);
+        expect(await fs.get()).toEqual({ ok: true, state: states[targets.at(-1).avatar_url] });
+    });
+
+    test('operations stop as soon as the opening of a chat is requested', async () => {
+        const { fs, hold, logOf, requestOpening } = setup();
+        const release = hold('getChatState');
+        const pending = startAll(fs);
+        await flush();
+        requestOpening();
+        release();
+        await expectStopped(pending);
+        expect(logOf(ALICE)).toHaveLength(2);
+    });
+
+    test('a loaded chat is read before its change has settled', async () => {
+        const { fs, startOpening } = setup();
+        expect(await fs.get()).toEqual({ ok: true, state: states[ALICE.avatar_url] });
+        await startOpening(BOB)({ settle: false });
+        expect(await fs.get()).toEqual({ ok: true, state: states[BOB.avatar_url] });
+    });
+
+    test('a write that was already sent completes in its own chat', async () => {
+        const { fs, hold, logOf, openChat } = setup();
+        const release = hold('updateChatState');
+        const pending = fs.patch([{ op: 'add', path: '/note', value: 'for alice' }]);
+        await flush();
+        await openChat(BOB);
+        release();
+        expect(await pending).toMatchObject({ ok: true });
+        expect(logOf(ALICE)[2]).toEqual(commit(1, 'note', 'for alice'));
+        expect(await fs.get()).toEqual({ ok: true, state: states[BOB.avatar_url] });
+    });
+
+    test('nothing is requested without an active chat', async () => {
+        const { fs, openChat, requests } = setup();
+        await openChat(null);
+        await expectStopped(startAll(fs));
+        expect(await fs.getLogSize()).toBe(0);
+        await settleMessageDeleted(0);
+        await settleMessageSwipeDeleted({ messageId: 0, swipeId: 0 });
+        await expectStopped([fs.destroy({ purge: true })]);
+        for (const request of Object.values(requests)) expect(request).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['message', () => settleMessageDeleted(1)],
+        ['swipe', () => settleMessageSwipeDeleted({ messageId: 1, swipeId: 0, wasActive: true })],
+    ])('a deleted %s is still removed from every log of its own chat', async (_name, settle) => {
+        const { chatDeps, hold, logOf, openChat } = setup();
+        createFloorStateWithDeps({ namespace: 'bar' }, chatDeps);
+        const release = hold('getChatState');
+        const pending = settle();
+        await flush();
+        await openChat(BOB);
+        release();
+        await pending;
+        for (const log of [LOG, OTHER_LOG]) {
+            expect(logOf(ALICE, log)).toEqual([commit(0, 'owner', 'alice')]);
+            expect(logOf(BOB, log)).toHaveLength(2);
+        }
+    });
+
+    test('old data is moved within its own chat', async () => {
+        const { fs, hold, stateOf, openChat } = setup();
+        stateOf(ALICE).set('foo', { old: 'alice' });
+        stateOf(BOB).set('foo', { old: 'bob' });
+        const release = hold('getChatState');
+        const pending = fs.get();
+        await flush();
+        await openChat(BOB);
+        release();
+        await expectStopped([pending]);
+        expect(stateOf(ALICE).has('foo')).toBe(false);
+        expect(stateOf(ALICE).get('foo__orphans')).toMatchObject({ dataPayload: { old: 'alice' }, replayPayload: states[ALICE.avatar_url] });
+        expect(stateOf(BOB).get('foo')).toEqual({ old: 'bob' });
+        expect(stateOf(BOB).has('foo__orphans')).toBe(false);
+    });
+
+    test('a broken log is repaired within its own chat', async () => {
+        const { fs, hold, logOf, openChat } = setup();
+        logOf(ALICE)[1].patches = [{ op: 'test', path: '/owner', value: 'nobody' }];
+        const release = hold('updateChatState');
+        const pending = fs.get();
+        await flush();
+        await openChat(BOB);
+        release();
+        await expectStopped([pending]);
+        expect(logOf(ALICE)).toEqual([commit(0, 'owner', 'alice')]);
+        expect(await fs.get()).toEqual({ ok: true, state: states[BOB.avatar_url] });
+    });
+
+    test('a swipe during a read is not hidden by the result of that read', async () => {
+        const { fs, hold, chatRef } = setup();
+        const release = hold('getChatState');
+        const pending = fs.get();
+        await flush();
+        chatRef.value[1] = msg(1);
+        await settleMessageSwiped();
+        release();
+        await pending;
+        expect(await fs.get()).toEqual({ ok: true, state: { owner: 'alice' } });
+    });
+
+    test('an update that was waiting during a swipe still works on the swipe it was requested for', async () => {
+        const { fs, logOf, chatRef } = setup();
+        let release;
+        const earlier = fs.update(() => new Promise((resolve) => { release = resolve; })); // changes nothing
+        const reducer = jest.fn(state => ({ ...state, note: 'for alice' }));
+        const pending = fs.update(reducer);
+        await flush();
+        chatRef.value[1] = msg(1);
+        await settleMessageSwiped();
+        const shown = await fs.get();
+        release();
+        await Promise.all([earlier, pending]);
+        expect(reducer).toHaveBeenCalledWith(states[ALICE.avatar_url]);
+        expect(logOf(ALICE)[2]).toEqual(commit(1, 'note', 'for alice'));
+        expect(await fs.get()).toEqual(shown);
+    });
+});
+
 describe('concurrency: all write ops must serialize', () => {
     // The `update()` internal `updateQueue` only serializes fellow `update()`
     // calls. Historically, `patch()`, `reset()`, `handleMessageDeleted`,
@@ -1993,7 +2209,7 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         await base.store.updateChatState('foo__floor_log', () => ({
             version: 1,
             commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/a', value: 1 }] }],
-        }));
+        }), { target: CURRENT_CHAT });
 
         const res = await fs.patch([{ op: 'add', path: '/b', value: 2 }], { floor: 2 });
         expect(res.ok).toBe(false);
@@ -2009,7 +2225,7 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         await base.store.updateChatState('foo__floor_log', () => ({
             version: 1,
             commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/hp', value: 100 }] }],
-        }));
+        }), { target: CURRENT_CHAT });
 
         let failLogReads = true;
         const longHint = 'HTTP 503 Service Unavailable: ' + 'upstream storage gateway temporarily unreachable '.repeat(4);

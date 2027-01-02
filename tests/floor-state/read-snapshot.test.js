@@ -2,6 +2,7 @@
 
 import { describe, test, expect, jest } from '@jest/globals';
 import { readFloorStateSnapshot } from '../../public/scripts/floor-state.js';
+import { createChatTransitionCoordinator } from '../../public/scripts/lib/chat-transition-coordinator.js';
 import { STATE_ERROR_REASONS } from '../../public/scripts/lib/state-errors.js';
 
 function makeReadOnlyDeps({
@@ -31,6 +32,7 @@ function makeReadOnlyDeps({
             patchChatState,
             getChat: () => chat,
             getCurrentChatId: () => chatId,
+            getTarget: () => (chatId ? { avatar_url: 'alice.png', file_name: chatId } : null),
         },
         spies: { getChatState, updateChatState, deleteChatState, patchChatState },
     };
@@ -74,7 +76,7 @@ describe('readFloorStateSnapshot', () => {
             ],
         });
         expect(spies.getChatState).toHaveBeenCalledTimes(1);
-        expect(spies.getChatState).toHaveBeenCalledWith('luker_orch_loop_notes__floor_log');
+        expect(spies.getChatState).toHaveBeenCalledWith('luker_orch_loop_notes__floor_log', { target: deps.getTarget() });
         expect(spies.updateChatState).not.toHaveBeenCalled();
         expect(spies.deleteChatState).not.toHaveBeenCalled();
         expect(spies.patchChatState).not.toHaveBeenCalled();
@@ -104,7 +106,7 @@ describe('readFloorStateSnapshot', () => {
         const res = await readFloorStateSnapshot({ namespace: 'luker_orch_loop_notes' }, deps);
         expect(res).toEqual({ ok: true, state: null });
         expect(spies.getChatState).toHaveBeenCalledTimes(1);
-        expect(spies.getChatState).toHaveBeenCalledWith('luker_orch_loop_notes__floor_log');
+        expect(spies.getChatState).toHaveBeenCalledWith('luker_orch_loop_notes__floor_log', { target: deps.getTarget() });
         expect(spies.updateChatState).not.toHaveBeenCalled();
         expect(spies.deleteChatState).not.toHaveBeenCalled();
         expect(spies.patchChatState).not.toHaveBeenCalled();
@@ -135,6 +137,31 @@ describe('readFloorStateSnapshot', () => {
         expect(spies.updateChatState).not.toHaveBeenCalled();
         expect(spies.deleteChatState).not.toHaveBeenCalled();
         expect(spies.patchChatState).not.toHaveBeenCalled();
+    });
+
+    test('fails when a chat is opened or reloaded before or during the read', async () => {
+        const { deps, spies } = makeReadOnlyDeps({
+            storeData: {
+                notes__floor_log: { version: 1, commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/n', value: 1 }] }] },
+            },
+        });
+        const transitions = createChatTransitionCoordinator({});
+        Object.assign(deps, {
+            getChatTransitionEpoch: transitions.getChatTransitionEpoch,
+            isChatTransitionInProgress: transitions.isChatTransitionInProgress,
+        });
+        const failure = { ok: false, state: null, reason: STATE_ERROR_REASONS.VALIDATION_TARGET, hint: expect.any(String) };
+
+        const pending = readFloorStateSnapshot({ namespace: 'notes' }, deps);
+        transitions.beginChatTransition();
+        expect(await pending).toEqual(failure);
+
+        spies.getChatState.mockClear();
+        expect(await readFloorStateSnapshot({ namespace: 'notes' }, deps)).toEqual(failure);
+        expect(spies.getChatState).not.toHaveBeenCalled();
+
+        transitions.endChatTransition();
+        expect(await readFloorStateSnapshot({ namespace: 'notes' }, deps)).toEqual({ ok: true, state: { n: 1 } });
     });
 
     test('rejects empty namespace or namespace ending with __floor_log', async () => {

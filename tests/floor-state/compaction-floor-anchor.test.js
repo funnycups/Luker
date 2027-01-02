@@ -33,6 +33,8 @@ import { describe, test, expect } from '@jest/globals';
 
 import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
 
+const CURRENT_CHAT = { avatar_url: 'alice.png', file_name: 'chat' };
+
 // --- minimal mocks (subset copied from instance.test.js — kept inline so the
 //     contract test is independently readable) ---
 
@@ -43,7 +45,7 @@ function makeStore() {
         if (target.is_group) return `g:${String(target.id ?? '')}`;
         return `c:${String(target.avatar_url ?? '')}/${String(target.file_name ?? '')}`;
     }
-    function partitionFor(target) {
+    function partitionFor(target = CURRENT_CHAT) {
         const key = targetKey(target);
         if (!partitions.has(key)) partitions.set(key, new Map());
         return partitions.get(key);
@@ -90,6 +92,7 @@ function makeDeps(chatRef) {
             deleteChatState: store.deleteChatState.bind(store),
             buildObjectPatchOperationsAsync,
             getChat: () => chatRef.value,
+            getTarget: () => CURRENT_CHAT,
         },
     };
 }

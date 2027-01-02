@@ -435,19 +435,13 @@ async function getNotesFloorStateInstance(context) {
  * missing status as `'open'`). Subsequent reads see the migrated shape
  * directly.
  *
- * A simple promise-chain mutex serializes append / status-update /
- * text-update / deleteByIds so a concurrent multi-agent caller can't
- * observe a partial write. Reads are not gated — they may snapshot
- * mid-operation but each individual `fs.update` is atomic.
+ * Floor-state serializes append / status-update / text-update /
+ * deleteByIds, so a concurrent multi-agent caller can't observe a partial
+ * write. They must not wait here first, because `fs.update` belongs to the
+ * chat that is open when it is called. Reads are not gated — they may
+ * snapshot mid-operation but each individual `fs.update` is atomic.
  */
 function makeNotesAdapter(fs) {
-    let chain = Promise.resolve();
-    const lock = (fn) => {
-        const next = chain.then(fn, fn);
-        chain = next.catch(() => {});
-        return next;
-    };
-
     const mintId = () => `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
     const normalizeEntries = (raw) => {
@@ -490,12 +484,12 @@ function makeNotesAdapter(fs) {
         async appendForFloor(floor, text) {
             const targetFloor = Math.max(0, Math.floor(Number(floor) || 0));
             const id = mintId();
-            const writeResult = await lock(() => fs.update((current) => {
+            const writeResult = await fs.update((current) => {
                 const safe = (current && typeof current === 'object' && !Array.isArray(current)) ? current : {};
                 const { entries } = normalizeEntries(safe.entries);
                 entries.push({ id, text: String(text), status: 'open' });
                 return { ...safe, entries };
-            }, { floor: targetFloor }));
+            }, { floor: targetFloor });
             if (!writeResult || writeResult.ok === false) {
                 return {
                     ok: false,
@@ -525,11 +519,11 @@ function makeNotesAdapter(fs) {
             // Migration failure is acceptable (warn-only) because the next
             // read will retry from the same legacy starting point.
             if (dirty) {
-                const migrateResult = await lock(() => fs.update((current) => {
+                const migrateResult = await fs.update((current) => {
                     const inner = (current && typeof current === 'object' && !Array.isArray(current)) ? current : {};
                     const { entries: migrated } = normalizeEntries(inner.entries);
                     return { ...inner, entries: migrated };
-                }));
+                });
                 if (!migrateResult || migrateResult.ok === false) {
                     console.warn(`[orchestrator/notes] dirty migration failed: ${migrateResult?.reason || 'unknown'} ${migrateResult?.hint || ''}`);
                 }
@@ -549,7 +543,7 @@ function makeNotesAdapter(fs) {
             if (!targetId) return { ok: false, error: 'not_found' };
             const nextStatus = String(status || '');
             let outcome = { ok: false, error: 'not_found' };
-            const writeResult = await lock(() => fs.update((current) => {
+            const writeResult = await fs.update((current) => {
                 const safe = (current && typeof current === 'object' && !Array.isArray(current)) ? current : {};
                 const { entries } = normalizeEntries(safe.entries);
                 const idx = entries.findIndex(e => e.id === targetId);
@@ -570,7 +564,7 @@ function makeNotesAdapter(fs) {
                 entries[idx] = next;
                 outcome = { ok: true };
                 return { ...safe, entries };
-            }));
+            });
             // Distinguish a no-op reducer (writeResult.ok === true with
             // outcome.ok === false means the reducer found a logical reason
             // like not_found / already_*) from a real write rejection
@@ -593,7 +587,7 @@ function makeNotesAdapter(fs) {
             if (!targetId) return { ok: false, error: 'not_found' };
             const nextText = String(text ?? '');
             let outcome = { ok: false, error: 'not_found' };
-            const writeResult = await lock(() => fs.update((current) => {
+            const writeResult = await fs.update((current) => {
                 const safe = (current && typeof current === 'object' && !Array.isArray(current)) ? current : {};
                 const { entries } = normalizeEntries(safe.entries);
                 const idx = entries.findIndex(e => e.id === targetId);
@@ -604,7 +598,7 @@ function makeNotesAdapter(fs) {
                 entries[idx] = { ...entries[idx], text: nextText };
                 outcome = { ok: true };
                 return { ...safe, entries };
-            }));
+            });
             if (writeResult && writeResult.ok === false && outcome.ok) {
                 return {
                     ok: false,
@@ -628,7 +622,7 @@ function makeNotesAdapter(fs) {
             // we can compute `missing` (= requested - seen) after the write.
             const removed = [];
             const seen = new Set();
-            const writeResult = await lock(() => fs.update((current) => {
+            const writeResult = await fs.update((current) => {
                 const safe = (current && typeof current === 'object' && !Array.isArray(current)) ? current : {};
                 const { entries } = normalizeEntries(safe.entries);
                 const kept = [];
@@ -642,7 +636,7 @@ function makeNotesAdapter(fs) {
                     kept.push(entry);
                 }
                 return { ...safe, entries: kept };
-            }));
+            });
             // Same shape as updateStatusById: surface write rejection only
             // when something was actually meant to be deleted. If `removed`
             // is empty, the reducer was a no-op (all ids missing) and a

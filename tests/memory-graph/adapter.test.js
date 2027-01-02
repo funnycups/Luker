@@ -46,6 +46,8 @@ import {
     constants as adapterConstants,
 } from '../../public/scripts/extensions/memory-graph/persistence.js';
 
+const CURRENT_CHAT = { avatar_url: 'alice.png', file_name: 'chat' };
+
 // --- mocks (shape mirrors tests/floor-state/instance.test.js) ---
 
 function makeStore() {
@@ -55,7 +57,7 @@ function makeStore() {
         if (target.is_group) return `g:${String(target.id ?? '')}`;
         return `c:${String(target.avatar_url ?? '')}/${String(target.file_name ?? '')}`;
     }
-    function partitionFor(target) {
+    function partitionFor(target = CURRENT_CHAT) {
         const key = targetKey(target);
         if (!partitions.has(key)) partitions.set(key, new Map());
         return partitions.get(key);
@@ -155,6 +157,7 @@ function makeContext(chatRef) {
         eventSource,
         event_types,
         getChat: () => chatRef.value,
+        getTarget: () => CURRENT_CHAT,
     };
     let createdInstance = null;
     const context = {
@@ -575,6 +578,20 @@ describe('migrateLegacyMemoryGraphState', () => {
             lastRecallTrace: [{ step: 'historic' }],
             lastRecallProjection: { at: 100, blocks: expect.any(Object) },
         });
+    });
+
+    test('keeps the floors of its own chat when another chat is opened during the read', async () => {
+        const chatRef = { value: [true, false, true, false].map(is_user => assistantMsg({ is_user })) };
+        const { store, context } = makeContext(chatRef);
+        store._raw.set(adapterConstants.MODULE_NAME, {
+            version: 8,
+            opLog: [1, 2].map(seq => ({ seq, ops: [{ type: 'upsert_node', node: { id: `n_${seq}`, type: 'event', seqTo: seq } }] })),
+        });
+
+        const migration = migrateLegacyMemoryGraphState(context, CURRENT_CHAT, isExtractableAssistantMessage, applyMemoryLogEntryToStore);
+        chatRef.value.splice(0, Infinity, assistantMsg());
+        expect(await migration).toMatchObject({ migrated: true });
+        expect(store._raw.get(adapterConstants.LOG_NAMESPACE).commits.map(c => c.floor)).toEqual([1, 3]);
     });
 
     test('idempotent: running migration twice is a no-op the second time', async () => {
