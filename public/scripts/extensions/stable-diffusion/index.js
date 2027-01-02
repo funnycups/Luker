@@ -1245,7 +1245,7 @@ async function switchGenerationPreset(id) {
         return;
     }
     syncDimensionsToActiveStandardSizing();
-    applySettingsToUi();
+    applySettingsToUi({ preserveFocused: true });
     await refreshLoraCatalog();
     if (seq !== switchGenerationPresetSeq) {
         return;
