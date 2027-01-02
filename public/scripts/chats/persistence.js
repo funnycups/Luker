@@ -24,6 +24,7 @@ import {
     attachChatMessagePatchTests,
     buildChatMessagePatchOperations as defaultBuildChatMessagePatchOperations,
     buildChatMetadataPatchOperationsAsync as defaultBuildChatMetadataPatchOperationsAsync,
+    extractTopMessageIndexFromPath,
 } from './state-client.js';
 
 function hasValidIntegrity(metadata) {
@@ -51,6 +52,76 @@ function summarizeLukerGenerationIdsForMessages(messages) {
     return [...new Set(messages
         .map(message => String(message?.extra?.luker_generation_id || '').trim())
         .filter(Boolean))];
+}
+
+const METADATA_ONLY_PATCH_PATH_RE = /^\/(?:(?:body\/)?\d+\/(?:extra|swipe_info\/\d+\/extra)(?:\/|$)|(?:header\/)?chat_metadata(?:\/|$)|extra(?:\/|$))/;
+
+function patchOperationsTouchMessageContent(operations) {
+    if (!Array.isArray(operations)) {
+        return false;
+    }
+
+    for (const op of operations) {
+        if (!op || typeof op !== 'object') {
+            continue;
+        }
+        const opName = String(op.op || '').trim().toLowerCase();
+        if (opName === 'test') {
+            continue;
+        }
+        const opPath = String(op.path || '').trim();
+        if (!opPath || !METADATA_ONLY_PATCH_PATH_RE.test(opPath)) {
+            return true;
+        }
+        if (opName === 'move') {
+            const fromPath = String(op.from || '').trim();
+            if (!fromPath || !METADATA_ONLY_PATCH_PATH_RE.test(fromPath)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+function promoteTailMessageOperationForGenerationAck(previousMessages, messagesSnapshot, operations) {
+    if (!Array.isArray(previousMessages)
+        || !Array.isArray(messagesSnapshot)
+        || messagesSnapshot.length === 0
+        || previousMessages.length !== messagesSnapshot.length) {
+        return operations;
+    }
+
+    const tailIndex = messagesSnapshot.length - 1;
+    const retainedMutations = (Array.isArray(operations) ? operations : []).filter((op) => {
+        if (!op || typeof op !== 'object') {
+            return false;
+        }
+        if (String(op.op || '').trim().toLowerCase() === 'test') {
+            return false;
+        }
+        return extractTopMessageIndexFromPath(op.path) !== tailIndex;
+    });
+
+    return attachChatMessagePatchTests(previousMessages, [
+        ...retainedMutations,
+        {
+            op: 'replace',
+            path: `/${tailIndex}`,
+            value: messagesSnapshot[tailIndex],
+        },
+    ]);
+}
+
+function hasLukerGenerationAckPayload(payload) {
+    return Boolean(
+        payload
+        && typeof payload === 'object'
+        && (
+            (typeof payload.luker_generation_id === 'string' && payload.luker_generation_id.trim().length > 0)
+            || (Array.isArray(payload.luker_generation_ids) && payload.luker_generation_ids.length > 0)
+        ),
+    );
 }
 
 function resolveMessageSliceEnd(messages, mesId) {
@@ -788,6 +859,7 @@ function createChatWriteExecutor(deps) {
             : {};
         const messagesSnapshot = Array.isArray(job.messagesSnapshot) ? job.messagesSnapshot : [];
         const lukerAckPayload = buildLukerGenerationAckPayload(job);
+        const hasGenerationAck = hasLukerGenerationAckPayload(lukerAckPayload);
 
         onBeforeWrite?.();
 
@@ -803,10 +875,13 @@ function createChatWriteExecutor(deps) {
             const previousMessages = getRawMessageSnapshot(target);
 
             if (!effectiveForce && Array.isArray(previousMessages)) {
-                const operations = await buildMessagePatchOperations(previousMessages, messagesSnapshot, {
+                let operations = await buildMessagePatchOperations(previousMessages, messagesSnapshot, {
                     nextIsWireForm: true,
                     previousIsWireForm: true,
                 });
+                if (hasGenerationAck && !patchOperationsTouchMessageContent(operations)) {
+                    operations = promoteTailMessageOperationForGenerationAck(previousMessages, messagesSnapshot, operations);
+                }
 
                 if (operations.length > 0) {
                     refreshSnapshotIntegrityFromActiveLive(target, metadata);
@@ -879,7 +954,7 @@ function createChatWriteExecutor(deps) {
                             return false;
                         }
                     }
-                } else {
+                } else if (!hasGenerationAck) {
                     if (transport.isGroup) {
                         const previousMetadata = getRawMetadataSnapshot(target);
                         const metadataOperations = await buildMetadataPatchOperationsAsync(previousMetadata, metadata, {
