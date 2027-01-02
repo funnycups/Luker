@@ -307,13 +307,13 @@ describe('runSkillIterStudioTool — authoring (proposal-mode)', () => {
     test('skill_edit_content computes after via single-replace (default)', async () => {
         mockSkillsApi.readFile.mockResolvedValue('aaa bbb aaa');
         const out = await runSkillIterStudioTool(
-            { name: 'skill_edit_content', args: { name: 'foo', path: 'SKILL.md', oldString: 'aaa', newString: 'X' } },
+            { name: 'skill_edit_content', args: { name: 'foo', path: 'SKILL.md', oldString: 'aaa', newString: 'X $$ $& $` $\'' } },
             { getWorkingProfile: () => ({}) },
         );
         expect(out.ok).toBe(true);
         expect(mockSkillsApi.editFile).not.toHaveBeenCalled();
         expect(out.pendingSkillEdit.before).toBe('aaa bbb aaa');
-        expect(out.pendingSkillEdit.after).toBe('X bbb aaa');
+        expect(out.pendingSkillEdit.after).toBe('X $$ $& $` $\' bbb aaa');
         expect(out.pendingSkillEdit.op.args.replaceAll).toBe(false);
     });
 
