@@ -3062,8 +3062,8 @@ function compareVersionPrerelease(a, b) {
         if (aIsNumber && bIsNumber) return av > bv ? 1 : -1;
         if (aIsNumber !== bIsNumber) return aIsNumber ? -1 : 1;
 
-        const lexical = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
-        if (lexical !== 0) return lexical > 0 ? 1 : -1;
+        // SemVer compares non-numeric identifiers in ASCII order, including case and embedded digits.
+        return av > bv ? 1 : -1;
     }
 
     return 0;

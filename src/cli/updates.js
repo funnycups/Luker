@@ -155,8 +155,8 @@ export function compareSemver(a, b) {
         if (aNum && bNum) return av > bv ? 1 : -1;
         if (aNum !== bNum) return aNum ? -1 : 1;
 
-        const cmp = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
-        if (cmp !== 0) return cmp > 0 ? 1 : -1;
+        // SemVer compares non-numeric identifiers in ASCII order, including case and embedded digits.
+        return av > bv ? 1 : -1;
     }
     return 0;
 }
