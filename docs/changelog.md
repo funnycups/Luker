@@ -19,6 +19,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Removed the OpenAI external model toggle and always display models returned by the API at the top of the model list.
 - Restricted legacy reverse-proxy warnings to Proxy Server URL connections and corrected misleading endpoint and proxy-password notices.
+- Fixed API key manager key codes, masked suffixes, state badges, and action buttons losing readability under light themes, and aligned inline code styling with light themes.
 
 ### Platform
 
