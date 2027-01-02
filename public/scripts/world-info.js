@@ -10360,46 +10360,37 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 }
 
 /**
- * Only leaves entries with the highest key matching score in each group.
- * @param {Record<string, WIScanEntry[]>} groups The groups to filter
+ * Only leaves entries with the highest key matching score in the group.
+ * @param {string} key The group name
+ * @param {WIScanEntry[]} group The group entries to filter
  * @param {WorldInfoBuffer} buffer The buffer to use for scoring
  * @param {(entry: WIScanEntry) => void} removeEntry The function to remove an entry
  * @param {number} scanState The current scan state
- * @param {Map<string, boolean>} hasStickyMap The sticky entries map
  */
-function filterGroupsByScoring(groups, buffer, removeEntry, scanState, hasStickyMap) {
-    for (const [key, group] of Object.entries(groups)) {
-        // Group scoring is disabled both globally and for the group entries
-        if (!world_info_use_group_scoring && !group.some(x => x.useGroupScoring)) {
-            console.debug(`[WI] Skipping group scoring for group '${key}'`);
+function filterGroupByScoring(key, group, buffer, removeEntry, scanState) {
+    // Group scoring is disabled both globally and for the group entries
+    if (!world_info_use_group_scoring && !group.some(x => x.useGroupScoring)) {
+        console.debug(`[WI] Skipping group scoring for group '${key}'`);
+        return;
+    }
+
+    const scores = group.map(entry => buffer.getScore(entry, scanState));
+    const maxScore = Math.max(...scores);
+    console.debug(`[WI] Group '${key}' max score:`, maxScore);
+    //console.table(group.map((entry, i) => ({ uid: entry.uid, key: JSON.stringify(entry.key), score: scores[i] })));
+
+    for (let i = 0; i < group.length; i++) {
+        const isScored = group[i].useGroupScoring ?? world_info_use_group_scoring;
+
+        if (!isScored) {
             continue;
         }
 
-        // If the group has any sticky entries, the rest are already removed by the timed effects filter
-        const hasAnySticky = hasStickyMap.get(key);
-        if (hasAnySticky) {
-            console.debug(`[WI] Skipping group scoring check, group '${key}' has sticky entries`);
-            continue;
-        }
-
-        const scores = group.map(entry => buffer.getScore(entry, scanState));
-        const maxScore = Math.max(...scores);
-        console.debug(`[WI] Group '${key}' max score:`, maxScore);
-        //console.table(group.map((entry, i) => ({ uid: entry.uid, key: JSON.stringify(entry.key), score: scores[i] })));
-
-        for (let i = 0; i < group.length; i++) {
-            const isScored = group[i].useGroupScoring ?? world_info_use_group_scoring;
-
-            if (!isScored) {
-                continue;
-            }
-
-            if (scores[i] < maxScore) {
-                console.debug(`[WI] Entry ${group[i].uid}`, `removed as score loser from inclusion group '${key}'`, group[i]);
-                removeEntry(group[i]);
-                scores.splice(i, 1);
-                i--;
-            }
+        if (scores[i] < maxScore) {
+            console.debug(`[WI] Entry ${group[i].uid}`, `removed as score loser from inclusion group '${key}'`, group[i]);
+            removeEntry(group[i]);
+            scores.splice(i, 1);
+            i--;
         }
     }
 }
@@ -10511,8 +10502,6 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
         }
     }
 
-    filterGroupsByScoring(grouped, buffer, removeEntry, scanState, hasStickyMap);
-
     for (const [key, group] of Object.entries(grouped)) {
         console.debug(`[WI] Checking inclusion group '${key}' with ${group.length} entries`, group);
 
@@ -10525,6 +10514,11 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
 
         if (!Array.isArray(group) || group.length <= 1) {
             console.debug('[WI] Skipping inclusion group check, only one entry');
+            continue;
+        }
+
+        filterGroupByScoring(key, group, buffer, removeEntry, scanState);
+        if (group.length <= 1) {
             continue;
         }
 
