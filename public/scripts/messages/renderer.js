@@ -1013,6 +1013,7 @@ export function createMessageRenderer(host) {
         snapshotMessages,
         snapshotOffset,
         startedAt,
+        deferStart = false,
     }) {
         const container = chatElement[0];
         if (!container || !earliestElement || rangeEnd <= rangeStart || typeof globalThis.requestAnimationFrame !== 'function') {
@@ -1169,7 +1170,7 @@ export function createMessageRenderer(host) {
         };
 
         // Yield one animation frame so the initial viewport batch paints and settles auto-scroll first.
-        scheduleFrame(() => {
+        const afterPaint = () => {
             task.rafId = null;
             if (!isTaskValid()) {
                 if (activeProgressiveRender === task) {
@@ -1178,7 +1179,13 @@ export function createMessageRenderer(host) {
                 return;
             }
             scheduleFrame(runBatch);
-        });
+        };
+        if (deferStart) {
+            // Keep the snapshot on the cancellable task, not in the awaiting caller.
+            task.resume = () => scheduleFrame(afterPaint);
+            return generation;
+        }
+        scheduleFrame(afterPaint);
     }
 
     /**
@@ -1351,8 +1358,12 @@ export function createMessageRenderer(host) {
         }
 
         host.applyStylePins();
+        // Register the range so a nested showMoreMessages can take it over,
+        // but let listeners finish updating these rows before the next batch.
+        let resumeGeneration;
         if (resumeRange && messageElements.length > 0) {
-            startProgressivePrepend({
+            resumeGeneration = startProgressivePrepend({
+                deferStart: true,
                 chatElement,
                 targetChat: chat,
                 rangeStart: resumeRange.start,
@@ -1365,6 +1376,9 @@ export function createMessageRenderer(host) {
             });
         }
         await eventSource.emit(event_types.MORE_MESSAGES_LOADED);
+        if (resumeGeneration === progressiveRenderSeq) {
+            activeProgressiveRender?.resume?.();
+        }
     }
 
     async function printMessages() {
