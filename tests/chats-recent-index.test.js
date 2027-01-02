@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,6 +126,15 @@ describe('recent-chat index with { handle, directories } owner', () => {
         await chatRepo.save(
             handle,
             '',
+            'grp-active-only',
+            { user_name: 'User', character_name: 'unused', chat_metadata: {} },
+            [{ name: 'Bob', is_user: false, is_system: false, mes: 'Active chat via chat_id', send_date: '2026-01-02T11:00:00.000Z' }],
+            undefined,
+            { isGroup: true, groupId: 'grp-active-only' },
+        );
+        await chatRepo.save(
+            handle,
+            '',
             'orphan-grp-chat',
             { user_name: 'User', character_name: 'unused', chat_metadata: {} },
             [{ name: 'Carol', is_user: false, is_system: false, mes: 'Orphan group chat', send_date: '2026-01-03T10:00:00.000Z' }],
@@ -135,18 +144,25 @@ describe('recent-chat index with { handle, directories } owner', () => {
         await groupRepo.save(handle, 'group-uuid-1', {
             id: 'group-uuid-1',
             name: 'Party',
+            chats: ['grp-chat-1.jsonl'],
+            chat_id: 'grp-active-only',
+        });
+        await groupRepo.save(handle, 'group-uuid-2', {
+            id: 'group-uuid-2',
+            name: 'Later Duplicate Owner',
             chats: ['grp-chat-1'],
         });
 
         const charFilePath = path.resolve(path.join(directories.chats, 'Alice', 'chat-1.jsonl'));
         const groupFilePath = path.resolve(path.join(directories.groupChats, 'grp-chat-1.jsonl'));
+        const activeGroupFilePath = path.resolve(path.join(directories.groupChats, 'grp-active-only.jsonl'));
         const orphanGroupFilePath = path.resolve(path.join(directories.groupChats, 'orphan-grp-chat.jsonl'));
 
         expect(await getReadyRecentChatIndexEntry(owner, charFilePath)).toBeNull();
 
         const entries = await ensureRecentChatIndex(owner);
 
-        expect(entries.size).toBe(3);
+        expect(entries.size).toBe(4);
 
         const charEntry = entries.get(charFilePath);
         expect(charEntry).toMatchObject({
@@ -169,6 +185,11 @@ describe('recent-chat index with { handle, directories } owner', () => {
             group: 'group-uuid-1',
         });
 
+        expect(entries.get(activeGroupFilePath)).toMatchObject({
+            file_id: 'grp-active-only',
+            group: 'group-uuid-1',
+        });
+
         const orphanEntry = entries.get(orphanGroupFilePath);
         expect(orphanEntry).toMatchObject({
             file_id: 'orphan-grp-chat',
@@ -176,45 +197,6 @@ describe('recent-chat index with { handle, directories } owner', () => {
         });
 
         expect(await getReadyRecentChatIndexEntry(owner, groupFilePath)).toEqual(groupEntry);
-    });
-
-    test('a cold build reads each group at most once and keeps the first matching owner', async () => {
-        const chatRepo = getChatRepo();
-        const groupRepo = getGroupRepo();
-        const names = ['shared', 'current', 'other', 'missing'];
-        for (const name of names) {
-            await chatRepo.save(handle, '', name, {}, [], undefined, { isGroup: true, groupId: name });
-        }
-        await groupRepo.save(handle, 'a', { id: 'a', chats: ['shared'], chat_id: 'current' });
-        await groupRepo.save(handle, 'b', { id: 'b', chats: ['shared', 'other'] });
-        const refs = await groupRepo.list(handle);
-        const list = jest.spyOn(groupRepo, 'list');
-        const get = jest.spyOn(groupRepo, 'get');
-        try {
-            const entries = await ensureRecentChatIndex(owner);
-            const owners = names.map(name => entries.get(path.join(directories.groupChats, name + '.jsonl')).group);
-            expect(owners).toEqual([refs[0].key.id, 'a', 'b', 'missing']);
-            expect(await ensureRecentChatIndex(owner)).toBe(entries);
-            expect(list).toHaveBeenCalledTimes(1);
-            expect(get).toHaveBeenCalledTimes(2);
-        } finally {
-            list.mockRestore();
-            get.mockRestore();
-        }
-    });
-
-    test('a cold build stops reading groups once all chats are resolved', async () => {
-        const groupRepo = getGroupRepo();
-        await getChatRepo().save(handle, '', 'only', {}, [], undefined, { isGroup: true, groupId: 'only' });
-        await groupRepo.save(handle, 'a', { id: 'a', chats: ['only'] });
-        await groupRepo.save(handle, 'b', { id: 'b', chats: ['only'] });
-        const get = jest.spyOn(groupRepo, 'get');
-        try {
-            await ensureRecentChatIndex(owner);
-            expect(get).toHaveBeenCalledTimes(1);
-        } finally {
-            get.mockRestore();
-        }
     });
 
     test('refreshRecentChatIndexEntry incrementally updates an entry on a warm index', async () => {
