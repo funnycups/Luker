@@ -204,14 +204,30 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         expect(rgRes.exitCode).toBe(0);
         expect(rgRes.stdout).toContain('Ancient crystal of the spire.');
 
+        const redirected = '/skills/global/notes/redirect.md';
+        const note = '/skills/global/notes/usage.md';
+        const nonAsciiText = 'notes\ncafé 世界 🌸\n';
+        await vfs.mkdir('/skills/global/notes', { recursive: true });
+        await vfs.writeFile('/skills/global/notes/SKILL.md', '---\nname: notes\ndescription: notes\n---\n');
+        await scratchFs.writeFile('/note.md', nonAsciiText);
+
         const mvRes = await executeVfsBash({
             vfs,
             scratchFs,
-            command: 'echo "hello" > /scratch/src.txt && mv /scratch/src.txt /scratch/dst.txt && cat /scratch/dst.txt',
+            command: [
+                'echo "hello" > /scratch/src.txt',
+                'mv /scratch/src.txt /scratch/dst.txt',
+                'cat /scratch/dst.txt',
+                `cat /scratch/note.md > ${redirected}`,
+                `cat /scratch/note.md | tee ${note} > /dev/null`,
+                `tail -n 1 /scratch/note.md >> ${note}`,
+            ].join(' && '),
             callId: 'c3',
         });
         expect(mvRes.exitCode).toBe(0);
         expect(mvRes.stdout.trim()).toBe('hello');
+        expect(await vfs.readFile(redirected)).toBe(nonAsciiText);
+        expect(await vfs.readFile(note)).toBe(`${nonAsciiText}café 世界 🌸\n`);
 
         const curlRes = await executeVfsBash({
             vfs,
