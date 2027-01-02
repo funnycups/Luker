@@ -419,10 +419,11 @@ export class CharXParser {
         }
 
         const separator = useHyphens ? '-' : '_';
-        // Convert to lowercase, collapse non-alphanumeric runs to separator, trim edges
+        // Preserve Unicode letters and digits while collapsing punctuation runs to separator
         const base = cleaned
+            .normalize('NFC')
             .toLowerCase()
-            .replace(/[^a-z0-9]+/g, separator)
+            .replace(/[^\p{L}\p{N}]+/gu, separator)
             .replace(new RegExp(`^${separator}|${separator}$`, 'g'), '');
 
         if (!base) {
@@ -471,14 +472,14 @@ export class CharXParser {
 
             return acc;
         }, []);
-        this.numberEqualBaseNames(mapped);
-        return mapped;
+        return this.numberEqualBaseNames(mapped);
     }
 
     /**
-     * Different names can normalize to the same one. Numbers the later assets like additional sprites (joy-1.png),
-     * because they would replace the earlier ones otherwise.
-     * @param {CharXAsset[]} assets - Mapped assets, changed in place
+     * Disambiguates colliding normalized base names with numeric suffixes (e.g. joy-1.png)
+     * and drops duplicate references to the same archive entry under the same target key.
+     * @param {CharXAsset[]} assets - Mapped assets
+     * @returns {CharXAsset[]} Deduplicated assets with unique storage keys
      */
     numberEqualBaseNames(assets) {
         // Misc assets only replace each other when the extension is the same too.
@@ -486,17 +487,18 @@ export class CharXParser {
         const usedKeys = new Set(assets.map(asset => toKey(asset, asset.baseName)));
         /** @type {Map<string, number>} */
         const nextNumbers = new Map();
-        /** @type {Map<string, string>} */
-        const storedNames = new Map();
+        /** @type {Set<string>} */
+        const seenFileKeys = new Set();
+        /** @type {CharXAsset[]} */
+        const result = [];
         for (const asset of assets) {
             const { baseName, storageCategory } = asset;
             const key = toKey(asset, baseName);
             const fileKey = `${key}/${asset.zipPath}`;
-            if (storedNames.has(fileKey)) {
-                // The card lists the same file twice.
-                asset.baseName = storedNames.get(fileKey);
+            if (seenFileKeys.has(fileKey)) {
                 continue;
             }
+            seenFileKeys.add(fileKey);
             let number = nextNumbers.get(key) ?? 0;
             if (number > 0) {
                 const separator = storageCategory === 'sprite' ? '-' : '_';
@@ -505,8 +507,9 @@ export class CharXParser {
                 usedKeys.add(toKey(asset, asset.baseName));
             }
             nextNumbers.set(key, number + 1);
-            storedNames.set(fileKey, asset.baseName);
+            result.push(asset);
         }
+        return result;
     }
 }
 
