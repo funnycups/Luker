@@ -3,7 +3,7 @@
 import { Buffer } from 'node:buffer';
 import http from 'node:http';
 import http2 from 'node:http2';
-import { ReadableStream } from 'node:stream/web';
+import { ByteLengthQueuingStrategy, ReadableStream } from 'node:stream/web';
 import types from 'node:util/types';
 import { createFetchAbortError } from './abort.js';
 
@@ -39,6 +39,24 @@ const FORBIDDEN_H2_REQUEST_HEADERS = new Set([
 // non-streaming reasoning turns without imposing any wall-clock timeout on
 // long-running model generations.
 export const DEFAULT_H2_PING_INTERVAL_MS = 20_000;
+
+// RFC 9113 §6.5.2 / §6.9.2 default both HTTP/2 stream and connection receive
+// windows to 65,535 bytes (64 KiB), which caps high-RTT downloads to
+// 64 KiB / RTT because `node:http2` does not auto-tune flow-control windows.
+// Start with a 1 MiB window so typical API payloads finish in one round trip
+// while bounding unconsumed buffering, then expand both windows to 16 MiB once
+// the consumer actively drains a larger response body.
+export const DEFAULT_H2_INITIAL_WINDOW_BYTES = 1024 * 1024;
+export const DEFAULT_H2_STREAMING_WINDOW_BYTES = 16 * 1024 * 1024;
+const H2_WINDOW_EXPAND_THRESHOLD_BYTES = 64 * 1024;
+const H2_MAX_SESSION_MEMORY_MB = 64;
+
+// Demand-driven Web ReadableStream backpressure ceiling (256 KiB unread bytes).
+// `ByteLengthQueuingStrategy({ highWaterMark: 0 })` prevents eager pulling
+// before the caller touches `response.body`, while pausing only when queued
+// unread bytes reach 256 KiB eliminates per-chunk pause/resume and PING timer
+// churn during active downloads.
+const STREAM_BACKPRESSURE_HIGH_WATER_MARK_BYTES = 256 * 1024;
 
 /**
  * Build an outgoing HTTP/2 header block from normalized `[name, value]` pairs.
@@ -361,10 +379,15 @@ export function sendH2Request({
         try {
             session = http2.connect(url.origin, {
                 createConnection: () => tlsSocket,
+                maxSessionMemory: H2_MAX_SESSION_MEMORY_MB,
                 settings: {
                     enablePush: false,
+                    initialWindowSize: DEFAULT_H2_INITIAL_WINDOW_BYTES,
                 },
             });
+            if (typeof session.setLocalWindowSize === 'function') {
+                session.setLocalWindowSize(DEFAULT_H2_INITIAL_WINDOW_BYTES);
+            }
         } catch (err) {
             failRequest(err);
             return;
@@ -570,6 +593,39 @@ export function sendH2Request({
                 pingIntervalTimer = null;
             }
 
+            const rawContentLength = responseHeaders.get('content-length');
+            const declaredContentLength = rawContentLength !== null && /^\d+$/.test(rawContentLength.trim())
+                ? Number(rawContentLength.trim())
+                : null;
+            let windowExpanded = false;
+            let deliveredBytes = 0;
+
+            const maybeExpandFlowControlWindow = () => {
+                if (windowExpanded || terminated || streamEndedCleanly || hasReceivedAllResponseFrames()) {
+                    return;
+                }
+                if (declaredContentLength !== null && declaredContentLength <= DEFAULT_H2_INITIAL_WINDOW_BYTES) {
+                    return;
+                }
+                if (!session || session.closed || session.destroyed) {
+                    return;
+                }
+                windowExpanded = true;
+                try {
+                    if (typeof session.settings === 'function') {
+                        session.settings({ initialWindowSize: DEFAULT_H2_STREAMING_WINDOW_BYTES });
+                    }
+                    if (typeof session.setLocalWindowSize === 'function') {
+                        session.setLocalWindowSize(DEFAULT_H2_STREAMING_WINDOW_BYTES);
+                    }
+                } catch (err) {
+                    const code = /** @type {any} */ (err)?.code;
+                    if (code !== 'ERR_HTTP2_INVALID_SESSION' && code !== 'ERR_HTTP2_GOAWAY_SESSION') {
+                        failRequest(err, { cancelStream: true });
+                    }
+                }
+            };
+
             const webBody = new ReadableStream({
                 start(controller) {
                     streamController = controller;
@@ -580,9 +636,13 @@ export function sendH2Request({
                         const bytes = Buffer.isBuffer(chunk)
                             ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
                             : (types.isUint8Array(chunk) ? chunk : new Uint8Array(Buffer.from(chunk)));
+                        deliveredBytes += bytes.byteLength;
+                        if (declaredContentLength === null && deliveredBytes >= H2_WINDOW_EXPAND_THRESHOLD_BYTES) {
+                            maybeExpandFlowControlWindow();
+                        }
                         try {
                             streamController.enqueue(bytes);
-                            if ((streamController.desiredSize ?? 1) <= 0) {
+                            if ((streamController.desiredSize ?? 0) <= -STREAM_BACKPRESSURE_HIGH_WATER_MARK_BYTES) {
                                 reqStream?.pause();
                                 if (pingIntervalTimer && !pingInFlight) {
                                     clearTimeout(pingIntervalTimer);
@@ -607,17 +667,44 @@ export function sendH2Request({
                     });
                 },
                 pull() {
-                    if (!terminated && reqStream && !reqStream.destroyed) {
-                        reqStream.resume();
-                        scheduleNextPing();
+                    if (terminated || !reqStream) {
+                        return;
                     }
+                    if (reqStream.destroyed) {
+                        if (hasReceivedAllResponseFrames() && streamController) {
+                            let chunk;
+                            while ((chunk = reqStream.read()) !== null) {
+                                const bytes = Buffer.isBuffer(chunk)
+                                    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                                    : (types.isUint8Array(chunk) ? chunk : new Uint8Array(Buffer.from(chunk)));
+                                try {
+                                    streamController.enqueue(bytes);
+                                } catch {
+                                    teardown({ cancelStream: true });
+                                    return;
+                                }
+                            }
+                            wireEndReceived = true;
+                            streamEndedCleanly = true;
+                            const ctrl = streamController;
+                            streamController = null;
+                            teardown();
+                            try { ctrl.close(); } catch { /* ignore */ }
+                        }
+                        return;
+                    }
+                    if (declaredContentLength !== null && declaredContentLength > DEFAULT_H2_INITIAL_WINDOW_BYTES) {
+                        maybeExpandFlowControlWindow();
+                    }
+                    reqStream.resume();
+                    scheduleNextPing();
                 },
                 cancel() {
                     streamEndedCleanly = true;
                     streamController = null;
                     teardown({ cancelStream: true });
                 },
-            });
+            }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
 
             resolve({
                 status,

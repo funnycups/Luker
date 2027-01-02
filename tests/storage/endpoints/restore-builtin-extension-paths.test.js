@@ -118,9 +118,12 @@ describe('restore path classifier: built-in extension paths', () => {
             await writeZip(zipPath, {
                 ...extensionEntries('public/scripts/extensions/third-party/', 'MyExt'),
                 ...extensionEntries('scripts/extensions/third-party/', 'OtherExt'),
+                ...extensionEntries('extensions/third-party/', 'DirectExt'),
+                ...extensionEntries('data/extensions/third-party/', 'WrappedExt'),
                 ...extensionEntries('third-party/', 'BareExt'),
                 ...extensionEntries('public/scripts/extensions/', 'translate'),
-                ...extensionEntries('extensions/', 'legit'),
+                ...extensionEntries('data/default-user/extensions/', 'legit'),
+                'data/default-user/extensions/legit/third-party/vendor.js': 'export const v = 1;\n',
             });
 
             const zipBytes = fs.readFileSync(zipPath);
@@ -138,6 +141,8 @@ describe('restore path classifier: built-in extension paths', () => {
             // Every global-extension archive shape lands in the global dir.
             expect(fs.existsSync(path.join(globalExtDir, 'MyExt', 'manifest.json'))).toBe(true);
             expect(fs.existsSync(path.join(globalExtDir, 'OtherExt', 'manifest.json'))).toBe(true);
+            expect(fs.existsSync(path.join(globalExtDir, 'DirectExt', 'manifest.json'))).toBe(true);
+            expect(fs.existsSync(path.join(globalExtDir, 'WrappedExt', 'manifest.json'))).toBe(true);
             expect(fs.existsSync(path.join(globalExtDir, 'BareExt', 'manifest.json'))).toBe(true);
 
             // The built-in source-tree path is still skipped, and the global
@@ -145,9 +150,32 @@ describe('restore path classifier: built-in extension paths', () => {
             expect(fs.existsSync(path.join(harness.dirs.extensions, 'translate'))).toBe(false);
             expect(fs.existsSync(path.join(harness.dirs.extensions, 'third-party'))).toBe(false);
             expect(fs.existsSync(path.join(harness.dirs.extensions, 'legit', 'manifest.json'))).toBe(true);
+            expect(fs.existsSync(path.join(harness.dirs.extensions, 'legit', 'third-party', 'vendor.js'))).toBe(true);
         } finally {
             setGlobalExtensionsDirectory(previousGlobalExtensions);
             fs.rmSync(globalExtDir, { recursive: true, force: true });
         }
+    });
+
+    test('global third-party archive paths are skipped rather than written into user extensions when globalExtensions is disabled', async () => {
+        const zipPath = path.join(harness.dataRoot, `global-ext-disabled-${randomBytes(4).toString('hex')}.zip`);
+        await writeZip(zipPath, {
+            ...extensionEntries('extensions/third-party/', 'DirectExt'),
+            ...extensionEntries('data/extensions/third-party/', 'WrappedExt'),
+            ...extensionEntries('data/default-user/extensions/', 'legit'),
+        });
+
+        const uploadId = await uploadArchiveToSession(harness.server, fs.readFileSync(zipPath), { handle: harness.handle });
+        const res = await request(harness.server)
+            .post('/api/users/restore-backup')
+            .send({
+                uploadId,
+                handle: harness.handle,
+                mode: 'merge',
+                selection: { ...FULL_SELECTION, extensions: true, globalExtensions: false },
+            });
+        expect(res.status).toBe(200);
+        expect(fs.existsSync(path.join(harness.dirs.extensions, 'third-party'))).toBe(false);
+        expect(fs.existsSync(path.join(harness.dirs.extensions, 'legit', 'manifest.json'))).toBe(true);
     });
 });

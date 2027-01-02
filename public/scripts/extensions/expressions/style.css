@@ -122,6 +122,7 @@ img.expression.default {
     text-align: center;
     font-weight: 600;
     background-color: #000000a8;
+    color: #ffffff;
     width: 100%;
     height: 20%;
     display: flex;
@@ -170,11 +171,11 @@ img.expression.default {
 }
 
 #image_list .expression_list_item[data-expression-type="success"] .expression_list_title {
-    color: green;
+    color: #4ade80;
 }
 
 #image_list .expression_list_item[data-expression-type="additional"] .expression_list_title {
-    color: darkolivegreen;
+    color: #bef264;
 }
 #image_list .expression_list_item[data-expression-type="additional"] .expression_list_title::before {
     content: '➕';
@@ -183,11 +184,11 @@ img.expression.default {
     left: -9px;
     font-size: 14px;
     color: transparent;
-    text-shadow: 0 0 0 darkolivegreen;
+    text-shadow: 0 0 0 #bef264;
 }
 
 #image_list .expression_list_item[data-expression-type="failure"] .expression_list_title {
-    color: red;
+    color: #f87171;
 }
 
 .expression_settings label {

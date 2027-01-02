@@ -252,7 +252,16 @@ export function createPerformanceWatchdog(deps = {}) {
         }
     }
 
+    const getAlertEligibleSince = () => (appReadyAt === null ? Infinity : appReadyAt + PERF_THRESHOLDS.STARTUP_GRACE_MS);
+
     function buildFrozenAlertSnapshot(alert) {
+        const eligibleSince = getAlertEligibleSince();
+        const rawLongFrames = typeof longFrameObserver.getRecentLongFrames === 'function'
+            ? longFrameObserver.getRecentLongFrames()
+            : [];
+        const longFrames = FRONTEND_ALERT_KINDS.has(alert.kind) && Number.isFinite(eligibleSince)
+            ? rawLongFrames.filter((frame) => !Number.isFinite(frame?.startTime) || frame.startTime >= eligibleSince)
+            : rawLongFrames;
         return {
             capturedAt: alert.triggeredAt || new Date().toISOString(),
             trigger: {
@@ -266,9 +275,7 @@ export function createPerformanceWatchdog(deps = {}) {
                 ...(Number.isFinite(alert.singleBlockingMs) ? { singleBlockingMs: alert.singleBlockingMs } : {}),
             },
             alert: { ...alert },
-            longFrames: typeof longFrameObserver.getRecentLongFrames === 'function'
-                ? longFrameObserver.getRecentLongFrames()
-                : [],
+            longFrames,
             eventHotspots: typeof eventTracker.getHotspots === 'function'
                 ? eventTracker.getHotspots()
                 : [],
@@ -297,7 +304,11 @@ export function createPerformanceWatchdog(deps = {}) {
             const currentNow = now();
             const isFrontendAlert = FRONTEND_ALERT_KINDS.has(kind);
             if (isFrontendAlert) {
-                if (appReadyAt === null || (currentNow - appReadyAt) < PERF_THRESHOLDS.STARTUP_GRACE_MS) {
+                const eligibleSince = getAlertEligibleSince();
+                const sampleStart = Number.isFinite(rawAlert.entry?.startTime)
+                    ? rawAlert.entry.startTime
+                    : (Number.isFinite(rawAlert.startAt) ? rawAlert.startAt : currentNow);
+                if (currentNow < eligibleSince || sampleStart < eligibleSince) {
                     return;
                 }
                 if (rawAlert.suspectKey && alertedSuspectKeys.has(rawAlert.suspectKey)) {
@@ -356,6 +367,7 @@ export function createPerformanceWatchdog(deps = {}) {
 
     const eventTracker = deps.eventTracker ?? createEventAttributionTracker({
         now,
+        getAlertEligibleSince,
         onAlert: handleAlert,
     });
     const domProbe = deps.domProbe ?? createDomProbe({
@@ -365,6 +377,7 @@ export function createPerformanceWatchdog(deps = {}) {
     const longFrameObserver = deps.longFrameObserver ?? createLongFrameObserver({
         PerformanceObserverCtor: deps.PerformanceObserverCtor,
         getRecentEvents: (windowMs) => eventTracker.getRecentBusinessEvents(windowMs),
+        getAlertEligibleSince,
         now,
         onAlert: handleAlert,
     });

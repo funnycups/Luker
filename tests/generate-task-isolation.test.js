@@ -271,7 +271,7 @@ describe('real isolated task transport', () => {
         }).toMatchObject({ status: 'completed', persisted: true });
         const messages = readFileSync(ordinaryPath, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
         expect(messages.filter(message => message.is_user === false))
-            .toEqual([expect.objectContaining({ mes: recovered.text, extra: expect.objectContaining({ luker_server_persisted: true }) })]);
+            .toEqual([expect.objectContaining({ mes: recovered.text, extra: expect.objectContaining({ luker_pending_client_finalize: true }) })]);
         expect(existsSync(privatePath)).toBe(false);
         const status = await post('/api/backends/chat-completions/jobs/status', { id: privateId }, owner.headers);
         expect(await status.json()).toMatchObject({ status: 'completed', persisted: false });

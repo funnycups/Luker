@@ -130,7 +130,7 @@ function createHost() {
             },
             applyPostGenerationText: (text) => text,
             resolveAssistantTokenCount: async () => 0,
-            extractMessageById: () => {},
+            finalizeAssistantMessageCore: () => ({ mutated: false, reasoningParsed: false }),
             redrawMessageBubble: () => {},
             hideSwipeButtons: () => {},
             showSwipeButtons: () => {},

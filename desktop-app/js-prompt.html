@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Luker</title>
+<style>
+    :root {
+        color-scheme: dark;
+    }
+    * {
+        box-sizing: border-box;
+    }
+    html, body {
+        height: 100%;
+        margin: 0;
+    }
+    body {
+        display: flex;
+        flex-direction: column;
+        padding: 18px 20px;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #1c1f24;
+        color: #cfd6e4;
+        font-size: 13px;
+    }
+    .hint {
+        margin: 0 0 6px;
+        color: #8b93a7;
+        font-size: 12px;
+        word-break: break-all;
+        flex-shrink: 0;
+    }
+    #message {
+        margin: 0 0 12px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow-y: auto;
+        flex: 1;
+        min-height: 0;
+    }
+    input {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid #2d333d;
+        border-radius: 8px;
+        background: #232830;
+        color: #cfd6e4;
+        font-size: 13px;
+        outline: none;
+        flex-shrink: 0;
+    }
+    input:focus {
+        border-color: #4aa3ff;
+    }
+    .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 16px;
+        flex-shrink: 0;
+    }
+    button {
+        padding: 7px 14px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: #8b93a7;
+        font-size: 13px;
+        cursor: pointer;
+    }
+    button.primary {
+        background: #4aa3ff;
+        color: #ffffff;
+    }
+    button:hover {
+        filter: brightness(1.1);
+    }
+</style>
+</head>
+<body>
+    <p id="origin" class="hint" hidden></p>
+    <p id="message"></p>
+    <input id="value" type="text" autocomplete="off" spellcheck="false">
+    <div class="actions">
+        <button id="cancel" type="button"></button>
+        <button id="ok" type="button" class="primary"></button>
+    </div>
+    <script>
+        const api = window.lukerJsPrompt;
+        const byId = (id) => document.getElementById(id);
+        let settled = false;
+
+        function submit() {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            api.submit(byId('value').value);
+        }
+
+        function cancel() {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            api.cancel();
+        }
+
+        api.onContext((context) => {
+            const strings = context.strings || {};
+            document.title = strings.title || 'Luker';
+            const originText = context.originText || '';
+            byId('origin').textContent = originText;
+            byId('origin').hidden = !originText;
+            const messageText = context.message || '';
+            byId('message').textContent = messageText;
+            byId('cancel').textContent = strings.cancel || 'Cancel';
+            byId('ok').textContent = strings.ok || 'OK';
+            const input = byId('value');
+            input.value = context.defaultValue || '';
+            document.body.dataset.ready = 'true';
+            input.focus();
+            input.select();
+        });
+
+        let pendingKeyAction = null;
+
+        byId('ok').addEventListener('click', submit);
+        byId('cancel').addEventListener('click', cancel);
+        byId('value').addEventListener('keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229 || event.repeat) {
+                pendingKeyAction = null;
+                return;
+            }
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                pendingKeyAction = 'submit';
+            }
+        });
+        byId('value').addEventListener('keyup', (event) => {
+            if (pendingKeyAction === 'submit' && event.key === 'Enter') {
+                pendingKeyAction = null;
+                event.preventDefault();
+                submit();
+            }
+        });
+        window.addEventListener('keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229 || event.repeat) {
+                if (pendingKeyAction === 'cancel') {
+                    pendingKeyAction = null;
+                }
+                return;
+            }
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                pendingKeyAction = 'cancel';
+            }
+        });
+        window.addEventListener('keyup', (event) => {
+            if (pendingKeyAction === 'cancel' && event.key === 'Escape') {
+                pendingKeyAction = null;
+                event.preventDefault();
+                cancel();
+            }
+        });
+        window.addEventListener('blur', () => {
+            pendingKeyAction = null;
+        });
+    </script>
+</body>
+</html>

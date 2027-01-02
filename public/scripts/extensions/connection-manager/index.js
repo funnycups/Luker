@@ -885,7 +885,6 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                         }
                     }
                     $('#openai_base_url').val(value);
-                    setElementVisible(document.querySelectorAll('.reverse_proxy_warning'), oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
                     updateReverseProxyConflictWarning();
                     continue;
                 }

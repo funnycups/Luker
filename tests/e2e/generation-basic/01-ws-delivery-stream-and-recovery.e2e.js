@@ -439,7 +439,8 @@ async function startRecoveryStreamAndCloseTab(browser, server, { runBeforeUnload
     await pageA.waitForFunction(() => {
         const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
         for (const b of bubbles) {
-            if ((b.querySelector('.mes_text')?.innerText || '').includes('chunk01')) return true;
+            const text = `${b.querySelector('.mes_reasoning')?.textContent || ''} ${b.querySelector('.mes_text')?.textContent || ''}`;
+            if (text.includes('chunk01')) return true;
         }
         return false;
     }, { timeout: 20_000 });
@@ -486,7 +487,7 @@ test.describe('generation-basic: close-tab, beforeunload, and completion-event r
 
             expect(asstLine, `server-side auto-persist must write the assistant turn; lines=${JSON.stringify(lastLines.map(l => ({ is_user: l.is_user, mes: String(l.mes || '').slice(0, 60) })))}`).toBeTruthy();
             expect(asstLine.mes, 'persisted mes must equal the full streamed reply verbatim').toBe(RECOVERY_SCRIPTED_REPLY);
-            expect(asstLine.extra?.luker_server_persisted, 'assistant turn must carry the server-persisted marker').toBe(true);
+            expect(asstLine.extra?.luker_pending_client_finalize, 'assistant turn must carry the pending-client-finalize marker').toBe(true);
             expect(asstLine.is_user).toBe(false);
         } finally {
             await mock.stop();
@@ -698,6 +699,160 @@ test.describe('generation-basic: close-tab, beforeunload, and completion-event r
                 const rendered = await pageB.locator(`.mes[mesid="${replyId}"] .mes_text`).first().innerText({ timeout: 10_000 });
                 expect(rendered).toContain('chunk20');
                 expect(rendered).not.toContain('{{setvar');
+            } finally {
+                await contextB.close();
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('delayed chat open after server auto-persist parses custom reasoning, extracts macros, clears pending flag, and fires events once', async ({ resources, browser }) => {
+        test.setTimeout(90_000);
+        const delayedReasoning = `${RECOVERY_CHUNKS.slice(0, 12).join(' ')} Charting the hidden shoal while client is away.`;
+        const delayedBody = 'Safe channel opens at dawn.';
+        const delayedReply = ` <thought>${delayedReasoning}</thought> ${delayedBody}{{setvar::channel_status::open}}`;
+        const { server, mock } = await bootGenerationScenario(resources, {
+            scenarioId: 'delayed-client-finalize',
+            mockOptions: {
+                scriptedReplies: [delayedReply],
+                streamChunkDelayMs: 300,
+            },
+        });
+        try {
+            const settingsPath = resolve(server.dataRoot, 'default-user/settings.json');
+            const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+            settings.power_user = settings.power_user || {};
+            settings.power_user.reasoning = {
+                ...(settings.power_user.reasoning || {}),
+                name: 'Custom Thought',
+                prefix: '<thought>',
+                suffix: '</thought>',
+                separator: '\n',
+                auto_parse: true,
+            };
+            writeFileSync(settingsPath, JSON.stringify(settings, null, 4));
+
+            const { chatPath, persistTarget } = await startRecoveryStreamAndCloseTab(browser, server);
+
+            // Wait until the server auto-persists the raw reply with luker_pending_client_finalize: true
+            // and the job leaves the active list (simulating a user returning after the grace window).
+            let rawPersistedLine = null;
+            const persistDeadline = Date.now() + 45_000;
+            while (Date.now() < persistDeadline) {
+                try {
+                    const lines = readFileSync(chatPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+                    rawPersistedLine = lines.find(o => !o.is_user && String(o.mes || '').includes('Safe channel opens at dawn.'));
+                    if (rawPersistedLine) break;
+                } catch { /* file not flushed yet */ }
+                await new Promise(r => setTimeout(r, 400));
+            }
+            expect(rawPersistedLine, 'server auto-persist must write raw reply to chat.jsonl').toBeTruthy();
+            expect(rawPersistedLine.extra?.luker_pending_client_finalize).toBe(true);
+            expect(rawPersistedLine.mes).toBe(delayedReply);
+
+            const contextB = await browser.newContext();
+            const pageB = await contextB.newPage();
+            try {
+                await awaitMainUI(pageB, server.baseURL);
+
+                // Verify the server job is no longer in /api/generation/active before opening the chat.
+                const activeCheck = await pageB.evaluate(async ({ avatar_url, file_name }) => {
+                    const qs = new URLSearchParams({ avatar_url, file_name }).toString();
+                    const resp = await fetch(`/api/generation/active?${qs}`, { credentials: 'same-origin' });
+                    return await resp.json();
+                }, persistTarget);
+                expect(activeCheck.jobs).toEqual([]);
+
+                // Register read-only event observers before selecting Seraphina.
+                await pageB.evaluate(() => {
+                    const ctx = window.Luker.getContext();
+                    window.__delayedEvents = [];
+                    const record = (name) => (...args) => {
+                        window.__delayedEvents.push({ name, args: JSON.parse(JSON.stringify(args)) });
+                    };
+                    ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED, record('generation_ended'));
+                    ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, record('message_received'));
+                    ctx.eventSource.on(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, record('character_message_rendered'));
+                });
+
+                await selectCharacterByName(pageB, 'Seraphina');
+
+                await pageB.waitForFunction(() => {
+                    const evts = window.__delayedEvents || [];
+                    return evts.some(e => e.name === 'character_message_rendered');
+                }, null, { timeout: 20_000 });
+
+                const replyId = await pageB.evaluate(() => window.Luker.getContext().chat.length - 1);
+                await pageB.locator(`.mes[mesid="${replyId}"] .mes_reasoning_header`).click();
+
+                const finalized = await pageB.evaluate((id) => {
+                    const ctx = window.Luker.getContext();
+                    const msg = ctx.chat[id];
+                    const bubble = document.querySelector(`.mes[mesid="${id}"]`);
+                    return {
+                        events: window.__delayedEvents,
+                        replyId: id,
+                        chatLength: ctx.chat.length,
+                        mes: msg?.mes,
+                        reasoning: msg?.extra?.reasoning,
+                        pendingFlag: msg?.extra?.luker_pending_client_finalize,
+                        varOps: msg?.extra?.var_ops || null,
+                        variables: ctx.chatMetadata?.variables || {},
+                        domText: bubble?.querySelector('.mes_text')?.innerText || '',
+                        domReasoning: bubble?.querySelector('.mes_reasoning')?.innerText || '',
+                    };
+                }, replyId);
+
+                const idxGen = finalized.events.findIndex(e => e.name === 'generation_ended');
+                const idxMsg = finalized.events.findIndex(e => e.name === 'message_received');
+                const idxChar = finalized.events.findIndex(e => e.name === 'character_message_rendered');
+                expect(idxGen).toBeGreaterThanOrEqual(0);
+                expect(idxGen).toBeLessThan(idxMsg);
+                expect(idxMsg).toBeLessThan(idxChar);
+                expect(finalized.events.filter(e => e.name === 'message_received')).toHaveLength(1);
+
+                expect(finalized.mes).toBe(delayedBody);
+                expect(finalized.reasoning).toBe(delayedReasoning);
+                expect(finalized.pendingFlag).toBeUndefined();
+                expect(finalized.variables.channel_status).toBe('open');
+                expect(finalized.varOps?.some(op => op.op === 'setvar' && op.key === 'channel_status' && op.value === 'open')).toBe(true);
+                expect(finalized.domText).toContain(delayedBody);
+                expect(finalized.domText).not.toContain('<thought>');
+                expect(finalized.domText).not.toContain('{{setvar');
+                expect(finalized.domReasoning).toContain('Charting the hidden shoal while client is away.');
+
+                // Verify the finalized clean state was written back to disk without the pending flag.
+                const diskLinesAfter = readFileSync(chatPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+                const diskFinal = diskLinesAfter.at(-1);
+                expect(diskFinal.mes).toBe(delayedBody);
+                expect(diskFinal.extra?.reasoning).toBe(delayedReasoning);
+                expect(diskFinal.extra?.luker_pending_client_finalize).toBeUndefined();
+                expect(diskFinal.extra?.var_ops?.some(op => op.op === 'setvar' && op.key === 'channel_status' && op.value === 'open')).toBe(true);
+
+                // Reopening the chat in a fresh tab must NOT re-emit delayed finalization events.
+                const contextC = await browser.newContext();
+                const pageC = await contextC.newPage();
+                try {
+                    await awaitMainUI(pageC, server.baseURL);
+                    await pageC.evaluate(() => {
+                        const ctx = window.Luker.getContext();
+                        window.__reopenEvents = [];
+                        ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, (...args) => {
+                            window.__reopenEvents.push(args);
+                        });
+                    });
+                    await selectCharacterByName(pageC, 'Seraphina');
+                    await pageC.waitForFunction(() => {
+                        const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
+                        return Array.from(bubbles).some(b => (b.querySelector('.mes_text')?.innerText || '').includes('Safe channel opens at dawn.'));
+                    }, null, { timeout: 15_000 });
+                    await pageC.waitForTimeout(1000);
+                    const reopenEvents = await pageC.evaluate(() => window.__reopenEvents);
+                    expect(reopenEvents).toEqual([]);
+                } finally {
+                    await contextC.close();
+                }
             } finally {
                 await contextB.close();
             }

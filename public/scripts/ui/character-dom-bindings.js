@@ -4,6 +4,7 @@ import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
 import { t } from '../i18n.js';
 import { escapeHtml } from '../lib/html-escape.js';
+import { syncTopSettingsHolderElevation } from '../lib/nav-panel-layout.js';
 import {
     characters,
     create_save,
@@ -83,6 +84,7 @@ export function createCharacterDomBindings(host) {
             if (!is_advanced_char_open) {
                 is_advanced_char_open = true;
                 $('#character_popup').css({ 'display': 'flex', 'opacity': 0.0 }).addClass('open');
+                syncTopSettingsHolderElevation();
                 $('#character_popup').transition({
                     opacity: 1.0,
                     duration: animation_duration,
@@ -91,11 +93,14 @@ export function createCharacterDomBindings(host) {
             } else {
                 is_advanced_char_open = false;
                 $('#character_popup').css('display', 'none').removeClass('open');
+                syncTopSettingsHolderElevation();
             }
         });
 
         $('#character_cross').on('click', function () {
             is_advanced_char_open = false;
+            $('#character_popup').removeClass('open');
+            syncTopSettingsHolderElevation();
             const animationDuration = animation_duration;
             $('#character_popup').transition({
                 opacity: 0,
@@ -107,7 +112,8 @@ export function createCharacterDomBindings(host) {
 
         $('#character_popup_ok').on('click', function () {
             is_advanced_char_open = false;
-            $('#character_popup').css('display', 'none');
+            $('#character_popup').css('display', 'none').removeClass('open');
+            syncTopSettingsHolderElevation();
         });
 
         $('#add_avatar_button').on('change', function () {

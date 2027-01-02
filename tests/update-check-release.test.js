@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import http from 'node:http';
 
+import { compareSemver } from '../src/semver.js';
 import {
     fetchLatestApkReleaseInfo,
     fetchLatestRelease,
@@ -120,6 +121,9 @@ describe('release lookup', () => {
         stub.setResponse(200, [
             releasePayload('2.8.0'),
             releasePayload('2.9.0-beta.2'),
+            releasePayload('2.9.0-beta10'),
+            releasePayload('2.9.0-beta2'),
+            releasePayload('2.9.0-RC.1'),
             releasePayload('2.9.0-rc.1'),
         ]);
 
@@ -128,6 +132,9 @@ describe('release lookup', () => {
         const expectedPath = `/repos/${repository.owner}/${repository.repo}/releases?per_page=100`;
         expect(stub.requests).toContain(expectedPath);
         expect(release.tagName).toBe('2.9.0-rc.1');
+        expect(compareSemver('2.9.0-RC.1', '2.9.0-rc.1')).toBe(-1);
+        expect(compareSemver('2.9.0-beta10', '2.9.0-beta2')).toBe(-1);
+        expect(compareSemver('2.9.0-beta.2', '2.9.0-beta.10')).toBe(-1);
     });
 
     test('ignores draft releases when pre-releases are included', async () => {

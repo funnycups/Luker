@@ -1,6 +1,6 @@
 {
     "name": "@funnycups/luker-cli",
-    "version": "2.11.0-rc.2",
+    "version": "2.11.0-rc.3",
     "description": "Lightweight CLI and stdio MCP server for Luker",
     "type": "module",
     "license": "AGPL-3.0",

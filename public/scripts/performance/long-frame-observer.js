@@ -98,6 +98,7 @@ function resolveSuspectSource(record) {
  * @param {{
  *   PerformanceObserverCtor?: typeof PerformanceObserver | null,
  *   getRecentEvents?: (windowMs: number) => Array<object>,
+ *   getAlertEligibleSince?: () => number,
  *   now?: () => number,
  *   onAlert?: (alert: object) => void,
  * }} [options]
@@ -107,6 +108,9 @@ export function createLongFrameObserver(options = {}) {
         ? options.PerformanceObserverCtor
         : (typeof globalThis.PerformanceObserver === 'function' ? globalThis.PerformanceObserver : null);
     const getRecentEvents = typeof options.getRecentEvents === 'function' ? options.getRecentEvents : null;
+    const getAlertEligibleSince = typeof options.getAlertEligibleSince === 'function'
+        ? options.getAlertEligibleSince
+        : null;
     const now = typeof options.now === 'function' ? options.now : defaultNow;
     const onAlert = typeof options.onAlert === 'function' ? options.onAlert : null;
 
@@ -204,14 +208,26 @@ export function createLongFrameObserver(options = {}) {
                 continue;
             }
 
+            const eligibleSince = getAlertEligibleSince ? getAlertEligibleSince() : 0;
+            const postGraceActive = Number.isFinite(eligibleSince) && currentNow >= eligibleSince;
+            if (postGraceActive && record.startTime < eligibleSince) {
+                continue;
+            }
+
             let windowBlockingMs = 0;
+            let eligibleFrameCount = 0;
             for (let i = 0; i < recentLongFrames.length; i += 1) {
-                windowBlockingMs += recentLongFrames[i].blockingMs;
+                const candidate = recentLongFrames[i];
+                if (postGraceActive && candidate.startTime < eligibleSince) {
+                    continue;
+                }
+                windowBlockingMs += candidate.blockingMs;
+                eligibleFrameCount += 1;
             }
 
             const singleFrameTriggered = record.blockingMs >= PERF_THRESHOLDS.LOAF_SINGLE_FRAME_ALERT_MS
                 || record.durationMs >= PERF_THRESHOLDS.LOAF_SINGLE_FRAME_ALERT_MS;
-            const windowTriggered = recentLongFrames.length >= PERF_THRESHOLDS.LOAF_MIN_COUNT
+            const windowTriggered = eligibleFrameCount >= PERF_THRESHOLDS.LOAF_MIN_COUNT
                 && windowBlockingMs >= PERF_THRESHOLDS.LOAF_BLOCKING_ALERT_MS;
 
             if (!singleFrameTriggered && !windowTriggered) {
@@ -222,7 +238,7 @@ export function createLongFrameObserver(options = {}) {
             const triggerRule = singleFrameTriggered ? 'single_frame' : 'sliding_window';
             const singleMsRounded = Math.round(record.durationMs);
             const windowMsRounded = Math.round(windowBlockingMs);
-            const frameCount = recentLongFrames.length;
+            const frameCount = eligibleFrameCount;
             const windowSec = Math.round(PERF_THRESHOLDS.LOAF_WINDOW_MS / 1000);
             const summary = singleFrameTriggered
                 ? t`Main thread blocked for ${singleMsRounded} ms in a single frame (${suspectSource})`
@@ -233,7 +249,7 @@ export function createLongFrameObserver(options = {}) {
                 triggerRule,
                 suspectKey: `long_frame|${suspectSource}`,
                 apiMode,
-                frameCount: recentLongFrames.length,
+                frameCount,
                 windowBlockingMs,
                 singleFrameMs: record.durationMs,
                 singleBlockingMs: record.blockingMs,

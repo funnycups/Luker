@@ -1056,7 +1056,7 @@ export function createMessageRenderer(host) {
             task.rafId = globalThis.requestAnimationFrame(callback);
         };
 
-        const runBatch = () => {
+        const runBatch = async () => {
             task.rafId = null;
             if (!isTaskValid()) {
                 if (activeProgressiveRender === task) {
@@ -1112,6 +1112,22 @@ export function createMessageRenderer(host) {
                 task.cursorEnd = cursorEnd;
 
                 host.applyCharacterTagsToMessageDivs({ mesIds: host.lodash.range(batch.batchStart, batch.batchEnd, 1) });
+                if (batch.done) {
+                    host.refreshSwipeButtons(false, false);
+                    host.applyStylePins();
+                    host.updateEditArrowClasses();
+                }
+
+                // Notify listeners before measuring afterScrollHeight so extensions that
+                // render or collapse newly prepended blocks settle their DOM before layout
+                // and scrollTop compensation run.
+                await eventSource.emit(event_types.MORE_MESSAGES_LOADED);
+                if (!isTaskValid()) {
+                    if (activeProgressiveRender === task) {
+                        cancelProgressiveRender();
+                    }
+                    return;
+                }
 
                 const powerUser = host.getPowerUser();
                 const scrollToMessageTop = shouldAutoScrollToNewMessageTop(powerUser);
@@ -1140,9 +1156,11 @@ export function createMessageRenderer(host) {
                 if (activeProgressiveRender === task) {
                     activeProgressiveRender = null;
                 }
-                host.refreshSwipeButtons(false, false);
-                host.applyStylePins();
-                host.updateEditArrowClasses();
+                if (batch.items.length === 0) {
+                    host.refreshSwipeButtons(false, false);
+                    host.applyStylePins();
+                    host.updateEditArrowClasses();
+                }
                 console.info(`Rendered remaining ${rangeEnd - rangeStart} earlier messages in ${((performance.now() - startedAt) / 1000).toFixed(3)} seconds.`);
                 return;
             }

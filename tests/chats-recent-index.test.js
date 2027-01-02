@@ -126,6 +126,15 @@ describe('recent-chat index with { handle, directories } owner', () => {
         await chatRepo.save(
             handle,
             '',
+            'grp-active-only',
+            { user_name: 'User', character_name: 'unused', chat_metadata: {} },
+            [{ name: 'Bob', is_user: false, is_system: false, mes: 'Active chat via chat_id', send_date: '2026-01-02T11:00:00.000Z' }],
+            undefined,
+            { isGroup: true, groupId: 'grp-active-only' },
+        );
+        await chatRepo.save(
+            handle,
+            '',
             'orphan-grp-chat',
             { user_name: 'User', character_name: 'unused', chat_metadata: {} },
             [{ name: 'Carol', is_user: false, is_system: false, mes: 'Orphan group chat', send_date: '2026-01-03T10:00:00.000Z' }],
@@ -135,18 +144,25 @@ describe('recent-chat index with { handle, directories } owner', () => {
         await groupRepo.save(handle, 'group-uuid-1', {
             id: 'group-uuid-1',
             name: 'Party',
+            chats: ['grp-chat-1.jsonl'],
+            chat_id: 'grp-active-only',
+        });
+        await groupRepo.save(handle, 'group-uuid-2', {
+            id: 'group-uuid-2',
+            name: 'Later Duplicate Owner',
             chats: ['grp-chat-1'],
         });
 
         const charFilePath = path.resolve(path.join(directories.chats, 'Alice', 'chat-1.jsonl'));
         const groupFilePath = path.resolve(path.join(directories.groupChats, 'grp-chat-1.jsonl'));
+        const activeGroupFilePath = path.resolve(path.join(directories.groupChats, 'grp-active-only.jsonl'));
         const orphanGroupFilePath = path.resolve(path.join(directories.groupChats, 'orphan-grp-chat.jsonl'));
 
         expect(await getReadyRecentChatIndexEntry(owner, charFilePath)).toBeNull();
 
         const entries = await ensureRecentChatIndex(owner);
 
-        expect(entries.size).toBe(3);
+        expect(entries.size).toBe(4);
 
         const charEntry = entries.get(charFilePath);
         expect(charEntry).toMatchObject({
@@ -166,6 +182,11 @@ describe('recent-chat index with { handle, directories } owner', () => {
             file_name: 'grp-chat-1.jsonl',
             chat_items: 1,
             mes: 'Hello from Group',
+            group: 'group-uuid-1',
+        });
+
+        expect(entries.get(activeGroupFilePath)).toMatchObject({
+            file_id: 'grp-active-only',
             group: 'group-uuid-1',
         });
 

@@ -529,6 +529,31 @@
     color: #f0ad4e;
 }
 
+html[data-theme-luminance="light"] .macroBrowser .macro-source.isExtension.isThirdParty,
+html[data-theme-luminance="light"] .macro-details .macro-arg-required,
+html[data-theme-luminance="light"] .autoComplete > .item.macro-ac-item > .macro-source.isThirdParty,
+html[data-theme-luminance="light"] .macro-ac-warning,
+html[data-theme-luminance="light"] .macro-ac-optional-badge-small {
+    color: #b45309;
+}
+
+html[data-theme-luminance="light"] .macro-ac-warning {
+    border-left-color: #b45309;
+}
+
+html[data-theme-luminance="light"] .macroBrowser .macro-source.isExtension.isCore,
+html[data-theme-luminance="light"] .macro-ac-scoped-info {
+    color: #0369a1;
+}
+
+html[data-theme-luminance="light"] .macro-ac-scoped-info {
+    border-left-color: #0369a1;
+}
+
+html[data-theme-luminance="light"] .macroBrowser .macro-source.isCore:not(.isExtension) {
+    color: #15803d;
+}
+
 /* Closing tag autocomplete option */
 .autoComplete > .item.macro-closing-tag-item > .type {
     color: var(--ac-color-matchedText, var(--SmartThemeBorderColor));

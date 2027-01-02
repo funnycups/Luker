@@ -49,24 +49,39 @@ async function grouped(browser) {
     await manual(a); await manual(c);
     for (const device of [a, b, c]) expect(readUserFile(device.server, REL)).toContain('B originated this LAN to S3 book');
     await edit(a, 'A retained live choice'); await edit(b, 'B divergent LAN choice'); await edit(c, 'C divergent S3 choice');
-    await openLanSyncPanel(b.page); expect(await clickSyncNow(b.page, 'LAN A')).toBe('warning');
-    await waitForBackgroundSync(a.page);
+    // Sync Cloud first and LAN second so lanId holds the newer grouped conflict
+    // record (entry.backendId === lanId). That way corrupting cloudId tests an
+    // unreadable non-source grouped backend regardless of whether stale is true.
     await manual(c);
     await closeAllPopups(a.page); await openLanSyncPanel(a.page);
     expect(await clickSyncNow(a.page, 'Cloud')).toBe('warning');
-    await waitForSyncPopup(a.page);
+    await closeAllPopups(a.page);
+    const lanSyncSince = Date.now();
+    await openLanSyncPanel(b.page); expect(await clickSyncNow(b.page, 'LAN A')).toBe('warning');
+    await waitForBackgroundSync(a.page, { since: lanSyncSince });
     const entries = Object.entries(registryOf(a.server).backends);
     const lanId = entries.find(([, entry]) => entry.kind === 'lan')[0], cloudId = entries.find(([, entry]) => entry.kind === 's3')[0];
+    await expect.poll(async () => {
+        const current = await status(a.page);
+        return current.ok && current.conflicts.length === 1 && current.conflicts[0].backends.length === 2;
+    }, { timeout: 30_000 }).toBe(true);
+    await waitForStatusChecks(a.page, await checks(a.page) + 1);
+    await waitForSyncPopup(a.page);
     const pending = await status(a.page);
     expect(pending.ok).toBe(true);
     expect(pending.conflicts).toHaveLength(1);
-    expect(pending.conflicts[0]).toMatchObject({ path: REL, backends: expect.arrayContaining([lanId, cloudId]) });
+    expect(pending.conflicts[0]).toMatchObject({ path: REL, backendId: lanId, backends: expect.arrayContaining([lanId, cloudId]) });
     expect(Object.keys(pending.conflicts[0].recordVersions).sort()).toEqual([lanId, cloudId].sort());
     await expect(row(a.page)).toHaveCount(1);
     return { a, b, c, lanId, cloudId, pending };
 }
 
-const pickGroupedChoice = conflict => (conflict.stale ? 'current' : 'ours');
+const pickGroupedChoice = conflict => (
+    conflict.stale ? 'current'
+        : conflict.current === conflict.ours ? 'ours'
+            : conflict.current === conflict.theirs ? 'theirs'
+                : 'current'
+);
 const selectedOidFor = (entry, choice) => (choice === 'current' ? entry.current : entry[choice]);
 
 test('one readable grouped DOM choice commits matching records on LAN and S3 and reaches both peers', async ({ browser }) => {

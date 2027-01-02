@@ -98,8 +98,8 @@
     margin-bottom: 10px;
     padding: 18px;
     font-weight: bold;
-    border-top: 1px solid #e1e1e1; /* Grey line */
-    border-bottom: 1px solid #e1e1e1; /* Grey line */
+    border-top: 1px solid var(--SmartThemeBorderColor);
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
     text-align: center;
 }
 
@@ -126,7 +126,11 @@
 }
 
 #at-status_info {
-    color: lightgreen;
+    color: #4ade80;
+}
+
+html[data-theme-luminance="light"] #at-status_info {
+    color: #15803d;
 }
 
 .tts_q_play {

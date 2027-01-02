@@ -432,7 +432,7 @@ describe('src/chats/importers.js', () => {
         ]);
         expect(cai[1].body[0].name).toBe('Alice');
 
-        const kobold = parseCharacterJsonImport('IgnoredU', 'IgnoredC', {
+        const kobold = parseCharacterJsonImport('User', 'Alice', {
             savedsettings: { chatname: 'Hero', chatopponent: 'Guide||$||meta' },
             prompt: '{{[INPUT]}} opening',
             actions: ['{{[OUTPUT]}} response'],
@@ -442,6 +442,18 @@ describe('src/chats/importers.js', () => {
             { name: 'Hero', is_user: true, mes: 'opening' },
             { name: 'Guide', is_user: false, mes: 'response' },
         ]);
+        for (const [savedsettings, expected] of [
+            [{ chatname: 'Hero' }, ['Hero', 'Alice']],
+            [{ chatname: null, chatopponent: 'Guide||$||meta' }, ['User', 'Guide']],
+            [{ chatname: '  ', chatopponent: '||$||meta' }, ['User', 'Alice']],
+        ]) {
+            const [fallbackChat] = parseCharacterJsonImport('User', 'Alice', {
+                savedsettings,
+                prompt: '{{[INPUT]}} opening',
+                actions: ['{{[OUTPUT]}} response'],
+            });
+            expect(fallbackChat.body.map(m => m.name)).toEqual(expected);
+        }
 
         const risu = parseCharacterJsonImport('User', 'Alice', {
             type: 'risuChat',
@@ -466,7 +478,7 @@ describe('src/chats/importers.js', () => {
         expect(unsupportedErr.status).toBe(400);
     });
 
-    test('parseCharacterJsonlImport flattens Chub chats and rejects invalid JSONL', () => {
+    test('parseCharacterJsonlImport flattens Chub chats, keeps headerless messages and rejects invalid JSONL', () => {
         const chubRaw = [
             JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: {} }),
             JSON.stringify({
@@ -482,6 +494,19 @@ describe('src/chats/importers.js', () => {
         expect(parsed.body).toHaveLength(1);
         expect(parsed.body[0].mes).toBe('flattened hello');
         expect(parsed.body[0].swipes).toEqual(['swipe 1', 'swipe 2']);
+
+        const reply = { name: 'User', is_user: true, mes: 'Hi' };
+        for (const [mes, text] of [['Welcome!', 'Welcome!'], ['', ''], [{ message: 'Hello' }, 'Hello'], [{ message: '' }, '']]) {
+            const first = { name: 'Alice', is_user: false, mes, swipes: [mes, { message: '' }] };
+            const headerless = parseCharacterJsonlImport('User', 'Alice', [first, reply].map(line => JSON.stringify(line)).join('\r\n'));
+            expect(headerless).toEqual({ header: createChatHeader({}), body: [{ ...first, mes: text, swipes: [text, ''] }, reply] });
+        }
+
+        const headerKeys = [{ chat_metadata: {} }, { user_name: 'User' }, { character_name: 'Alice' }];
+        for (const header of [{ name: 'Legacy' }, ...headerKeys, ...headerKeys.map(key => ({ ...key, name: 'Alice', mes: 'kept' }))]) {
+            const headered = parseCharacterJsonlImport('User', 'Alice', [header, reply].map(line => JSON.stringify(line)).join('\n'));
+            expect(headered).toEqual({ header, body: [reply] });
+        }
 
         for (const bad of ['', 'not-json', JSON.stringify({ unrelated: 1 })]) {
             const caught = captureThrownError(() => parseCharacterJsonlImport('User', 'Alice', bad));

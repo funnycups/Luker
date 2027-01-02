@@ -113,6 +113,7 @@ describe('ComfyUI generation', () => {
     test('skips output nodes without images', async () => {
         fetchMock
             .mockResolvedValueOnce({ ok: true, json: async () => ({ prompt_id: 'prompt-1' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({}) }) // history check on socket open
             .mockResolvedValueOnce({
                 ok: true,
                 json: async () => ({
@@ -136,6 +137,7 @@ describe('ComfyUI generation', () => {
     test('falls back to gifs when no output node has images', async () => {
         fetchMock
             .mockResolvedValueOnce({ ok: true, json: async () => ({ prompt_id: 'prompt-2' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({}) }) // history check on socket open
             .mockResolvedValueOnce({
                 ok: true,
                 json: async () => ({
@@ -159,6 +161,7 @@ describe('ComfyUI generation', () => {
     test('reports an error when no output has images or gifs', async () => {
         fetchMock
             .mockResolvedValueOnce({ ok: true, json: async () => ({ prompt_id: 'prompt-3' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({}) }) // history check on socket open
             .mockResolvedValueOnce({
                 ok: true,
                 json: async () => ({

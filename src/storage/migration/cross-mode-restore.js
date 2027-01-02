@@ -31,10 +31,7 @@ import { NamedDocRepo } from '../repositories/named-doc-repo.js';
 import { GroupRepo } from '../repositories/group-repo.js';
 import { StatsRepo } from '../repositories/stats-repo.js';
 import { ENGINE_DUMP_ENTRY, ENGINE_META_ENTRY, SCRATCH_HANDLE_PREFIX } from '../engine-backup-entries.js';
-import { hasGitMetadataSegment } from '../../util.js';
 import {
-    classifyExtensionGitPath,
-    hasNonCanonicalGitSegment,
     readStreamUtf8,
     sanitizeGitEntryContent,
 } from '../../git/safe-git-archive.js';
@@ -43,11 +40,10 @@ import { MigrationRunner } from './runner.js';
 import { snapshotUser, restoreFromSnapshot, removeSnapshot } from './backup.js';
 import { acquireMigrationLock, releaseMigrationLock, makeHolderId, startHeartbeat, stopHeartbeat } from './lock.js';
 import { materializeTransientSource } from './transient-source.js';
+import { buildFsTreeRestorePlan } from './archive-paths.js';
 import {
     ENGINE_CATEGORY_KEYS,
     FS_TREE_CATEGORIES,
-    classifyBackupDirEntry,
-    classifySkillDirEntry,
     selectionToEngineCategories,
     normalizeEngineCategories,
     intersectEngineCategories,
@@ -468,30 +464,32 @@ async function clearFilteredDirectoryEntries(rootDir, match) {
     await walk(rootDir, '');
 }
 
-async function clearFsTreeTargets(rules, { skipTargetDirs = new Set() } = {}) {
+async function clearFsTreeTargets(plan, { skipTargetDirs = new Set() } = {}) {
     const clearedExact = new Set();
     const clearedWholeDirs = new Set();
-    for (const rule of rules) {
-        if (rule.exact) {
-            if (clearedExact.has(rule.targetPath)) continue;
-            clearedExact.add(rule.targetPath);
-            await fsPromises.rm(rule.targetPath, { force: true });
-            continue;
+    for (const filePath of plan.files) {
+        if (clearedExact.has(filePath)) continue;
+        clearedExact.add(filePath);
+        await fsPromises.rm(filePath, { force: true });
+    }
+    for (const targetDir of plan.directories) {
+        if (skipTargetDirs.has(targetDir) || clearedWholeDirs.has(targetDir)) continue;
+        clearedWholeDirs.add(targetDir);
+        await clearDirectoryContents(targetDir);
+    }
+    for (const { directory, match, allMatched } of plan.filteredDirectories) {
+        if (skipTargetDirs.has(directory) || clearedWholeDirs.has(directory)) continue;
+        if (allMatched) {
+            clearedWholeDirs.add(directory);
+            await clearDirectoryContents(directory);
+        } else {
+            await clearFilteredDirectoryEntries(directory, match);
         }
-        if (skipTargetDirs.has(rule.targetDir)) continue;
-        if (typeof rule.match === 'function') {
-            if (clearedWholeDirs.has(rule.targetDir)) continue;
-            await clearFilteredDirectoryEntries(rule.targetDir, rule.match);
-            continue;
-        }
-        if (clearedWholeDirs.has(rule.targetDir)) continue;
-        clearedWholeDirs.add(rule.targetDir);
-        await clearDirectoryContents(rule.targetDir);
     }
 }
 
-async function zipHasMatchingFsTreeEntries(zipPath, rules) {
-    if (!rules.length) return false;
+async function zipHasMatchingGlobalExtEntries(zipPath, plan) {
+    if (!plan.globalExtensionsDir) return false;
     return await new Promise((resolve, reject) => {
         yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
             if (openErr) return reject(openErr);
@@ -515,7 +513,7 @@ async function zipHasMatchingFsTreeEntries(zipPath, rules) {
                     zipfile.readEntry();
                     return;
                 }
-                if (matchFsTreeRule(name, rules)) {
+                if (plan.resolveEntry(name, { globalExtensionsOnly: true })) {
                     finish(null, true);
                     return;
                 }
@@ -530,14 +528,9 @@ async function zipHasMatchingFsTreeEntries(zipPath, rules) {
 /**
  * Stream-extract entries from `zipPath` into the live user's `dirs`, restricted
  * to the FS_TREE_CATEGORIES (plus filtered `backups/` and `skills/`) the user
- * selected. Engine sentinels and non-selected paths are skipped. Returns
- * `{restoredCount, failedCount}`.
- *
- * This is independent of users-private.js's restoreUserBackupArchive on
- * purpose: that function handles the same-mode path end-to-end (including
- * engine dump replay) and intermixes db-side work; cross-mode wants ONLY
- * fs-tree extracts, since the db-side has already been handled by
- * MigrationRunner.
+ * selected. Uses the shared archive path normalizer in `archive-paths.js` so
+ * wrapped archive layouts and global extension precedence match preflight and
+ * same-mode restores. Returns `{restoredCount, failedCount}`.
  *
  * @param {string} zipPath
  * @param {object} dirs            Live user directories object (root + per-category subdirs).
@@ -551,40 +544,22 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
     const managesOwnSnapshots = !Array.isArray(opts.externalSnapshots);
     const activeExternalSnapshots = managesOwnSnapshots ? [] : opts.externalSnapshots;
 
-    // Build the set of category names we'll honor, then the per-category
-    // prefix → target-dir map. We resolve a few category-to-relpath
-    // mappings here (matching USER_DIRECTORY_TEMPLATE keys + the
-    // categories that span multiple subdirs).
-    const enabled = new Set();
-    for (const cat of FS_TREE_CATEGORIES) {
-        if (cat === 'globalExtensions' && !includeGlobalExtensions) continue;
-        if (selection?.[cat]) enabled.add(cat);
-    }
-    const hasBackupSelection = Boolean(selection?.chats || selection?.settings || selection?.secrets);
-    const hasSkillSelection = Boolean(selection?.settings || selection?.presets || selection?.characters);
-    if (enabled.size === 0 && !hasBackupSelection && !hasSkillSelection) {
-        return { restoredCount: 0, failedCount: 0 };
-    }
-
-    // Each entry: { prefix: zip-entry-prefix (relative, posix), targetDir: absolute }.
-    // Exact rules match a single root-relative file (secrets.json, image-metadata.json).
-    let rules = buildFsTreeRules(enabled, dirs, selection);
-    if (rules.length === 0) {
+    let plan = buildFsTreeRestorePlan(dirs, selection, { includeGlobalExtensions });
+    if (!plan.hasTargets) {
         return { restoredCount: 0, failedCount: 0 };
     }
 
     const snapshottedTargetDirs = new Set();
     if (mode === 'overwrite') {
-        const globalExtRules = rules.filter((rule) => rule.category === 'globalExtensions');
-        if (globalExtRules.length > 0) {
+        if (plan.globalExtensionsDir) {
             // Host-wide global extensions live outside per-user dirs.root (and outside
             // snapshotUser). Never wipe them when the archive has no global extension
             // entries, and take an explicit rollback-capable snapshot before overwriting.
-            const hasGlobalExtEntries = await zipHasMatchingFsTreeEntries(zipPath, globalExtRules);
+            const hasGlobalExtEntries = await zipHasMatchingGlobalExtEntries(zipPath, plan);
             if (!hasGlobalExtEntries) {
-                rules = rules.filter((rule) => rule.category !== 'globalExtensions');
+                plan = plan.withoutGlobalExtensions();
             } else {
-                const globalExtDir = globalExtRules[0].targetDir;
+                const globalExtDir = plan.globalExtensionsDir;
                 const snapshotId = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
                 const snapshotSuffix = `.restore-snapshot-${snapshotId}`;
                 const inPlaceSnapshotName = `${STAGING_PREFIX}replaced-restore-snapshot-${snapshotId}`;
@@ -608,10 +583,10 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
                 snapshottedTargetDirs.add(globalExtDir);
             }
         }
-        if (rules.length === 0) {
+        if (!plan.hasTargets) {
             return { restoredCount: 0, failedCount: 0 };
         }
-        await clearFsTreeTargets(rules, { skipTargetDirs: snapshottedTargetDirs });
+        await clearFsTreeTargets(plan, { skipTargetDirs: snapshottedTargetDirs });
     }
 
     let restoredCount = 0;
@@ -664,7 +639,7 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
                             zipfile.readEntry();
                             return;
                         }
-                        const matched = matchFsTreeRule(name, rules);
+                        const matched = plan.resolveEntry(name);
                         if (!matched) {
                             zipfile.readEntry();
                             return;
@@ -723,120 +698,4 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
 
     reportProgress(restoredCount + failedCount, extractTotal, true);
     return { restoredCount, failedCount };
-}
-
-/**
- * Build the per-category prefix→target-dir rules. Each rule has:
- *   - prefix: posix-style zip entry prefix (e.g. 'chats/', 'secrets.json')
- *   - targetDir: absolute path the suffix is appended to (for prefix-based
- *                rules) or the absolute file path (for exact-name rules)
- *   - exact:    true when prefix matches the whole entry name (no suffix).
- *
- * The category→prefix map mirrors getUserBackupTargets in src/users.js.
- */
-function buildFsTreeRules(enabled, dirs, selection = {}) {
-    const rules = [];
-    if (enabled.has('secrets')) {
-        rules.push({ prefix: 'secrets.json', targetPath: path.resolve(dirs.root, 'secrets.json'), exact: true });
-    }
-    if (enabled.has('characters')) {
-        if (dirs.characters) rules.push({ prefix: 'characters/', targetDir: path.resolve(dirs.characters), exact: false });
-        if (dirs.avatars) rules.push({ prefix: 'User Avatars/', targetDir: path.resolve(dirs.avatars), exact: false });
-        if (dirs.backgrounds) rules.push({ prefix: 'backgrounds/', targetDir: path.resolve(dirs.backgrounds), exact: false });
-        const cardAppsDir = dirs.cardApps ? path.resolve(dirs.cardApps) : (dirs.root ? path.resolve(dirs.root, 'card-apps') : null);
-        if (cardAppsDir) rules.push({ prefix: 'card-apps/', targetDir: cardAppsDir, exact: false });
-    }
-    if (enabled.has('assets')) {
-        if (dirs.assets) rules.push({ prefix: 'assets/', targetDir: path.resolve(dirs.assets), exact: false });
-        if (dirs.files) rules.push({ prefix: 'user/files/', targetDir: path.resolve(dirs.files), exact: false });
-        if (dirs.userImages) rules.push({ prefix: 'user/images/', targetDir: path.resolve(dirs.userImages), exact: false });
-        if (dirs.comfyWorkflows) rules.push({ prefix: 'user/workflows/', targetDir: path.resolve(dirs.comfyWorkflows), exact: false });
-        if (dirs.root) rules.push({ prefix: 'image-metadata.json', targetPath: path.resolve(dirs.root, 'image-metadata.json'), exact: true });
-    }
-    if (enabled.has('extensions') && dirs.extensions) {
-        rules.push({ prefix: 'extensions/', targetDir: path.resolve(dirs.extensions), exact: false, allowSanitizedGit: true });
-    }
-    if (enabled.has('vectors') && dirs.vectors) {
-        rules.push({ prefix: 'vectors/', targetDir: path.resolve(dirs.vectors), exact: false });
-    }
-    if (enabled.has('globalExtensions')) {
-        // globalExtensions targets a process-global dir, NOT a per-user one.
-        // We rely on the live runtime's PUBLIC_DIRECTORIES.globalExtensions.
-        // To avoid pulling it through the import chain here (this module prefers
-        // to stay self-contained) we expose the rule via dirs.globalExtensions
-        // if the caller passed it; otherwise skip silently.
-        if (dirs.globalExtensions) {
-            rules.push({ prefix: 'public/scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
-            rules.push({ prefix: 'scripts/extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
-            rules.push({ prefix: 'extensions/third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
-            rules.push({ prefix: 'third-party/', targetDir: path.resolve(dirs.globalExtensions), exact: false, allowSanitizedGit: true, category: 'globalExtensions' });
-        }
-    }
-    if (selection?.chats || selection?.settings || selection?.secrets) {
-        const backupsDir = dirs.backups ? path.resolve(dirs.backups) : (dirs.root ? path.resolve(dirs.root, 'backups') : null);
-        if (backupsDir) {
-            const allBackupsMatched = Boolean(selection?.chats && selection?.settings && selection?.secrets);
-            rules.push({
-                prefix: 'backups/',
-                targetDir: backupsDir,
-                exact: false,
-                match: allBackupsMatched ? null : (suffix) => Boolean(selection[classifyBackupDirEntry(suffix)]),
-            });
-        }
-    }
-    if (selection?.settings || selection?.presets || selection?.characters) {
-        const skillsDir = dirs.root ? path.resolve(dirs.root, 'skills') : null;
-        if (skillsDir) {
-            const allSkillsMatched = Boolean(selection?.settings && selection?.presets && selection?.characters);
-            rules.push({
-                prefix: 'skills/',
-                targetDir: skillsDir,
-                exact: false,
-                match: allSkillsMatched ? null : (suffix) => Boolean(selection[classifySkillDirEntry(suffix)]),
-            });
-        }
-    }
-    return rules;
-}
-
-function matchFsTreeRule(zipEntryName, rules) {
-    // Refuse traversal-style entries and non-canonical Git metadata segments.
-    if (zipEntryName.includes('..') || zipEntryName.startsWith('/') || zipEntryName.includes('\0') || hasNonCanonicalGitSegment(zipEntryName)) {
-        return null;
-    }
-    const containsGitSegment = hasGitMetadataSegment(zipEntryName);
-    for (const rule of rules) {
-        if (rule.exact) {
-            if (!containsGitSegment && zipEntryName === rule.prefix) {
-                return { targetPath: rule.targetPath, gitMeta: null };
-            }
-            continue;
-        }
-        if (zipEntryName.startsWith(rule.prefix)) {
-            const suffix = zipEntryName.slice(rule.prefix.length);
-            if (!suffix) continue;
-            if (typeof rule.match === 'function' && !rule.match(suffix)) {
-                continue;
-            }
-            let gitMeta = null;
-            if (containsGitSegment) {
-                if (!rule.allowSanitizedGit) {
-                    return null;
-                }
-                const classified = classifyExtensionGitPath(suffix);
-                if (classified.kind === 'reject' || classified.kind === 'normal') {
-                    return null;
-                }
-                gitMeta = classified;
-            }
-            const resolved = path.resolve(rule.targetDir, suffix);
-            const root = path.resolve(rule.targetDir);
-            if (resolved !== root && !resolved.startsWith(root + path.sep)) {
-                // Sandbox check — refuse anything that resolves outside.
-                continue;
-            }
-            return { targetPath: resolved, gitMeta };
-        }
-    }
-    return null;
 }

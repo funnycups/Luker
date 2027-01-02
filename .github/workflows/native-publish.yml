@@ -105,6 +105,24 @@ jobs:
             container: ''
             arch: arm64
             cross: false
+          - target: android-arm64
+            os: ubuntu-latest
+            container: ''
+            arch: arm64
+            abi: arm64-v8a
+            cross: true
+          - target: android-arm
+            os: ubuntu-latest
+            container: ''
+            arch: arm
+            abi: armeabi-v7a
+            cross: true
+          - target: android-x64
+            os: ubuntu-latest
+            container: ''
+            arch: x64
+            abi: x86_64
+            cross: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -186,6 +204,51 @@ jobs:
           cmake --build native-core/build --config Release --parallel
           ctest --test-dir native-core/build -C Release --output-on-failure
           node -e 'const m = require("./native-core/build/luker_native.node"); if (m.abiVersion !== 1 || m.ping() !== "pong" || !Object.values(m.capabilities).every(Boolean)) process.exit(1); console.log(m.capabilities);'
+
+      - name: Build and verify Android native addon (${{ matrix.target }})
+        if: startsWith(matrix.target, 'android-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="29.0.14206865"
+          ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK root is not available}}"
+          NDK_HOME="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
+          if [[ ! -d "${NDK_HOME}" ]]; then
+            SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "${SDKMANAGER}" ]]; then
+              echo "Android NDK ${NDK_VERSION} is missing and sdkmanager was not found at ${SDKMANAGER}." >&2
+              exit 1
+            fi
+            "${SDKMANAGER}" --install "ndk;${NDK_VERSION}"
+          fi
+          TOOLCHAIN_BIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cmake -S native-core -B native-core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${{ matrix.abi }}" \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DLUKER_NATIVE_BUILD_STATIC=OFF \
+            -DLUKER_NATIVE_BUILD_NODE_ADDON=ON \
+            -DLUKER_NATIVE_BUILD_TESTS=OFF
+          cmake --build native-core/build -j
+          "${TOOLCHAIN_BIN}/llvm-strip" --strip-unneeded native-core/build/luker_native.node
+          ELF_HEADER="$("${TOOLCHAIN_BIN}/llvm-readelf" -h native-core/build/luker_native.node)"
+          case "${{ matrix.abi }}" in
+            arm64-v8a) grep -q 'Machine:[[:space:]]*AArch64' <<< "${ELF_HEADER}" ;;
+            armeabi-v7a) grep -q 'Machine:[[:space:]]*ARM' <<< "${ELF_HEADER}" ;;
+            x86_64) grep -q 'Machine:[[:space:]]*Advanced Micro Devices X86-64' <<< "${ELF_HEADER}" ;;
+            *)
+              echo "Unsupported Android ABI: ${{ matrix.abi }}" >&2
+              exit 1
+              ;;
+          esac
+          NEEDED_LIBS="$("${TOOLCHAIN_BIN}/llvm-readelf" -d native-core/build/luker_native.node)"
+          if grep -q 'libc++_shared' <<< "${NEEDED_LIBS}"; then
+            echo "Android native addon must not depend on libc++_shared.so." >&2
+            exit 1
+          fi
+          "${TOOLCHAIN_BIN}/llvm-nm" -D --defined-only native-core/build/luker_native.node | grep -q ' T napi_register_module_v1$'
 
       - name: Stage npm platform package
         shell: bash

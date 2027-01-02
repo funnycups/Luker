@@ -267,7 +267,9 @@ test.describe.serial('worldbook bulk delete (#116)', () => {
         // Unreadable books prompt for explicit permanent deletion because they
         // cannot be moved to trash; declining keeps the unreadable file on disk
         // while the readable book in the same batch is deleted.
-        const permanentConfirm = page.locator('.popup .popup-content').last();
+        const permanentConfirm = page.locator('dialog.popup[open] .popup-content', {
+            hasText: /Permanently delete unreadable files/i,
+        }).last();
         await expect(permanentConfirm).toContainText(brokenName);
         await cancelTopmostPopup(page);
 

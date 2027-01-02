@@ -1225,8 +1225,11 @@ function syncGenerationPresetFromUi(changedKey = '') {
     saveSettingsDebounced();
 }
 
+let switchGenerationPresetSeq = 0;
+
 async function switchGenerationPreset(id) {
-    const bucket = generationPresetState.bucket;
+    const seq = ++switchGenerationPresetSeq;
+    const bucket = requireGenerationPresetBucket();
     const preset = getGenerationPreset(bucket, id);
     if (!preset) {
         throw new Error(`Generation preset not found: ${id}`);
@@ -1238,28 +1241,36 @@ async function switchGenerationPreset(id) {
     applySettingsToUi();
     toggleSourceControls();
     await loadSettingOptions();
+    if (seq !== switchGenerationPresetSeq) {
+        return;
+    }
     syncDimensionsToActiveStandardSizing();
     applySettingsToUi();
     await refreshLoraCatalog();
+    if (seq !== switchGenerationPresetSeq) {
+        return;
+    }
     refreshGenerationPresetOptions();
     notifySdUiSettingsUpdated();
 }
 
 async function onGenerationPresetNewClick() {
-    const bucket = generationPresetState.bucket;
-    const current = getGenerationPreset(bucket, bucket.currentId);
+    const initialBucket = requireGenerationPresetBucket();
+    const current = getGenerationPreset(initialBucket, initialBucket.currentId);
     const input = await callGenericPopup(t`Preset name`, POPUP_TYPE.INPUT, t`Copy of ${current?.name || t`Preset`}`);
     const name = input ? String(input).trim() : '';
     if (!name) {
         return;
     }
     try {
+        const bucket = requireGenerationPresetBucket();
         const preset = createGenerationPreset(bucket, {
             name,
             config: pickGenerationConfig(extension_settings.sd),
             now: Date.now(),
         });
         selectGenerationPreset(bucket, preset.id);
+        extension_settings.sd.generationPresets = bucket;
         refreshGenerationPresetOptions();
         saveSettingsDebounced();
         await switchGenerationPreset(preset.id);
@@ -1269,19 +1280,22 @@ async function onGenerationPresetNewClick() {
 }
 
 async function onGenerationPresetRenameClick() {
-    const bucket = generationPresetState.bucket;
-    const preset = getGenerationPreset(bucket, bucket.currentId);
-    if (!preset) {
+    const initialBucket = requireGenerationPresetBucket();
+    const initialPreset = getGenerationPreset(initialBucket, initialBucket.currentId);
+    if (!initialPreset) {
         toastr.warning(t`No preset selected.`, t`Image Generation`);
         return;
     }
-    const input = await callGenericPopup(t`Preset name`, POPUP_TYPE.INPUT, preset.name);
+    const targetId = initialPreset.id;
+    const input = await callGenericPopup(t`Preset name`, POPUP_TYPE.INPUT, initialPreset.name);
     const name = input ? String(input).trim() : '';
-    if (!name || name === preset.name) {
+    if (!name || name === initialPreset.name) {
         return;
     }
     try {
-        renameGenerationPreset(bucket, preset.id, name, Date.now());
+        const bucket = requireGenerationPresetBucket();
+        renameGenerationPreset(bucket, targetId, name, Date.now());
+        extension_settings.sd.generationPresets = bucket;
         refreshGenerationPresetOptions();
         saveSettingsDebounced();
         notifySdUiSettingsUpdated();
@@ -1291,18 +1305,21 @@ async function onGenerationPresetRenameClick() {
 }
 
 async function onGenerationPresetDeleteClick() {
-    const bucket = generationPresetState.bucket;
-    const preset = getGenerationPreset(bucket, bucket.currentId);
-    if (!preset) {
+    const initialBucket = requireGenerationPresetBucket();
+    const initialPreset = getGenerationPreset(initialBucket, initialBucket.currentId);
+    if (!initialPreset) {
         toastr.warning(t`No preset selected.`, t`Image Generation`);
         return;
     }
+    const targetId = initialPreset.id;
     const confirmed = await callGenericPopup(t`Delete this generation preset?`, POPUP_TYPE.CONFIRM);
     if (!confirmed) {
         return;
     }
     try {
-        deleteGenerationPreset(bucket, preset.id);
+        const bucket = requireGenerationPresetBucket();
+        deleteGenerationPreset(bucket, targetId);
+        extension_settings.sd.generationPresets = bucket;
         refreshGenerationPresetOptions();
         saveSettingsDebounced();
         if (getGenerationPreset(bucket, bucket.currentId)) {

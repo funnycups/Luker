@@ -173,5 +173,5 @@
 .olens .ol-scrim { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-    .olens, .olens * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    .olens, .olens *, .olens *::before, .olens *::after { animation: none !important; transition: none !important; }
 }

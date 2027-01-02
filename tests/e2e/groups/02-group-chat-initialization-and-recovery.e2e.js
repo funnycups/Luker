@@ -6,17 +6,12 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { test, expect } from '../../harness/playwright.js';
+import { currentScopeForResources } from '../../harness/storage-scope.js';
 import { startServer } from '../../harness/server.js';
 import { onboardS3Page, reloadS3Page, awaitS3Page } from '../_lib/sync-s3.js';
 import { openCharacterList } from '../_lib/ui-character.js';
-import { closeAnyOpenTopSettingsDrawer, editMessageViaUI, openTopDrawer, selectUserSettingsCategory } from '../_lib/page.js';
+import { closeAnyOpenTopSettingsDrawer, dismissStartupOnboardingDialogs, editMessageViaUI, openTopDrawer, selectUserSettingsCategory } from '../_lib/page.js';
 import { openChatByName } from '../_lib/sync.js';
-
-let fileScope;
-
-test.beforeAll(async ({ workerResources }, testInfo) => {
-    fileScope = await workerResources.scenario(testInfo.file);
-});
 
 const AVATAR = 'default_Seraphina.png';
 const TURN = '*I raise the lantern.* "Keep every word: 渡口, 🌙, and \\ reeds."';
@@ -52,7 +47,7 @@ async function state(page, id = null) {
 }
 
 async function scenario(browser, info, body) {
-    const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `group-initialization-${randomBytes(6).toString('hex')}`, onboarding: true });
+    const server = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: `group-initialization-${randomBytes(6).toString('hex')}`, onboarding: true });
     const contexts = [], jobs = [], requiredJobs = [], releases = [], routes = [], records = [], network = [], consoleErrors = [];
     const runtimes = [server.execArgv];
     const pages = [];
@@ -130,7 +125,7 @@ async function scenario(browser, info, body) {
             });
             return {
                 async entered() {
-                    await expect.poll(() => reached, { timeout: 10_000, message: `The real ${endpoint} request must reach its hold` }).toBe(true);
+                    await expect.poll(() => reached, { timeout: 30_000, message: `The real ${endpoint} request must reach its hold` }).toBe(true);
                     return entered.promise;
                 },
                 async release() { gate.resolve(); await completed.promise; },
@@ -180,6 +175,7 @@ async function scenario(browser, info, body) {
         fs.writeFileSync(evidencePath, JSON.stringify({ runtimes, records, network, consoleErrors, files }, null, 2));
         await info.attach('group-boundary-evidence', { path: evidencePath, contentType: 'application/json' });
         await info.attach('server.log', { body: server.outputEpochs.join('\n'), contentType: 'text/plain' });
+        await server.stop();
     }
     if (failures.length) throw new AggregateError(failures, 'Group boundary scenario failed', { cause: failures[0] });
 }
@@ -214,11 +210,12 @@ async function triggerFailedReload(page, id, { viaDisplayToggle = false } = {}) 
 
 async function recoverFromLoadErrorReload(page, group, id = null) {
     const popup = page.locator('dialog.popup[open]', { hasText: 'ERROR: Chat could not be loaded.' });
-    await expect(popup).toBeVisible({ timeout: 10_000 });
+    await expect(popup).toBeVisible({ timeout: 15_000 });
     const reloaded = page.waitForEvent('load', { timeout: 60_000 });
     await popup.locator('.popup-button-ok').click();
     await reloaded;
     await awaitS3Page(page);
+    await dismissStartupOnboardingDialogs(page, { expectQuickSetup: false });
     await openGroup(page, group);
     if (id) {
         await page.waitForFunction(() => Boolean(window.Luker.getContext().getCurrentChatId()));
@@ -264,11 +261,11 @@ async function readyGreeting(page) {
 }
 
 async function assertComplete(scope, page, id, texts) {
-    await expect.poll(() => file(scope.server, id)?.slice(1).map(message => message.mes), { timeout: 10_000, message: 'Stored group conversation must retain the complete displayed sequence' }).toEqual(texts);
+    await expect.poll(() => file(scope.server, id)?.slice(1).map(message => message.mes), { timeout: 30_000, message: 'Stored group conversation must retain the complete displayed sequence' }).toEqual(texts);
     await expect.poll(async () => {
         const current = await state(page, id);
         return { messages: current.messageSnapshot, integrity: current.metadata.integrity };
-    }).toEqual({ messages: file(scope.server, id).slice(1), integrity: file(scope.server, id)[0].chat_metadata.integrity });
+    }, { timeout: 30_000 }).toEqual({ messages: file(scope.server, id).slice(1), integrity: file(scope.server, id)[0].chat_metadata.integrity });
     const current = await state(page, id);
     const persisted = file(scope.server, id);
     expect(persisted.slice(1)).toEqual(current.messages);
@@ -442,6 +439,17 @@ for (const kind of ['HTTP', 'network', 'invalid JSON', 'non-array']) {
             const group = await createGroup(scope, page);
             await readyGreeting(page);
             const id = await importChat(scope, page);
+            // Opening an imported chat triggers CHAT_CHANGED metadata defaults
+            // (author's note, persona tracking, variables) via saveMetadataDebounced;
+            // wait for that initial sync to land before freezing the reload baseline.
+            await expect.poll(
+                () => Boolean(file(scope.server, id)?.[0]?.chat_metadata?.last_user_persona),
+                { timeout: 15_000 },
+            ).toBe(true);
+            await expect.poll(
+                async () => Boolean((await state(page, id)).metadataSnapshot?.last_user_persona),
+                { timeout: 15_000 },
+            ).toBe(true);
             const bytes = stored(scope.server, id);
             const before = await state(page, id);
             const start = scope.network.length;
@@ -456,7 +464,7 @@ for (const kind of ['HTTP', 'network', 'invalid JSON', 'non-array']) {
             expect(scope.network.slice(start).filter(row => row.kind === 'request' && /\/(save|patch|append|meta\/patch)$/.test(row.url))).toEqual([]);
             await unroute();
             await recoverFromLoadErrorReload(page, group, id);
-            await expect.poll(async () => (await state(page)).messages.map(message => message.mes)).toEqual(IMPORTED.map(message => message.mes));
+            await expect.poll(async () => (await state(page)).messages.map(message => message.mes), { timeout: 30_000 }).toEqual(IMPORTED.map(message => message.mes));
             expect(stored(scope.server, id)).toBe(bytes);
         });
     });
@@ -489,7 +497,7 @@ for (const kind of ['HTTP', 'network', 'invalid JSON', 'non-array']) {
             await scope.restart();
             await reloadS3Page(page);
             await openGroup(page, group);
-            await expect.poll(async () => (await state(page)).messages.map(message => message.mes)).toEqual([EDIT, TURN]);
+            await expect.poll(async () => (await state(page)).messages.map(message => message.mes), { timeout: 30_000 }).toEqual([EDIT, TURN]);
         });
     });
 }

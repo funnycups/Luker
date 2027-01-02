@@ -233,6 +233,20 @@ function firstHeaderToken(raw) {
     return (commaIdx >= 0 ? raw.slice(0, commaIdx) : raw).trim();
 }
 
+function readForwardedProto(request) {
+    const xfp = firstHeaderToken(request?.get?.('x-forwarded-proto')).toLowerCase();
+    if (xfp === 'http' || xfp === 'https') {
+        return xfp;
+    }
+    const forwarded = firstHeaderToken(request?.get?.('forwarded'));
+    if (!forwarded) {
+        return '';
+    }
+    const match = /(?:^|;)\s*proto=(?:"([^"]+)"|([^;\s]+))/i.exec(forwarded);
+    const proto = (match?.[1] || match?.[2] || '').trim().toLowerCase();
+    return (proto === 'http' || proto === 'https') ? proto : '';
+}
+
 /**
  * Parses and validates an HTTP Host / X-Forwarded-Host header value.
  * Rejects whitespace, control characters, userinfo, paths, queries, fragments,
@@ -425,9 +439,12 @@ function getFallbackLocalHost(request, protocol) {
  * fully-qualified follow-up URL (OAuth callbacks, RFC 8628 verification URIs,
  * LAN-migration links, sync session manifests, etc.).
  *
- * Reads `X-Forwarded-Proto` and `X-Forwarded-Host` only when the immediate peer
- * satisfies `forwardedHeaders.requireTrustedProxy` / `forwardedHeaders.trustedProxies`,
- * extracts the first comma-separated entry for multi-hop proxies, restricts
+ * Reads `X-Forwarded-Host` only when the immediate peer satisfies
+ * `forwardedHeaders.requireTrustedProxy` / `forwardedHeaders.trustedProxies`.
+ * Reads `X-Forwarded-Proto` (and RFC 7239 `Forwarded: proto=...`) bidirectionally
+ * from trusted proxies, and allows one-way `http -> https` protocol upgrade for
+ * plain-HTTP reverse-proxy upstreams without allowing untrusted downgrades.
+ * Extracts the first comma-separated entry for multi-hop proxies, restricts
  * protocols to `http`/`https`, validates host syntax, and enforces
  * `hostWhitelist.hosts` (allowing exact `localhost` and valid IPv4/IPv6 literals
  * while rejecting unlisted `*.localhost` subdomains and external domains) when
@@ -455,14 +472,14 @@ export function getRequestBaseUrl(request, overrides = {}) {
     const allowedHosts = Array.isArray(configuredHosts) ? configuredHosts : [];
 
     let protocol = String(request?.protocol || 'http').trim().toLowerCase();
-    if (trustForwarded) {
-        const forwardedProto = firstHeaderToken(request?.get?.('x-forwarded-proto')).toLowerCase();
-        if (forwardedProto === 'http' || forwardedProto === 'https') {
-            protocol = forwardedProto;
-        }
-    }
     if (protocol !== 'http' && protocol !== 'https') {
         protocol = 'http';
+    }
+    const forwardedProto = readForwardedProto(request);
+    if (forwardedProto) {
+        if (trustForwarded || (protocol === 'http' && forwardedProto === 'https')) {
+            protocol = forwardedProto;
+        }
     }
 
     const isAllowedExternalHost = (candidate) => {

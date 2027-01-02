@@ -85,6 +85,28 @@ export function isElementEnvHidden(el, panelRoot = null) {
     return false;
 }
 
+function setAttributeIfChanged(el, name, value) {
+    if (el.getAttribute(name) !== value) {
+        el.setAttribute(name, value);
+    }
+}
+
+function setPresenceAttributeIfChanged(el, name, enabled, value = 'true') {
+    if (enabled) {
+        if (el.getAttribute(name) !== value) {
+            el.setAttribute(name, value);
+        }
+    } else if (el.hasAttribute(name)) {
+        el.removeAttribute(name);
+    }
+}
+
+function setTextContentIfChanged(el, value) {
+    if (el.textContent !== value) {
+        el.textContent = value;
+    }
+}
+
 /**
  * Finds an element by ID scoped within `rootEl`.
  * @param {Element | null} rootEl Root container element.
@@ -305,12 +327,15 @@ export function createUserSettingsUiController({
     function syncTabsAndPanels() {
         for (const tab of getTabs()) {
             const isSelected = tab.dataset.usCategoryTab === activeCategory;
-            tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-            tab.setAttribute('tabindex', isSelected ? '0' : '-1');
+            setAttributeIfChanged(tab, 'aria-selected', isSelected ? 'true' : 'false');
+            setAttributeIfChanged(tab, 'tabindex', isSelected ? '0' : '-1');
         }
         if (!isSearching()) {
             for (const panel of getPanels()) {
-                panel.hidden = panel.dataset.usCategory !== activeCategory;
+                const shouldHide = panel.dataset.usCategory !== activeCategory;
+                if (panel.hidden !== shouldHide) {
+                    panel.hidden = shouldHide;
+                }
             }
         }
     }
@@ -373,11 +398,7 @@ export function createUserSettingsUiController({
                 }
             }
 
-            if (visible) {
-                el.removeAttribute('data-us-env-hidden');
-            } else {
-                el.setAttribute('data-us-env-hidden', 'true');
-            }
+            setPresenceAttributeIfChanged(el, 'data-us-env-hidden', !visible);
         }
     }
 
@@ -394,11 +415,7 @@ export function createUserSettingsUiController({
             }
             const panel = card.closest('[data-us-category]') || root;
             const hasVisibleItem = items.some((item) => !isElementEnvHidden(item, panel));
-            if (hasVisibleItem) {
-                card.removeAttribute('data-us-card-empty');
-            } else {
-                card.setAttribute('data-us-card-empty', 'true');
-            }
+            setPresenceAttributeIfChanged(card, 'data-us-card-empty', !hasVisibleItem);
         }
 
         for (const details of root.querySelectorAll('details.luker-us-more')) {
@@ -409,14 +426,10 @@ export function createUserSettingsUiController({
             const badge = details.querySelector(':scope > summary .luker-us-more-count')
                 ?? details.querySelector('summary .luker-us-more-count');
             if (badge) {
-                badge.textContent = String(visibleCount);
+                setTextContentIfChanged(badge, String(visibleCount));
             }
 
-            if (visibleCount === 0) {
-                details.setAttribute('data-us-card-empty', 'true');
-            } else {
-                details.removeAttribute('data-us-card-empty');
-            }
+            setPresenceAttributeIfChanged(details, 'data-us-card-empty', visibleCount === 0);
         }
     }
 
@@ -516,7 +529,7 @@ export function createUserSettingsUiController({
         const url = resolveUserSettingsDocsUrl(locale);
         const docsLink = findElementByIdInRoot(root, 'user_settings_docs_link');
         if (docsLink) {
-            docsLink.setAttribute('href', url);
+            setAttributeIfChanged(docsLink, 'href', url);
         }
         return url;
     }

@@ -137,6 +137,122 @@ export function collectClosableOpenDrawersAndIcons({ win = globalThis.window, do
  * @param {{ win?: Window | typeof globalThis | null, doc?: Document | null }} [options]
  * @returns {() => void}
  */
+const TOP_BAR_OPEN_CENTER_DRAWER_SELECTOR = '.drawer-content.openDrawer:not(.fillLeft):not(.fillRight)';
+const ELEVATED_OVERLAY_SELECTOR = '.drawer-content.maximized, .drawer-content.open, #character_popup.open';
+
+/**
+ * Mirrors the active main API identifier onto `#top-settings-holder` so CSS
+ * rules can match `[data-main-api]` instead of scanning descendants via `:has()`.
+ * @param {string | null | undefined} api
+ * @param {Document | null | undefined} [doc]
+ */
+export function syncTopSettingsHolderMainApi(api, doc = globalThis.document) {
+    const holder = doc?.getElementById?.('top-settings-holder');
+    if (!holder) {
+        return;
+    }
+    const nextApi = String(api ?? '');
+    if (holder.getAttribute('data-main-api') !== nextApi) {
+        holder.setAttribute('data-main-api', nextApi);
+    }
+}
+
+/**
+ * Synchronizes `#top-settings-holder[data-elevated-z="true"]` when an open
+ * center top-bar drawer coexists with a high z-index floating overlay,
+ * replacing top-level `body:has(...) #top-settings-holder:has(...)` rules.
+ * @param {Document | null | undefined} [doc]
+ * @returns {boolean}
+ */
+export function syncTopSettingsHolderElevation(doc = globalThis.document) {
+    const holder = doc?.getElementById?.('top-settings-holder');
+    if (!holder) {
+        return false;
+    }
+    const hasOpenCenterDrawer = Boolean(holder.querySelector(TOP_BAR_OPEN_CENTER_DRAWER_SELECTOR));
+    const shouldElevate = hasOpenCenterDrawer && Boolean(doc.querySelector(ELEVATED_OVERLAY_SELECTOR));
+    if (shouldElevate) {
+        if (holder.getAttribute('data-elevated-z') !== 'true') {
+            holder.setAttribute('data-elevated-z', 'true');
+        }
+    } else if (holder.hasAttribute('data-elevated-z')) {
+        holder.removeAttribute('data-elevated-z');
+    }
+    return shouldElevate;
+}
+
+/**
+ * Observes class changes directly on top-bar drawer roots and floating overlay
+ * containers (without subtree observation) so `#top-settings-holder` elevation
+ * stays accurate even when external scripts toggle drawer classes directly.
+ * @param {{ win?: Window | typeof globalThis | null, doc?: Document | null }} [options]
+ * @returns {() => void}
+ */
+export function observeTopSettingsHolderElevation({ win = globalThis.window, doc = globalThis.document } = {}) {
+    syncTopSettingsHolderElevation(doc);
+
+    const MutationObserverClass = win?.MutationObserver ?? globalThis.MutationObserver;
+    const holder = doc?.getElementById?.('top-settings-holder') ?? null;
+    if (typeof MutationObserverClass !== 'function' || !holder) {
+        return () => {};
+    }
+
+    /** @type {Set<Element>} */
+    const observedElements = new Set();
+    const classObserver = new MutationObserverClass(() => {
+        syncTopSettingsHolderElevation(doc);
+    });
+
+    const observeElementClass = (el) => {
+        if (!el || el.nodeType !== 1 || observedElements.has(el)) {
+            return;
+        }
+        observedElements.add(el);
+        classObserver.observe(el, { attributes: true, attributeFilter: ['class'] });
+    };
+
+    const attachTopBarDrawers = () => {
+        for (const drawer of holder.querySelectorAll('.drawer-content')) {
+            observeElementClass(drawer);
+        }
+    };
+
+    const movingDivs = doc.getElementById('movingDivs');
+    const attachMovingOverlays = () => {
+        if (!movingDivs) {
+            return;
+        }
+        for (const child of movingDivs.children) {
+            if (child.classList?.contains('drawer-content')) {
+                observeElementClass(child);
+            }
+            for (const nested of child.querySelectorAll('.drawer-content')) {
+                observeElementClass(nested);
+            }
+        }
+    };
+
+    attachTopBarDrawers();
+    attachMovingOverlays();
+    observeElementClass(doc.getElementById('character_popup'));
+
+    const childListObserver = new MutationObserverClass(() => {
+        attachTopBarDrawers();
+        attachMovingOverlays();
+        syncTopSettingsHolderElevation(doc);
+    });
+    childListObserver.observe(holder, { childList: true });
+    if (movingDivs) {
+        childListObserver.observe(movingDivs, { childList: true });
+    }
+
+    return () => {
+        classObserver.disconnect();
+        childListObserver.disconnect();
+        observedElements.clear();
+    };
+}
+
 export function subscribeNavPanelLayoutChanges(callback, { win = globalThis.window, doc = globalThis.document } = {}) {
     const cleanups = [];
 

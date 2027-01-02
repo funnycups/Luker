@@ -46,7 +46,7 @@ export default defineConfig({
     use: {
         video: 'retain-on-failure',
         screenshot: 'only-on-failure',
-        trace: 'retain-on-failure',
+        trace: process.env.PW_TRACE || 'off',
     },
     workers: process.env.PW_WORKERS ? Number(process.env.PW_WORKERS) : 4,
     fullyParallel: true,

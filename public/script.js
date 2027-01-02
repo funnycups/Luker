@@ -115,7 +115,11 @@ import {
 } from './scripts/chats/state-client.js';
 import { createChatPersistenceController, createTargetBoundDebouncedSave } from './scripts/chats/persistence.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
-import { collectClosableOpenDrawersAndIcons } from './scripts/lib/nav-panel-layout.js';
+import {
+    collectClosableOpenDrawersAndIcons,
+    syncTopSettingsHolderElevation,
+    syncTopSettingsHolderMainApi,
+} from './scripts/lib/nav-panel-layout.js';
 import {
     abortGenerationControllers,
 } from './scripts/message-takeover.js';
@@ -458,7 +462,7 @@ import { openImpersonateSettingsPopup } from './scripts/impersonate.js';
 // getContext() returns a fully-populated object (character.presets et al).
 import './scripts/lukerContext.js';
 import { connect as connectAiBridge } from './scripts/ai-bridge/client.js';
-import { clearNativeReplayBlocks, ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
+import { autoParseReasoningForMessage, clearNativeReplayBlocks, ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
 import { mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
 import { accountStorage } from './scripts/util/AccountStorage.js';
 import { fetchRecentChatsSnapshot, initWelcomeScreen, openPermanentAssistantChat, openPermanentAssistantCard, getPermanentAssistantAvatar, openWelcomeScreen, primeRecentChatsSnapshotPromise } from './scripts/welcome-screen.js';
@@ -782,8 +786,7 @@ const generationRecovery = createGenerationRecoveryController({
     getCurrentChatId: () => getCurrentChatId(),
     getChatTransitionEpoch: () => getChatTransitionEpoch(),
     reloadCurrentChat: () => reloadCurrentChat(),
-    extractMessageById,
-    redrawMessageBubble: (messageId) => redrawMessageBubble(messageId),
+    finalizeAssistantMessageCore: (...args) => finalizeAssistantMessageCore(...args),
     saveChatConditional: () => saveChatConditional(),
     refreshChatWriteSnapshotsFromServer: () => refreshChatWriteSnapshotsFromServer(),
     playMessageSound,
@@ -3253,7 +3256,7 @@ const StreamingProcessor = createStreamingProcessorClass({
     saveLogprobsForActiveMessage,
     processImageAttachment,
     appendMediaToMessage,
-    extractMessageById,
+    finalizeAssistantMessageCore: (...args) => finalizeAssistantMessageCore(...args),
     updateSwipeCounter,
     generatedTextFiltered,
     swipe,
@@ -3924,7 +3927,7 @@ const generationOrchestrator = createGenerationOrchestrator({
     formatInstructModeChat: (...args) => formatInstructModeChat(...args),
     formatInstructModePrompt: (...args) => formatInstructModePrompt(...args),
     getMessageTimeStamp: (...args) => getMessageTimeStamp(...args),
-    extractMessageById: (...args) => extractMessageById(...args),
+    finalizeAssistantMessageCore: (...args) => finalizeAssistantMessageCore(...args),
     getGeneratingApi: (...args) => getGeneratingApi(...args),
     getGeneratingModel: (...args) => getGeneratingModel(...args),
     setIsRunningTools,
@@ -4979,6 +4982,65 @@ async function rollbackTakeoverPlaceholder(messageId, type, origText, origReason
 }
 
 /**
+ * Run core client-side assistant message finalization BEFORE persistence:
+ *   1. Auto-parse custom reasoning tags (if enabled and not already parsed).
+ *   2. Clear transient `extra.luker_pending_client_finalize` marker if present.
+ *   3. Extract side-effect variable macros (`extractMessageById`) from the clean body.
+ *   4. Sync mutated `mes` / `extra` into `swipes[swipe_id]` / `swipe_info[swipe_id]`.
+ *   5. Optionally refresh the rendered DOM bubble.
+ *
+ * @param {number} messageId
+ * @param {object} [options]
+ * @param {boolean} [options.useLatestPrefix=false]
+ * @param {boolean} [options.redrawDom=false]
+ * @param {'block'|'bubble'} [options.redrawMode='block']
+ * @param {boolean} [options.forceRedraw=false]
+ * @returns {{ mutated: boolean, reasoningParsed: boolean }}
+ */
+function finalizeAssistantMessageCore(messageId, {
+    useLatestPrefix = false,
+    redrawDom = false,
+    redrawMode = 'block',
+    forceRedraw = false,
+} = {}) {
+    const message = chat[messageId];
+    if (!message) {
+        return { mutated: false, reasoningParsed: false };
+    }
+
+    const mesBefore = message.mes;
+    const reasoningParsed = autoParseReasoningForMessage(messageId, {
+        useLatestPrefix,
+        persist: false,
+        updateDom: false,
+    });
+
+    let pendingFlagCleared = false;
+    if (message.extra && Object.hasOwn(message.extra, 'luker_pending_client_finalize')) {
+        delete message.extra.luker_pending_client_finalize;
+        pendingFlagCleared = true;
+    }
+
+    extractMessageById(messageId);
+    const mesChanged = message.mes !== mesBefore;
+
+    if (reasoningParsed || pendingFlagCleared || mesChanged) {
+        syncMesToSwipe(messageId);
+    }
+
+    const mutated = reasoningParsed || pendingFlagCleared || mesChanged;
+    if (redrawDom && (forceRedraw || reasoningParsed || mesChanged)) {
+        if (redrawMode === 'bubble') {
+            redrawMessageBubble(messageId);
+        } else {
+            updateMessageBlock(messageId, message);
+        }
+    }
+
+    return { mutated, reasoningParsed };
+}
+
+/**
  * Re-render the message bubble for `messageId` from the current `chat[i]`
  * state. Used by both the live-update onUpdate path and the rollback path.
  *
@@ -5228,7 +5290,10 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
                 lastMessage.extra.token_count = await resolveAssistantTokenCount(tokenCountText);
             }
             const chat_id = (chat.length - 1);
-            extractMessageById(chat_id);
+            finalizeAssistantMessageCore(chat_id, {
+                useLatestPrefix: shouldEmit,
+                redrawDom: false,
+            });
             if (shouldEmit) {
                 await eventSource.emit(event_types.MESSAGE_RECEIVED, chat_id, type);
                 if (isStaleEpoch()) {
@@ -5260,7 +5325,10 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
             lastMessage.extra.token_count = await resolveAssistantTokenCount(tokenCountText);
         }
         const chat_id = (chat.length - 1);
-        extractMessageById(chat_id);
+        finalizeAssistantMessageCore(chat_id, {
+            useLatestPrefix: shouldEmit,
+            redrawDom: false,
+        });
         if (shouldEmit) {
             await eventSource.emit(event_types.MESSAGE_RECEIVED, chat_id, type);
             if (isStaleEpoch()) {
@@ -5290,7 +5358,10 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
             lastMessage.extra.token_count = await resolveAssistantTokenCount(tokenCountText);
         }
         const chat_id = (chat.length - 1);
-        extractMessageById(chat_id);
+        finalizeAssistantMessageCore(chat_id, {
+            useLatestPrefix: shouldEmit,
+            redrawDom: false,
+        });
         if (shouldEmit) {
             await eventSource.emit(event_types.MESSAGE_RECEIVED, chat_id, type);
             if (isStaleEpoch()) {
@@ -5337,7 +5408,10 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
         await processImageAttachment(newMessage, { imageUrls });
         const chat_id = (chat.length - 1);
 
-        extractMessageById(chat_id);
+        finalizeAssistantMessageCore(chat_id, {
+            useLatestPrefix: shouldEmit,
+            redrawDom: false,
+        });
         if (shouldEmit) {
             await eventSource.emit(event_types.MESSAGE_RECEIVED, chat_id, type);
             if (isStaleEpoch()) {
@@ -6085,6 +6159,7 @@ export function changeMainAPI(api = null) {
     }
 
     setMainApi(selectedVal);
+    syncTopSettingsHolderMainApi(selectedVal);
     setOnlineStatus('no_connection');
 
     if (main_api == 'koboldhorde') {
@@ -7053,12 +7128,14 @@ export async function doNavbarIconClick() {
         for (const el of openDrawers) {
             $(el).toggleClass('closedDrawer openDrawer');
         }
+        syncTopSettingsHolderElevation();
         syncClosedDrawerOpenStorage(openIcons);
         if (openDrawers.length && animation_duration) {
             await delay(animation_duration);
         }
         icon.toggleClass('openIcon closedIcon');
         drawer.toggleClass('openDrawer closedDrawer');
+        syncTopSettingsHolderElevation();
 
         if (targetDrawerID === 'right-nav-panel') {
             favsToHotswap();
@@ -7072,6 +7149,7 @@ export async function doNavbarIconClick() {
     } else if (drawerWasOpenAlready) {
         icon.toggleClass('closedIcon openIcon');
         drawer.toggleClass('closedDrawer openDrawer');
+        syncTopSettingsHolderElevation();
     }
 }
 

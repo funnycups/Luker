@@ -53,6 +53,21 @@ export const NATIVE_PACKAGE_SPECS = Object.freeze({
         os: ['win32'],
         cpu: ['arm64'],
     },
+    'android-arm64': {
+        name: '@funnycups/luker-native-android-arm64',
+        os: ['android'],
+        cpu: ['arm64'],
+    },
+    'android-arm': {
+        name: '@funnycups/luker-native-android-arm',
+        os: ['android'],
+        cpu: ['arm'],
+    },
+    'android-x64': {
+        name: '@funnycups/luker-native-android-x64',
+        os: ['android'],
+        cpu: ['x64'],
+    },
 });
 
 export function readNativePackageVersion(repoRoot = ROOT_DIR) {
