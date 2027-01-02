@@ -12,6 +12,7 @@ import UserNotifications
 /// is denied, every send is a silent no-op.
 final class LukerNotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = LukerNotificationManager()
+    private static let replyIdentifierPrefix = "luker-reply-"
 
     private let center = UNUserNotificationCenter.current()
     private let statusLock = NSLock()
@@ -64,9 +65,7 @@ final class LukerNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    /// Posts a completion notification. The page already suppresses the call
-    /// while its document is visible; the native app-state check is a second
-    /// guard so a foreground app never shows a duplicate banner.
+    /// Posts a completion notification when the app is not actively in the foreground.
     func notifyReplyReady(title: String, body: String) {
         guard UIApplication.shared.applicationState != .active else {
             LukerDebugTrail.shared.append(category: "native", text: "notification skipped: app active")
@@ -90,7 +89,7 @@ final class LukerNotificationManager: NSObject, UNUserNotificationCenterDelegate
             content.body = body
             content.sound = .default
             let request = UNNotificationRequest(
-                identifier: "luker-reply-\(UUID().uuidString)",
+                identifier: "\(Self.replyIdentifierPrefix)\(UUID().uuidString)",
                 content: content,
                 trigger: nil
             )
@@ -102,6 +101,16 @@ final class LukerNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     LukerDebugTrail.shared.append(category: "native", text: "notification posted")
                 }
             }
+        }
+    }
+
+    func clearDeliveredNotifications() {
+        center.getDeliveredNotifications { [weak self] notifications in
+            let ids = notifications
+                .map(\.request.identifier)
+                .filter { $0.hasPrefix(Self.replyIdentifierPrefix) }
+            guard !ids.isEmpty else { return }
+            self?.center.removeDeliveredNotifications(withIdentifiers: ids)
         }
     }
 
