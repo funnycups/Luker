@@ -54,6 +54,7 @@ import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
+import { isDirectoryRequiringInPlaceSnapshot } from '../storage/restore-snapshots.js';
 import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntryName } from '../sync/staging.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
@@ -993,10 +994,10 @@ router.post('/update', async (request, response, next) => {
 
         // Staging is created lazily only when an update or cache compaction
         // actually mutates disk, then swapped back only if the live directory did
-        // not change meanwhile. A regular update of a global extension stays in
-        // place, because its folder may be a link or a mounted volume. Only
-        // per-user extensions are synced data that needs the write gate.
-        const updateInPlace = global && !forceUpdate;
+        // not change meanwhile. A regular update stays in place only when the
+        // directory itself is a symbolic link or crosses a filesystem mount
+        // boundary. Only per-user extensions are synced data that needs the write gate.
+        const updateInPlace = !forceUpdate && (await isDirectoryRequiringInPlaceSnapshot(extensionPath)).inPlace;
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
         const accessLive = global ? (task) => task() : (task, options) => runGatedWrite(syncOwner, task, options);
         let fingerprint = null;
@@ -1018,7 +1019,10 @@ router.post('/update', async (request, response, next) => {
             if (hasSymbolicLinks(workPath)) {
                 throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
             }
-            if (!stagedWorkPath) return;
+            if (!stagedWorkPath) {
+                await accessLive(async () => {}, { dirty });
+                return;
+            }
             await accessLive(async () => {
                 if (await fingerprintDirectory(extensionPath) !== fingerprint) {
                     const changed = new Error('The extension directory changed during the update.');

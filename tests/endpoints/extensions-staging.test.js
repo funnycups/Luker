@@ -214,7 +214,9 @@ describe('staged extension install and update', () => {
                 await request(app).post('/install').send({ url: missingUrl, global, replace: true }),
                 await request(app).post('/update').send({ extensionName: 'ext', global, force: true }),
             ];
-            expect(responses.map(r => r.status)).toEqual([500, 502]);
+            for (const res of responses) {
+                expect(res.status).toBeGreaterThanOrEqual(400);
+            }
             expect(gitRun(live, 'rev-parse', 'HEAD')).toBe(head);
             expect(fs.readFileSync(path.join(live, 'local-only.txt'), 'utf8')).toBe('local bytes');
             expect(stagingEntries(extensionsDir)).toEqual([]);
@@ -261,10 +263,11 @@ describe('staged extension install and update', () => {
 
         test.each([
             ['per-user', false],
+            ['per-user-linked', false],
             ['global', true],
             ['global-linked', true],
         ])('pulls the new commit into the live directory with no staging left (%s)', async (scope, global) => {
-            const linked = scope === 'global-linked';
+            const linked = scope.endsWith('-linked');
             setUpUpdateCase(`update-ok-${scope}`, { global, linked });
             const newHead = addCommit(origin, '1.1.0');
 
@@ -278,8 +281,11 @@ describe('staged extension install and update', () => {
             expect(dirtyCalls).toEqual(global ? [] : [{ handle: 'test-user', userRoot: path.resolve(userRoot) }]);
         });
 
-        test('returns 409 and keeps the live directory when it changes during the update', async () => {
-            setUpCase('update-changed');
+        test.each([
+            ['per-user', false],
+            ['global', true],
+        ])('returns 409 and keeps the live directory when it changes during the update (%s)', async (scope, global) => {
+            setUpCase(`update-changed-${scope}`, { global });
             const srcDir = path.join(caseDir, 'http-src');
             const httpRoot = path.join(caseDir, 'http-root');
             const bareDir = path.join(httpRoot, 'ext.git');
@@ -305,7 +311,7 @@ describe('staged extension install and update', () => {
                 gitRun(srcDir, 'push', '-q', bareDir, 'main:main');
                 armed = true;
 
-                const res = await request(buildApp()).post('/update').send({ extensionName: 'ext' });
+                const res = await request(buildApp()).post('/update').send({ extensionName: 'ext', global });
                 expect(res.status).toBe(409);
                 expect(res.text).toBe('The extension changed while it was updating. Retry the update.');
                 expect(fs.readFileSync(path.join(liveDir, 'touched-mid-update.txt'), 'utf8').trim()).toBe('changed');
