@@ -19,7 +19,7 @@ import {
     verifySecuritySettings,
     migratePublicOverrides,
 } from '../users.js';
-import { initStorage, getStorageEngine } from '../storage/index.js';
+import { initStorage, getStorageEngine, isReadOnly } from '../storage/index.js';
 import { maybeFailFast } from '../storage/fail-fast.js';
 import { recoverTransientSessions } from '../transient-sessions.js';
 import { getAccessLogPath, migrateAccessLog } from '../middleware/accessLogWriter.js';
@@ -39,8 +39,9 @@ import {
 } from '../util.js';
 import { runStartupUpdateCheck } from '../endpoints/system-update.js';
 import { installLogCapture } from '../log-capture.js';
-import { SERVER_PLUGINS_DIRECTORY, UPLOADS_DIRECTORY } from '../constants.js';
+import { PUBLIC_DIRECTORIES, SERVER_PLUGINS_DIRECTORY, UPLOADS_DIRECTORY } from '../constants.js';
 import { managedLanListener } from '../lan-listener.js';
+import { sweepStaleStaging } from '../sync/staging.js';
 import { startSyncService } from '../sync/sync-service.js';
 import { init as statsInit, onExit as statsOnExit } from '../stats/service.js';
 import { checkForNewContent } from '../content-seeding/index.js';
@@ -156,6 +157,8 @@ export function createServerLifecycle({
     const initUserStorageFn = deps.initUserStorage ?? initUserStorage;
     const setDnsResolutionOrderFn = deps.setDnsResolutionOrder ?? setDnsResolutionOrder;
     const ensurePublicDirectoriesExistFn = deps.ensurePublicDirectoriesExist ?? ensurePublicDirectoriesExist;
+    const sweepStaleStagingFn = deps.sweepStaleStaging ?? sweepStaleStaging;
+    const isReadOnlyFn = deps.isReadOnly ?? isReadOnly;
     const migrateUserDataFn = deps.migrateUserData ?? migrateUserData;
     const migrateSystemPromptsFn = deps.migrateSystemPrompts ?? migrateSystemPrompts;
     const migratePublicOverridesFn = deps.migratePublicOverrides ?? migratePublicOverrides;
@@ -540,6 +543,11 @@ export function createServerLifecycle({
         return startupPromise
             .then(() => setDnsResolutionOrderFn(cliArgs))
             .then(ensurePublicDirectoriesExistFn)
+            .then(async () => {
+                if (!isReadOnlyFn()) {
+                    await sweepStaleStagingFn(deps.globalExtensionsDirectory ?? PUBLIC_DIRECTORIES.globalExtensions);
+                }
+            })
             .then(migrateUserDataFn)
             .then(migrateSystemPromptsFn)
             .then(migratePublicOverridesFn)

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
@@ -239,11 +240,29 @@ describe('server app factory and lifecycle', () => {
         const exitSpy = jest.fn(() => order.push('exit'));
         const setTitleSpy = jest.fn(() => order.push('setWindowTitle'));
 
+        const globalExtensionsDir = path.join(tempDataRoot, 'global-extensions');
+        const parkedName = '.luker-staging-replaced-0123456789abcdef';
+        const staleName = '.luker-staging-extension-old';
+        fs.mkdirSync(path.join(globalExtensionsDir, parkedName), { recursive: true });
+        fs.writeFileSync(path.join(globalExtensionsDir, parkedName, 'manifest.json'), '{"version":"1.0.0"}');
+        fs.writeFileSync(
+            path.join(globalExtensionsDir, '.luker-staging-swap-0123456789abcdef.json'),
+            JSON.stringify({ target: 'recovered-ext', parked: parkedName }),
+        );
+        fs.mkdirSync(path.join(globalExtensionsDir, staleName), { recursive: true });
+        const pastSeconds = (performance.timeOrigin - 60_000) / 1000;
+        fs.utimesSync(path.join(globalExtensionsDir, staleName), pastSeconds, pastSeconds);
+        let globalEntriesBeforeMigrations = null;
+
         const deps = {
             initUserStorage: async () => { order.push('initUserStorage'); },
             setDnsResolutionOrder: () => { order.push('setDnsResolutionOrder'); },
             ensurePublicDirectoriesExist: async () => { order.push('ensurePublicDirectoriesExist'); },
-            migrateUserData: async () => { order.push('migrateUserData'); },
+            globalExtensionsDirectory: globalExtensionsDir,
+            migrateUserData: async () => {
+                order.push('migrateUserData');
+                globalEntriesBeforeMigrations = fs.readdirSync(globalExtensionsDir).sort();
+            },
             migrateSystemPrompts: async () => { order.push('migrateSystemPrompts'); },
             migratePublicOverrides: async () => { order.push('migratePublicOverrides'); },
             verifySecuritySettings: async () => { order.push('verifySecuritySettings'); },
@@ -339,6 +358,34 @@ describe('server app factory and lifecycle', () => {
             expect(loadIdx).toBeGreaterThan(-1);
             expect(apply404Idx).toBeGreaterThan(loadIdx);
             expect(startIdx).toBeGreaterThan(apply404Idx);
+            expect(globalEntriesBeforeMigrations).toEqual(['recovered-ext']);
+            expect(fs.readFileSync(path.join(globalExtensionsDir, 'recovered-ext', 'manifest.json'), 'utf8')).toBe('{"version":"1.0.0"}');
+
+            const readOnlyGlobalDir = path.join(tempDataRoot, 'global-extensions-ro');
+            fs.mkdirSync(path.join(readOnlyGlobalDir, staleName), { recursive: true });
+            fs.utimesSync(path.join(readOnlyGlobalDir, staleName), pastSeconds, pastSeconds);
+            const readOnlyLifecycle = createServerLifecycle({
+                app: express(),
+                cliArgs,
+                dataRoot: tempDataRoot,
+                webpackMiddleware: {
+                    runWebpackCompiler: async () => {},
+                    dispose: () => {},
+                },
+                inFlightRequests: new Map(),
+                apply404Middleware: () => {},
+                deps: {
+                    ...deps,
+                    globalExtensionsDirectory: readOnlyGlobalDir,
+                    isReadOnly: () => true,
+                    migrateUserData: async () => {},
+                    startTrashCleanupScheduler: () => () => {},
+                    startRestoreUploadSessionSweeper: () => () => {},
+                    loadPlugins: async () => async () => {},
+                },
+            });
+            await readOnlyLifecycle.startServer();
+            expect(fs.readdirSync(readOnlyGlobalDir)).toEqual([staleName]);
 
             const roRes = await request(factory.app)
                 .get('/api/plugins/test/readonly')
