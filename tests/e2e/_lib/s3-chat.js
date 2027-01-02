@@ -9,7 +9,7 @@ import { awaitS3Page, reloadS3Page } from './sync-s3.js';
 import { closeAllPopups, openChatByName, waitForStatusChecks, userRootOf } from './sync.js';
 import { accountWindow, answerWindowConfirm, closeAccountWindow, openAccountTab } from './account-window.js';
 import { registryOf } from './sync-s3.js';
-import { selectUserSettingsCategory } from './page.js';
+import { selectUserSettingsCategory, setDrawerState } from './page.js';
 import { readCommitFiles, readBlobBytes } from '../../../src/sync/pipeline/git-tree.js';
 import { normalizeLog, computeTargetState, buildSwipeMapFromChat } from '../../../public/scripts/floor-state/core.js';
 import { buildRuntimeStoreFromGraphPayloadAndMeta } from '../../../public/scripts/extensions/memory-graph/persistence.js';
@@ -249,8 +249,8 @@ export async function captureChatEvidence(devices, testInfo, { live = true } = {
 
 export async function openCorpusChat(page, rel) {
     await closeAllPopups(page);
-    if (await page.locator('#user-settings-button .drawer-content').evaluate(el => el.classList.contains('openDrawer'))) await page.locator('#user-settings-button .drawer-toggle').click();
-    if (await page.locator('#rightNavDrawerIcon').evaluate(el => el.classList.contains('closedIcon'))) await page.locator('#rightNavDrawerIcon').click();
+    await setDrawerState(page.locator('#user-settings-button'), false);
+    await setDrawerState(page.locator('#rightNavHolder'), true);
     if (!await page.locator('#rm_print_characters_block').isVisible()) await page.locator('#rm_button_characters').click();
     if (rel.startsWith('group chats/')) {
         await page.locator('#rm_print_characters_block .group_select', { hasText: 'Glade Watch' }).click();
@@ -266,7 +266,7 @@ export async function openCorpusChat(page, rel) {
         });
         await expect(page.locator('.mes[mesid="2"] .mes_text')).toBeVisible();
     }
-    if (await page.locator('#rightNavDrawerIcon').evaluate(el => el.classList.contains('openIcon'))) await page.locator('#rightNavDrawerIcon').click();
+    await setDrawerState(page.locator('#rightNavHolder'), false);
     const name = rel.startsWith('group chats/') ? chatTarget(rel).id : chatTarget(rel).file_name;
     await openChatByName(page, name);
     await expect(page.locator('.mes[mesid="2"] .mes_text')).toBeVisible();
