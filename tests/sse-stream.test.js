@@ -299,7 +299,7 @@ describe('SmoothEventSourceStream strict protocol compatibility', () => {
     });
 });
 
-describe('EventSourceStream at stream close', () => {
+describe('EventSourceStream', () => {
     async function readEvents(input) {
         const stream = new Response(input).body.pipeThrough(new EventSourceStream());
         const data = [];
@@ -310,8 +310,8 @@ describe('EventSourceStream at stream close', () => {
     }
 
     test('accepts mixed LF, CR and CRLF blank lines without merging adjacent frames', async () => {
-        const input = 'data: one\n\r\ndata: two\r\n\rdata: three\r\r\ndata: [DONE]\n\n';
-        expect(await readEvents(input)).toEqual(['one', 'two', 'three', '[DONE]']);
+        const input = 'data: one\n\r\ndata: two\r\n\ndata: three\n\rdata: four\r\n\rdata: five\r\r\ndata: [DONE]\n\n';
+        expect(await readEvents(input)).toEqual(['one', 'two', 'three', 'four', 'five', '[DONE]']);
     });
 
     test('a CRLF split between chunks remains a single line ending', async () => {
