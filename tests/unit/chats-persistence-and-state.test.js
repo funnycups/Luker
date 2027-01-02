@@ -27,6 +27,7 @@ import {
     formatPatchOpPreview,
     validateChatWriteAcknowledgement,
 } from '../../public/scripts/chats/persistence.js';
+import { createMessagesApi } from '../../public/scripts/messages-core.js';
 import { createChatIntegrityStore } from '../../public/scripts/lib/chat-integrity-recovery.js';
 import { createBeforeUnloadCoordinator } from '../../public/scripts/lib/before-unload-coordinator.js';
 import {
@@ -1955,6 +1956,173 @@ describe('createChatPersistenceController', () => {
             errorSpy.mockRestore();
             warnSpy.mockRestore();
         }
+    });
+
+    test('appendChatMessages honors options.atIndex across early saves, chat switches, batch addMessages, null snapshots, and length divergence', async () => {
+        // 1. Omitted atIndex preserves backward-compatible append against previousMessages.length.
+        //    Explicit atIndex replaces already-saved slots in the same write lock (even without lukerGenerationId and across a chat switch).
+        const gates = [];
+        const harness = createPersistenceHarness({
+            characters: [
+                { avatar: 'Alice.png', chat: 'chat-a', name: 'Alice' },
+                { avatar: 'Bob.png', chat: 'chat-b', name: 'Bob' },
+            ],
+            thisChid: 0,
+            chat: [{ mes: 'q0', is_user: true }],
+            chatMetadata: { integrity: 'int-a-1' },
+            fetchImpl: jest.fn((url, init) => {
+                const body = JSON.parse(init.body);
+                harness.state.requests.push({ url, body });
+                if (body.file_name === 'chat-a' && url === '/api/chats/patch' && body.operations?.some(op => op.op === 'replace' && op.path === '/1')) {
+                    return Promise.resolve(createJsonResponse({ ok: true, integrity: 'int-a-3' }));
+                }
+                if (body.file_name === 'chat-a' && gates.length === 0) {
+                    return new Promise((resolve) => {
+                        gates.push({ url, body, resolve });
+                    });
+                }
+                return Promise.resolve(createJsonResponse({
+                    ok: true,
+                    appended: Array.isArray(body.messages) ? body.messages.length : undefined,
+                    integrity: `int-seq-${harness.state.requests.length + 1}`,
+                }));
+            }),
+        });
+        const targetA = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(targetA, [{ mes: 'q0', is_user: true }]);
+        harness.stateClient.seedChatMetadataSnapshot(targetA, { integrity: 'int-a-1' });
+
+        // Early extension save captures partial reply at slot 1 while in flight.
+        const replySlot = { name: 'Alice', is_user: false, is_system: false, mes: 'partial' };
+        harness.state.chat.push(replySlot);
+        const earlySavePromise = harness.controller.saveChatConditional();
+        for (let i = 0; i < 20 && gates.length < 1; i += 1) {
+            await Promise.resolve();
+        }
+        expect(gates).toHaveLength(1);
+        expect(gates[0].url).toBe('/api/chats/patch');
+
+        // Turn finishes (no lukerGenerationId, e.g. takeover or non-Luker provider) and queues appendChatMessages with atIndex: 1,
+        // then user immediately switches to Bob before earlySave resolves.
+        replySlot.mes = 'final without gen id';
+        const appendPromise = harness.controller.appendChatMessages([replySlot], 0, { atIndex: 1 });
+        harness.state.thisChid = 1;
+        harness.state.chat = [{ mes: 'Bob message', is_user: true }];
+        harness.state.chatMetadata = { integrity: 'int-b-1' };
+
+        gates[0].resolve(createJsonResponse({ ok: true, integrity: 'int-a-2' }));
+        await expect(earlySavePromise).resolves.toBe(true);
+        await expect(appendPromise).resolves.toBe(true);
+
+        // Must commit final reply via guarded replace /1 on Alice's chat rather than appending twice or returning false into a stale epoch.
+        expect(harness.state.requests.map((r) => r.url)).toEqual(['/api/chats/patch', '/api/chats/patch']);
+        expect(harness.state.requests[1].body).toMatchObject({
+            file_name: 'chat-a',
+            integrity: 'int-a-2',
+            operations: [
+                { op: 'test', path: '/1', value: { name: 'Alice', is_user: false, is_system: false, mes: 'partial' } },
+                { op: 'replace', path: '/1', value: { name: 'Alice', is_user: false, is_system: false, mes: 'final without gen id' } },
+            ],
+        });
+        expect(harness.stateClient.getChatMessageSnapshot(targetA)).toEqual([
+            { mes: 'q0', is_user: true },
+            { name: 'Alice', is_user: false, is_system: false, mes: 'final without gen id' },
+        ]);
+
+        // 2. Omitted atIndex on Bob still appends using previousMessages.length (backward compatibility for third-party callers).
+        const targetB = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(targetB, [{ mes: 'Bob message', is_user: true }]);
+        harness.stateClient.seedChatMetadataSnapshot(targetB, { integrity: 'int-b-1' });
+        harness.state.requests.length = 0;
+
+        await expect(harness.controller.appendChatMessages([{ mes: 'ext note', is_user: false }])).resolves.toBe(true);
+        expect(harness.state.requests).toHaveLength(1);
+        expect(harness.state.requests[0].url).toBe('/api/chats/append');
+        expect(harness.state.requests[0].body.expected_message_count).toBe(1);
+
+        // 3. Invalid or divergent atIndex returns false without issuing a blind append; null snapshot still forwards expected_message_count: atIndex.
+        harness.state.requests.length = 0;
+        await expect(harness.controller.appendChatMessages([{ mes: 'bad-slot' }], 0, { atIndex: -1 })).resolves.toBe(false);
+        await expect(harness.controller.appendChatMessages([{ mes: 'gap-slot' }], 0, { atIndex: 5 })).resolves.toBe(false);
+        expect(harness.state.requests).toHaveLength(0);
+
+        harness.stateClient.invalidateChatWriteSnapshot(targetB);
+        await expect(harness.controller.appendChatMessages([{ mes: 'null-snap-slot-2' }], 0, { atIndex: 2 })).resolves.toBe(true);
+        expect(harness.state.requests).toHaveLength(1);
+        expect(harness.state.requests[0].url).toBe('/api/chats/append');
+        expect(harness.state.requests[0].body.expected_message_count).toBe(2);
+
+        // 4. createMessagesApi.addMessages passes atIndex for contiguous tail batches so an early saveChatConditional inside MESSAGE_SENT/MESSAGE_RECEIVED never double-appends.
+        const batchHarness = createPersistenceHarness({
+            chat: [{ mes: 'seed', is_user: true }],
+            chatMetadata: { integrity: 'int-batch-1' },
+            fetchImpl: jest.fn(async (url, init) => {
+                const body = JSON.parse(init.body);
+                batchHarness.state.requests.push({ url, body });
+                return createJsonResponse({
+                    ok: true,
+                    appended: Array.isArray(body.messages) ? body.messages.length : undefined,
+                    integrity: `int-batch-${batchHarness.state.requests.length + 1}`,
+                });
+            }),
+        });
+        const batchTarget = batchHarness.stateClient.resolveChatStateTarget();
+        batchHarness.stateClient.seedChatMessageSnapshot(batchTarget, [{ mes: 'seed', is_user: true }]);
+        batchHarness.stateClient.seedChatMetadataSnapshot(batchTarget, { integrity: 'int-batch-1' });
+
+        let mutateStructureDuringEmit = false;
+        const messagesApi = createMessagesApi({
+            getChat: () => batchHarness.state.chat,
+            getChatMetadata: () => batchHarness.state.chatMetadata,
+            appendChatMessages: batchHarness.controller.appendChatMessages,
+            saveChatConditional: batchHarness.controller.saveChatConditional,
+            eventSource: {
+                emit: async (eventType, index) => {
+                    if (eventType === 'message_received' && index === 2) {
+                        if (mutateStructureDuringEmit) {
+                            batchHarness.state.chat.push({ mes: 'listener-extra-tail', is_user: false });
+                        }
+                        await batchHarness.controller.saveChatConditional();
+                    }
+                },
+            },
+            event_types: {
+                MESSAGE_SENT: 'message_sent',
+                MESSAGE_RECEIVED: 'message_received',
+                USER_MESSAGE_RENDERED: 'user_message_rendered',
+                CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+            },
+            chatElement: { find: () => ({ length: 0 }) },
+        });
+
+        const addedIndices = await messagesApi.addMessages([
+            { mes: 'batch-user', is_user: true },
+            { mes: 'batch-assistant', is_user: false },
+        ]);
+        expect(addedIndices).toEqual([1, 2]);
+        expect(batchHarness.state.requests.some((r) => r.url === '/api/chats/append')).toBe(false);
+        expect(batchHarness.stateClient.getChatMessageSnapshot(batchTarget)).toEqual([
+            { mes: 'seed', is_user: true },
+            { mes: 'batch-user', is_user: true },
+            { mes: 'batch-assistant', is_user: false },
+        ]);
+
+        // When an event listener alters chat length so indices are no longer a contiguous tail append, addMessages falls back to saveChatConditional without appending duplicates.
+        batchHarness.state.requests.length = 0;
+        mutateStructureDuringEmit = true;
+        batchHarness.state.chat.splice(1);
+        batchHarness.stateClient.seedChatMessageSnapshot(batchTarget, [{ mes: 'seed', is_user: true }]);
+        await messagesApi.addMessages([
+            { mes: 'second-user', is_user: true },
+            { mes: 'second-assistant', is_user: false },
+        ]);
+        expect(batchHarness.state.requests.some((r) => r.url === '/api/chats/append')).toBe(false);
+        expect(batchHarness.stateClient.getChatMessageSnapshot(batchTarget)).toEqual([
+            { mes: 'seed', is_user: true },
+            { mes: 'second-user', is_user: true },
+            { mes: 'second-assistant', is_user: false },
+            { mes: 'listener-extra-tail', is_user: false },
+        ]);
     });
 });
 

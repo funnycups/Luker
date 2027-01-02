@@ -2723,7 +2723,10 @@ export function createGenerationOrchestrator(host) {
         if (serverPersistedReply) {
             await host.reconcileServerPersistedReply(genCtx.isStaleEpoch);
         } else if (canUseIncrementalAppend) {
-            const appended = await host.appendChatMessages([chatAfterSave[chatAfterSave.length - 1]], 0, ackSaveOptions);
+            const appended = await host.appendChatMessages([chatAfterSave[chatAfterSave.length - 1]], 0, {
+                ...ackSaveOptions,
+                atIndex: chatAfterSave.length - 1,
+            });
             if (!appended && !genCtx.isStaleEpoch()) {
                 await host.saveChatConditional(ackSaveOptions);
             }

@@ -24,6 +24,7 @@ import {
     attachChatMessagePatchTests,
     buildChatMessagePatchOperations as defaultBuildChatMessagePatchOperations,
     buildChatMetadataPatchOperationsAsync as defaultBuildChatMetadataPatchOperationsAsync,
+    extractTopMessageIndexFromPath,
 } from './state-client.js';
 
 function hasValidIntegrity(metadata) {
@@ -51,6 +52,76 @@ function summarizeLukerGenerationIdsForMessages(messages) {
     return [...new Set(messages
         .map(message => String(message?.extra?.luker_generation_id || '').trim())
         .filter(Boolean))];
+}
+
+const METADATA_ONLY_PATCH_PATH_RE = /^\/(?:(?:body\/)?\d+\/(?:extra|swipe_info\/\d+\/extra)(?:\/|$)|(?:header\/)?chat_metadata(?:\/|$)|extra(?:\/|$))/;
+
+function patchOperationsTouchMessageContent(operations) {
+    if (!Array.isArray(operations)) {
+        return false;
+    }
+
+    for (const op of operations) {
+        if (!op || typeof op !== 'object') {
+            continue;
+        }
+        const opName = String(op.op || '').trim().toLowerCase();
+        if (opName === 'test') {
+            continue;
+        }
+        const opPath = String(op.path || '').trim();
+        if (!opPath || !METADATA_ONLY_PATCH_PATH_RE.test(opPath)) {
+            return true;
+        }
+        if (opName === 'move') {
+            const fromPath = String(op.from || '').trim();
+            if (!fromPath || !METADATA_ONLY_PATCH_PATH_RE.test(fromPath)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+function promoteTailMessageOperationForGenerationAck(previousMessages, messagesSnapshot, operations) {
+    if (!Array.isArray(previousMessages)
+        || !Array.isArray(messagesSnapshot)
+        || messagesSnapshot.length === 0
+        || previousMessages.length !== messagesSnapshot.length) {
+        return operations;
+    }
+
+    const tailIndex = messagesSnapshot.length - 1;
+    const retainedMutations = (Array.isArray(operations) ? operations : []).filter((op) => {
+        if (!op || typeof op !== 'object') {
+            return false;
+        }
+        if (String(op.op || '').trim().toLowerCase() === 'test') {
+            return false;
+        }
+        return extractTopMessageIndexFromPath(op.path) !== tailIndex;
+    });
+
+    return attachChatMessagePatchTests(previousMessages, [
+        ...retainedMutations,
+        {
+            op: 'replace',
+            path: `/${tailIndex}`,
+            value: messagesSnapshot[tailIndex],
+        },
+    ]);
+}
+
+function hasLukerGenerationAckPayload(payload) {
+    return Boolean(
+        payload
+        && typeof payload === 'object'
+        && (
+            (typeof payload.luker_generation_id === 'string' && payload.luker_generation_id.trim().length > 0)
+            || (Array.isArray(payload.luker_generation_ids) && payload.luker_generation_ids.length > 0)
+        ),
+    );
 }
 
 function resolveMessageSliceEnd(messages, mesId) {
@@ -470,7 +541,7 @@ function createChatWriteExecutor(deps) {
         };
     }
 
-    async function executeAppend(job, messages, retryCount = 0) {
+    async function executeAppend(job, messages, retryCount = 0, atIndex = undefined) {
         if (!Array.isArray(messages) || messages.length === 0) {
             return true;
         }
@@ -493,12 +564,37 @@ function createChatWriteExecutor(deps) {
                 return false;
             }
 
+            const hasSlotIndex = Number.isInteger(atIndex) && atIndex >= 0;
+            if (atIndex !== undefined && !hasSlotIndex) {
+                return false;
+            }
+
+            if (hasSlotIndex && Array.isArray(previousMessages)) {
+                if (previousMessages.length === atIndex + messages.length) {
+                    const replaceOperations = messages.map((message, offset) => ({
+                        op: 'replace',
+                        path: `/${atIndex + offset}`,
+                        value: message,
+                    }));
+                    return await executePatch(job, replaceOperations, retryCount);
+                }
+                if (previousMessages.length !== atIndex) {
+                    return false;
+                }
+            }
+
+            const expectedCount = hasSlotIndex ? atIndex : (Array.isArray(previousMessages) ? previousMessages.length : null);
             const appendAnchorPayload = Array.isArray(previousMessages)
                 ? {
-                    expected_message_count: previousMessages.length,
-                    expected_tail_message: previousMessages.length > 0 ? previousMessages[previousMessages.length - 1] : null,
+                    expected_message_count: expectedCount,
+                    expected_tail_message: expectedCount > 0 ? previousMessages[expectedCount - 1] : null,
                 }
-                : {};
+                : (hasSlotIndex
+                    ? {
+                        expected_message_count: atIndex,
+                        ...(atIndex === 0 ? { expected_tail_message: null } : {}),
+                    }
+                    : {});
 
             if (Array.isArray(previousMessages)) {
                 rememberMessageSnapshot(target, [...previousMessages, ...messages]);
@@ -763,6 +859,7 @@ function createChatWriteExecutor(deps) {
             : {};
         const messagesSnapshot = Array.isArray(job.messagesSnapshot) ? job.messagesSnapshot : [];
         const lukerAckPayload = buildLukerGenerationAckPayload(job);
+        const hasGenerationAck = hasLukerGenerationAckPayload(lukerAckPayload);
 
         onBeforeWrite?.();
 
@@ -778,10 +875,13 @@ function createChatWriteExecutor(deps) {
             const previousMessages = getRawMessageSnapshot(target);
 
             if (!effectiveForce && Array.isArray(previousMessages)) {
-                const operations = await buildMessagePatchOperations(previousMessages, messagesSnapshot, {
+                let operations = await buildMessagePatchOperations(previousMessages, messagesSnapshot, {
                     nextIsWireForm: true,
                     previousIsWireForm: true,
                 });
+                if (hasGenerationAck && !patchOperationsTouchMessageContent(operations)) {
+                    operations = promoteTailMessageOperationForGenerationAck(previousMessages, messagesSnapshot, operations);
+                }
 
                 if (operations.length > 0) {
                     refreshSnapshotIntegrityFromActiveLive(target, metadata);
@@ -854,7 +954,7 @@ function createChatWriteExecutor(deps) {
                             return false;
                         }
                     }
-                } else {
+                } else if (!hasGenerationAck) {
                     if (transport.isGroup) {
                         const previousMetadata = getRawMetadataSnapshot(target);
                         const metadataOperations = await buildMetadataPatchOperationsAsync(previousMetadata, metadata, {
@@ -1480,6 +1580,11 @@ export function createChatPersistenceController(host) {
         if (!Array.isArray(messages) || messages.length === 0) {
             return true;
         }
+        const hasExplicitAtIndex = options !== null && typeof options === 'object' && options.atIndex !== undefined;
+        if (hasExplicitAtIndex && (!Number.isInteger(options.atIndex) || options.atIndex < 0)) {
+            return false;
+        }
+        const atIndex = hasExplicitAtIndex ? options.atIndex : undefined;
         const queuedMessages = cloneAsJsonWire(messages) ?? messages;
         const captured = captureWriteJob({
             withMessages: false,
@@ -1493,7 +1598,7 @@ export function createChatPersistenceController(host) {
             return false;
         }
         return await trackChatSaving(() => runSerializedChatWrite(
-            () => executor.executeAppend(captured.job, queuedMessages, retryCount),
+            () => executor.executeAppend(captured.job, queuedMessages, retryCount, atIndex),
         ));
     }
 

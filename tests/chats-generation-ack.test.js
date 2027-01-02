@@ -5,7 +5,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, afterEach } from '@jest/globals';
+import {
+    createChatPersistenceController,
+    executeGroupChatSaveAttempt,
+} from '../public/scripts/chats/persistence.js';
+import { createChatStateClient } from '../public/scripts/chats/state-client.js';
+import { createChatIntegrityStore } from '../public/scripts/lib/chat-integrity-recovery.js';
+import {
+    resetAllRuntimeStores,
+    setCharacters,
+    setChat,
+    setChatMetadata,
+    setMainApi,
+    setThisChid,
+} from '../public/scripts/state/index.js';
 import { router as chatsRouter } from '../src/endpoints/chats.js';
 import { flushChatBackups } from '../src/chats/backups.js';
 import { patchOperationsTouchMessageContent } from '../src/chats/transforms.js';
@@ -17,10 +31,15 @@ import {
 import {
     acknowledgePersistedTasksById,
     attachChatPersistence,
+    captureChatBodyAnchor,
     completePersistedTask,
     persistTaskIfUnacked,
 } from '../src/luker-dispatch/chat-persistence.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
+
+afterEach(() => {
+    resetAllRuntimeStores();
+});
 
 async function createChatRouteHarness(label) {
     const tempRoot = (await currentScopeForResources().directory(label)).path;
@@ -622,6 +641,335 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(conflictingSoloAppend.body.error).toBe('integrity');
         } finally {
             acknowledgePersistedTasksById(mockReq, [soloJobId, groupJobId]);
+            flushChatBackups(backupsDir);
+        }
+    });
+
+    test.each([
+        ['append-partial', 'append', 'partial'],
+        ['append-extra-only', 'append', 'extra-only'],
+        ['append-identical', 'append', 'identical'],
+        ['save-extra-only', 'save', 'extra-only'],
+        ['save-identical', 'save', 'identical'],
+    ])('client persistence controller prevents duplicate replies and ACKs server generation tasks after early extension save (%s)', async (_label, commitStrategy, earlySaveMode) => {
+        const { app, mockReq, persistTarget, chatFile, backupsDir, initialMessage } = await createChatRouteHarness(`ctrl-early-${_label}`);
+
+        const seedRes = await request(app)
+            .post('/api/chats/save')
+            .send({
+                avatar_url: 'Hero.png',
+                file_name: chatFile,
+                force: true,
+                chat: [
+                    { user_name: 'User', character_name: 'Hero', chat_metadata: {} },
+                    initialMessage,
+                ],
+            });
+        expect(seedRes.status).toBe(200);
+        const initialIntegrity = seedRes.body.integrity;
+
+        const metadata = { integrity: initialIntegrity };
+        const reply = {
+            name: 'Hero',
+            is_user: false,
+            is_system: false,
+            mes: earlySaveMode === 'partial' ? 'partial stream' : 'final reply',
+            extra: {
+                ext_tag: 'preserved',
+                ...(earlySaveMode === 'identical' ? { finish_reason: 'stop' } : {}),
+            },
+        };
+        setMainApi('openai');
+        setCharacters([{ name: 'Hero', avatar: 'Hero.png', chat: chatFile }]);
+        setThisChid(0);
+        setChatMetadata(metadata);
+        setChat([initialMessage, reply]);
+
+        const host = {
+            getSelectedGroup: () => null,
+            getGroups: () => [],
+            getCurrentChatId: () => chatFile,
+            getCharacterName: (character) => character?.name || '',
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            chatIntegrityStore: createChatIntegrityStore({
+                getActiveTarget: () => ({ is_group: false, avatar_url: 'Hero.png', file_name: chatFile, char_name: 'Hero' }),
+                getLiveChatMetadata: () => metadata,
+            }),
+            fetchImpl: async (url, init) => {
+                const res = await request(app)
+                    .post(url)
+                    .set('Content-Type', 'application/json')
+                    .send(typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body);
+                return new Response(JSON.stringify(res.body), {
+                    status: res.status,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            },
+            saveTokenCacheDebounced: () => {},
+            saveItemizedPromptsDebounced: () => {},
+            isChatTransitionInProgress: () => false,
+            isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+            toastr: { error: () => {}, warning: () => {}, info: () => {} },
+            t: String.raw,
+        };
+        const stateClient = createChatStateClient(host);
+        const activeTarget = stateClient.resolveChatStateTarget();
+        stateClient.seedChatMessageSnapshot(activeTarget, [initialMessage]);
+        stateClient.seedChatMetadataSnapshot(activeTarget, metadata);
+        const controller = createChatPersistenceController({ ...host, ...stateClient });
+
+        const persistedTargetWithIntegrity = { ...persistTarget, integrity: initialIntegrity };
+        const bodyAnchor = await captureChatBodyAnchor({ request: mockReq, persistTarget: persistedTargetWithIntegrity });
+        expect(bodyAnchor?.messageCount).toBe(1);
+
+        const round1Id = `early-r1-${randomUUID()}`;
+        const round2Id = `early-r2-${randomUUID()}`;
+        const task1 = createDeliveryTask(mockReq, { taskId: round1Id, endpoint: 'chat-completions' });
+        const task2 = createDeliveryTask(mockReq, { taskId: round2Id, endpoint: 'chat-completions' });
+        attachChatPersistence(task1, { request: mockReq, persistTarget: persistedTargetWithIntegrity, bodyAnchor });
+        attachChatPersistence(task2, { request: mockReq, persistTarget: persistedTargetWithIntegrity, bodyAnchor });
+
+        try {
+            await completePersistedTask(task1, { text: 'round 1' });
+            await completePersistedTask(task2, { text: 'final reply' });
+            expect(task1.status).toBe('awaiting_ack');
+            expect(task2.status).toBe('awaiting_ack');
+
+            // Untagged early extension save lands before the generation commit runs.
+            await expect(controller.saveChatConditional()).resolves.toBe(true);
+            expect(task1.acked).toBe(false);
+            expect(task2.acked).toBe(false);
+
+            // Finalize reply in live chat and commit with generation ACK options.
+            reply.mes = 'final reply';
+            reply.extra.finish_reason = 'stop';
+            const ackSaveOptions = {
+                lukerGenerationId: round2Id,
+                lukerGenerationIds: [round1Id, round2Id],
+            };
+
+            const committed = commitStrategy === 'append'
+                ? await controller.appendChatMessages([reply], 0, {
+                    ...ackSaveOptions,
+                    atIndex: 1,
+                })
+                : await controller.saveChatConditional(ackSaveOptions);
+            expect(committed).toBe(true);
+
+            expect(task1).toMatchObject({ status: 'completed', acked: true });
+            expect(task2).toMatchObject({ status: 'completed', acked: true });
+
+            // Grace-period fallback must see both tasks already ACKed and neither fail nor append duplicates.
+            await persistTaskIfUnacked(task1);
+            await persistTaskIfUnacked(task2);
+            expect(task1.status).toBe('completed');
+            expect(task2.status).toBe('completed');
+
+            const getRes = await request(app)
+                .post('/api/chats/get')
+                .send({ avatar_url: 'Hero.png', file_name: chatFile });
+            expect(getRes.status).toBe(200);
+            const [, ...storedMessages] = getRes.body;
+            expect(storedMessages).toHaveLength(2);
+            expect(storedMessages[1]).toMatchObject({
+                name: 'Hero',
+                mes: 'final reply',
+                extra: { ext_tag: 'preserved', finish_reason: 'stop' },
+            });
+        } finally {
+            acknowledgePersistedTasksById(mockReq, [round1Id, round2Id]);
+            flushChatBackups(backupsDir);
+        }
+    });
+
+    test('null-snapshot appendChatMessages({ atIndex }) rejects stale append with 409 and group saveChatConditional(ackSaveOptions) ACKs identical early saves', async () => {
+        const { app, mockReq, persistTarget, chatFile, backupsDir, initialMessage } = await createChatRouteHarness('ctrl-null-and-group');
+
+        // Part 1: Solo null local snapshot after an early partial save on server -> appendChatMessages({ atIndex: 1 }) gets 409, refreshes snapshot, and fallback saveChatConditional commits + ACKs without duplicating.
+        const seedSolo = await request(app)
+            .post('/api/chats/save')
+            .send({
+                avatar_url: 'Hero.png',
+                file_name: chatFile,
+                force: true,
+                chat: [
+                    { user_name: 'User', character_name: 'Hero', chat_metadata: {} },
+                    initialMessage,
+                    { name: 'Hero', is_user: false, is_system: false, mes: 'early partial on disk', extra: {} },
+                ],
+            });
+        expect(seedSolo.status).toBe(200);
+        const soloIntegrity = seedSolo.body.integrity;
+
+        const soloMeta = { integrity: soloIntegrity };
+        const finalSoloReply = {
+            name: 'Hero',
+            is_user: false,
+            is_system: false,
+            mes: 'final solo reply',
+            extra: { finish_reason: 'stop' },
+        };
+        setMainApi('openai');
+        setCharacters([{ name: 'Hero', avatar: 'Hero.png', chat: chatFile }]);
+        setThisChid(0);
+        setChatMetadata(soloMeta);
+        setChat([initialMessage, finalSoloReply]);
+
+        const postApp = async (url, init) => {
+            const res = await request(app)
+                .post(url)
+                .set('Content-Type', 'application/json')
+                .send(typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body);
+            return new Response(JSON.stringify(res.body), {
+                status: res.status,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        };
+
+        const soloHost = {
+            getSelectedGroup: () => null,
+            getGroups: () => [],
+            getCurrentChatId: () => chatFile,
+            getCharacterName: (character) => character?.name || '',
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            chatIntegrityStore: createChatIntegrityStore({
+                getActiveTarget: () => ({ is_group: false, avatar_url: 'Hero.png', file_name: chatFile, char_name: 'Hero' }),
+                getLiveChatMetadata: () => soloMeta,
+            }),
+            fetchImpl: postApp,
+            saveTokenCacheDebounced: () => {},
+            saveItemizedPromptsDebounced: () => {},
+            isChatTransitionInProgress: () => false,
+            isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+            toastr: { error: () => {}, warning: () => {}, info: () => {} },
+            t: String.raw,
+        };
+        const soloClient = createChatStateClient(soloHost);
+        // Leave message snapshot unseeded (null) to simulate invalidated local snapshot!
+        expect(soloClient.getChatMessageSnapshot(soloClient.resolveChatStateTarget())).toBeNull();
+        const soloController = createChatPersistenceController({ ...soloHost, ...soloClient });
+
+        const soloGenId = `null-snap-gen-${randomUUID()}`;
+        const soloTask = createDeliveryTask(mockReq, { taskId: soloGenId, endpoint: 'chat-completions' });
+        attachChatPersistence(soloTask, {
+            request: mockReq,
+            persistTarget: { ...persistTarget, integrity: soloIntegrity },
+            bodyAnchor: { exists: true, messageCount: 1, lastMessage: initialMessage },
+        });
+
+        // Part 2: Group identical early save followed by saveChatConditional({ lukerGenerationId }).
+        const groupId = 'grp-early-ack';
+        const groupChatId = 'grp-chat-early-ack';
+        const groupReply = { name: 'Hero', is_user: false, is_system: false, mes: 'group final', extra: { finish_reason: 'stop' } };
+        const seedGroup = await request(app)
+            .post('/api/chats/group/save')
+            .send({
+                id: groupChatId,
+                force: true,
+                chat: [
+                    { chat_metadata: {} },
+                    initialMessage,
+                    groupReply,
+                ],
+            });
+        expect(seedGroup.status).toBe(200);
+        const groupIntegrity = seedGroup.body.integrity;
+        const groupGenId = `grp-early-gen-${randomUUID()}`;
+        const groupTask = createDeliveryTask(mockReq, { taskId: groupGenId, endpoint: 'chat-completions' });
+        attachChatPersistence(groupTask, {
+            request: mockReq,
+            persistTarget: { kind: 'group', id: groupChatId, char_name: 'Hero', integrity: groupIntegrity },
+            bodyAnchor: { exists: true, messageCount: 1, lastMessage: initialMessage },
+        });
+
+        const warnSpy = console.warn;
+        console.warn = () => {};
+        try {
+            await completePersistedTask(soloTask, { text: 'final solo reply' });
+            const appended = await soloController.appendChatMessages([finalSoloReply], 0, {
+                lukerGenerationId: soloGenId,
+                atIndex: 1,
+            });
+            expect(appended).toBe(false);
+            await expect(soloController.saveChatConditional({ lukerGenerationId: soloGenId })).resolves.toBe(true);
+            expect(soloTask).toMatchObject({ status: 'completed', acked: true });
+
+            const soloRead = await request(app)
+                .post('/api/chats/get')
+                .send({ avatar_url: 'Hero.png', file_name: chatFile });
+            expect(soloRead.body.slice(1)).toHaveLength(2);
+            expect(soloRead.body[2]).toMatchObject({ mes: 'final solo reply', extra: { finish_reason: 'stop' } });
+
+            await completePersistedTask(groupTask, { text: 'group final' });
+            const groupMeta = { integrity: groupIntegrity };
+            const groups = [{ id: groupId, chat_id: groupChatId }];
+            const groupHost = {
+                getSelectedGroup: () => groupId,
+                getGroups: () => groups,
+                getCurrentChatId: () => groupChatId,
+                getCharacterName: () => 'Hero',
+                getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+                loadGroupChat: async (id) => {
+                    const res = await request(app).post('/api/chats/group/get').send({ id });
+                    return res.body;
+                },
+                chatIntegrityStore: createChatIntegrityStore({
+                    getActiveTarget: () => ({ is_group: true, id: groupChatId }),
+                    getLiveChatMetadata: () => groupMeta,
+                }),
+                fetchImpl: postApp,
+                saveTokenCacheDebounced: () => {},
+                saveItemizedPromptsDebounced: () => {},
+                isChatTransitionInProgress: () => false,
+                isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+                toastr: { error: () => {}, warning: () => {}, info: () => {} },
+                t: String.raw,
+            };
+            const groupClient = createChatStateClient(groupHost);
+            const gTarget = groupClient.resolveChatStateTarget();
+            groupClient.seedChatMessageSnapshot(gTarget, [initialMessage, groupReply]);
+            groupClient.seedChatMetadataSnapshot(gTarget, groupMeta);
+            setChat([initialMessage, groupReply]);
+            setChatMetadata(groupMeta);
+
+            const groupController = createChatPersistenceController({
+                ...groupHost,
+                ...groupClient,
+                saveGroupChat: (gid, shouldSaveGroup, force, retryAttempt, context) => executeGroupChatSaveAttempt({
+                    groupId: gid,
+                    shouldSaveGroup,
+                    force,
+                    retryAttempt,
+                    context,
+                    groups,
+                    chat: [initialMessage, groupReply],
+                    chatMetadata: groupMeta,
+                    getRequestHeaders: groupHost.getRequestHeaders,
+                    loadGroupChat: groupHost.loadGroupChat,
+                    editGroup: async () => {},
+                    seedChatMetadataSnapshot: groupClient.seedChatMetadataSnapshot,
+                    seedChatMessageSnapshot: groupClient.seedChatMessageSnapshot,
+                    getChatMetadataSnapshot: groupClient.getChatMetadataSnapshot,
+                    getChatMessageSnapshot: groupClient.getChatMessageSnapshot,
+                    applyIntegrityFromWritePayloadToTarget: groupClient.applyIntegrityFromWritePayloadToTarget,
+                    consumePendingForceOverwrite: groupClient.consumePendingForceOverwrite,
+                    refreshSnapshotIntegrityFromActiveLive: groupClient.refreshSnapshotIntegrityFromActiveLive,
+                    resolveChatWriteConflictForTarget: groupClient.resolveChatWriteConflictForTarget,
+                    invalidateChatWriteSnapshot: groupClient.invalidateChatWriteSnapshot,
+                    isChatTransitionInProgress: groupHost.isChatTransitionInProgress,
+                    toastr: groupHost.toastr,
+                    t: groupHost.t,
+                    fetchImpl: postApp,
+                }),
+            });
+
+            await expect(groupController.saveChatConditional({ lukerGenerationId: groupGenId })).resolves.toBe(true);
+            expect(groupTask).toMatchObject({ status: 'completed', acked: true });
+            await persistTaskIfUnacked(groupTask);
+            expect(groupTask.status).toBe('completed');
+        } finally {
+            console.warn = warnSpy;
+            acknowledgePersistedTasksById(mockReq, [soloGenId, groupGenId]);
             flushChatBackups(backupsDir);
         }
     });

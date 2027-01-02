@@ -461,7 +461,7 @@ export async function runTakeoverLifecycle({
         if (serverPersistedReply) {
             await reconcileServerPersistedReply?.();
         } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([liveChat[placeholderId]]);
+            const appended = await appendChatMessages([liveChat[placeholderId]], 0, { atIndex: placeholderId });
             if (!appended && !isStale()) {
                 await saveChatConditional();
             }
