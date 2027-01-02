@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { decode } from 'html-entities';
 
 import { isPathUnderParent } from './util.js';
 
@@ -6,11 +7,16 @@ import { isPathUnderParent } from './util.js';
 // path prefix somewhere in the raw JSONL (message body HTML, extra.*,
 // metadata, or HTML comments authored by extensions).
 // Quoted occurrences (JSON string values or escaped `\"` inside one) treat
-// spaces as part of the filename until the closing quote; unquoted matches
-// stop at whitespace or markup characters. The negative lookbehind keeps
-// `/user/images/...` substrings of external URLs out of the results.
-const LOCAL_IMAGE_PATTERN = /(?:(?<=["'])\/user\/images\/[^\\"']+)|(?<![\w./-])\/user\/images\/[^\s"'<>\\]+/g;
+// spaces as part of the filename until the closing quote; double-quoted and
+// unquoted paths also allow apostrophes (`Jeanne d'Arc`). Each pass runs
+// separately so a quoted JSON string starting with a path cannot hide inline
+// references later in the same string, and the negative lookbehind keeps
+// external URLs and single-quoted attributes out of the unquoted pass.
+const DOUBLE_QUOTED_IMAGE_PATTERN = /(?<=")\/user\/images\/[^\\"<>]+/g;
+const SINGLE_QUOTED_IMAGE_PATTERN = /(?<=')\/user\/images\/[^\\'<>]+/g;
+const UNQUOTED_IMAGE_PATTERN = /(?<![\w./"'-])\/user\/images\/[^\s"<>\\]+/g;
 const TRAILING_PUNCTUATION_PATTERN = /[),;!?>]+$/;
+const TRAILING_DECODED_PUNCTUATION_PATTERN = /[),;!?>"']+$/;
 
 /**
  * Extracts unique client-relative media paths from raw chat text.
@@ -22,15 +28,28 @@ export function extractLocalMediaPaths(rawText) {
         return [];
     }
     const found = new Set();
-    for (const match of rawText.matchAll(LOCAL_IMAGE_PATTERN)) {
-        let candidate = match[0].replace(TRAILING_PUNCTUATION_PATTERN, '');
-        try {
-            candidate = decodeURIComponent(candidate);
-        } catch { /* keep the raw form when it is not valid percent-encoding */ }
-        if (!candidate.startsWith('/user/images/')) {
-            continue;
+    const rawMatches = new Set();
+    for (const pattern of [DOUBLE_QUOTED_IMAGE_PATTERN, SINGLE_QUOTED_IMAGE_PATTERN, UNQUOTED_IMAGE_PATTERN]) {
+        for (const match of rawText.matchAll(pattern)) {
+            rawMatches.add(match[0]);
         }
-        found.add(candidate);
+    }
+    for (const match of rawMatches) {
+        const candidates = [match.replace(TRAILING_PUNCTUATION_PATTERN, '')];
+        // Markup escapes `&` and quotes in the path; decode before stripping
+        // trailing punctuation so terminal entities like `&quot;` stay intact.
+        if (match.includes('&')) {
+            candidates.push(decode(match).replace(TRAILING_DECODED_PUNCTUATION_PATTERN, ''));
+        }
+        for (let candidate of new Set(candidates)) {
+            try {
+                candidate = decodeURIComponent(candidate);
+            } catch { /* keep the raw form when it is not valid percent-encoding */ }
+            if (!candidate.startsWith('/user/images/')) {
+                continue;
+            }
+            found.add(candidate);
+        }
     }
     return [...found];
 }

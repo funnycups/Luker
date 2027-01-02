@@ -144,6 +144,10 @@ export async function resolveConfinedMediaPath(userRoot, relativeOrAbsPath, opti
         stat = await fsPromises.lstat(diskPath);
         exists = true;
     } catch (error) {
+        // Text right after a path in a chat can turn it into an impossible path.
+        if (error?.code === 'ENAMETOOLONG' || error?.code === 'ENOTDIR') {
+            return null;
+        }
         if (error?.code !== 'ENOENT') {
             throw error;
         }
