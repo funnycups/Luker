@@ -1222,25 +1222,41 @@ function applyManagedEntriesToLorebook(data, settings, managedEntries = []) {
     const existingManagedEntries = listManagedEntries(data);
     const existingById = new Map(existingManagedEntries.map(entry => [entry.entryId, entry]));
     const existingRawById = new Map(existingManagedEntries.map(entry => [entry.entryId, data.entries[entry.uid]]));
-    // Retained entries keep their uid, so allocate new ones before clearing the book.
-    let nextUid = getNextLorebookUid(data.entries);
     for (const entry of existingManagedEntries) {
         delete data.entries[entry.uid];
     }
 
+    const usedUids = new Set(
+        Object.keys(data.entries).map(Number).filter(uid => Number.isInteger(uid) && uid >= 0),
+    );
+    const retainedUidById = new Map();
     for (const spec of normalizedEntries) {
-        const existing = existingById.get(spec.entryId) || null;
-        const uid = existing ? Number(existing.uid) : nextUid;
+        const existing = existingById.get(spec.entryId);
+        const uid = existing ? Number(existing.uid) : NaN;
+        if (Number.isInteger(uid) && uid >= 0 && !usedUids.has(uid)) {
+            usedUids.add(uid);
+            retainedUidById.set(spec.entryId, uid);
+        }
+    }
+
+    let nextUid = 0;
+    for (const spec of normalizedEntries) {
+        let uid = retainedUidById.get(spec.entryId);
+        if (uid === undefined) {
+            while (usedUids.has(nextUid)) {
+                nextUid += 1;
+            }
+            uid = nextUid;
+            usedUids.add(uid);
+            nextUid += 1;
+        }
         data.entries[uid] = createManagedLorebookEntry(uid, {
             entryId: spec.entryId,
             title: spec.title,
             keywords: spec.keywords,
             content: spec.content,
             alwaysInject: spec.alwaysInject,
-        }, settings, existing ? existingRawById.get(spec.entryId) || null : null);
-        if (!existing) {
-            nextUid += 1;
-        }
+        }, settings, existingRawById.get(spec.entryId) || null);
     }
 }
 
