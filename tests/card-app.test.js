@@ -7,6 +7,7 @@ import request from 'supertest';
 import { router as cardAppRouter, extractCardAppFiles, packCardAppFiles, deleteCardAppFiles } from '../src/endpoints/card-app.js';
 import { encodeCardAppFilePath } from '../public/scripts/extensions/card-app/studio/file-path.js';
 import { initStorage, setReadOnly } from '../src/storage/index.js';
+import { getConfigEnvKeys } from '../src/util/config.js';
 
 // Use a temp directory for tests
 let tmpDir;
@@ -527,6 +528,113 @@ describe('card-app HTTP routes security', () => {
                 process.env.LUKER_GIT_BACKEND = prevBackend;
             }
         }
+    });
+
+    describe.each(['system', 'builtin'])('version history with the %s git backend', (backend) => {
+        const base = '/api/card-app/history-char';
+        const savedEnv = {};
+        let app;
+
+        beforeEach(async () => {
+            for (const key of getConfigEnvKeys('git.backend')) {
+                savedEnv[key] = process.env[key];
+                delete process.env[key];
+            }
+            process.env.LUKER_GIT_BACKEND = backend;
+            app = buildApp();
+            await save('index.js', 'v0');
+            // The first history request creates the repository.
+            await history();
+        });
+
+        afterEach(() => {
+            for (const [key, value] of Object.entries(savedEnv)) {
+                if (value === undefined) {
+                    delete process.env[key];
+                } else {
+                    process.env[key] = value;
+                }
+            }
+        });
+
+        async function save(file, content) {
+            await request(app).put(`${base}/${file}`).send({ content }).expect(200);
+        }
+
+        async function commits() {
+            return (await request(app).get(`${base}/history`).expect(200)).body.commits;
+        }
+
+        async function history() {
+            return (await commits()).map(commit => commit.message);
+        }
+
+        async function rollback(hash) {
+            await request(app).post(`${base}/rollback`).send({ hash }).expect(200);
+        }
+
+        function projectFiles() {
+            const dir = path.join(cardAppsDir, 'history-char');
+            const names = fs.readdirSync(dir).filter(name => name !== '.git').sort();
+            return Object.fromEntries(names.map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
+        }
+
+        test.each([
+            ['directly after each other', async (tasks) => { for (const task of tasks) await task(); }],
+            ['at the same time', tasks => Promise.all(tasks.map(task => task()))],
+        ])('keeps all changes that arrive %s', async (_, run) => {
+            await save('old.js', 'old');
+            await save('gone.js', 'gone');
+            await run([
+                () => save('index.js', 'v1'),
+                () => save('a.js', 'a'),
+                () => request(app).post(`${base}/rename`).send({ from: 'old.js', to: 'new.js' }).expect(200),
+                () => request(app).delete(`${base}/gone.js`).expect(200),
+                () => save('b.js', 'b'),
+            ]);
+            const expected = { 'a.js': 'a', 'b.js': 'b', 'index.js': 'v1', 'new.js': 'old' };
+            expect(projectFiles()).toEqual(expected);
+            const version = (await commits())[0].fullHash;
+
+            for (const file of Object.keys(expected)) {
+                await save(file, 'broken');
+            }
+            await rollback(version);
+            expect(projectFiles()).toEqual(expected);
+        });
+
+        test('rolls back only after the version of the last save is complete', async () => {
+            const target = (await commits())[0].fullHash;
+            // Many new files keep the commit busy while the rollback arrives.
+            for (let i = 0; i < 200; i++) {
+                fs.writeFileSync(path.join(cardAppsDir, 'history-char', `asset-${i}.txt`), String(i));
+            }
+            await save('index.js', 'v1');
+            await rollback(target);
+
+            expect(projectFiles()).toEqual({ 'index.js': 'v0' });
+            expect(await history()).toEqual(['Initial commit']);
+        });
+    });
+
+    test('a failed commit or rollback neither fails a save nor blocks later versions', async () => {
+        const app = buildApp();
+        const base = '/api/card-app/locked-char';
+        const messages = async () => (await request(app).get(`${base}/history`).expect(200)).body.commits.map(commit => commit.message);
+
+        await request(app).put(`${base}/index.js`).send({ content: 'v0' }).expect(200);
+        expect(await messages()).toEqual(['Initial commit']);
+
+        const indexLock = path.join(cardAppsDir, 'locked-char', '.git', 'index.lock');
+        fs.writeFileSync(indexLock, '');
+        await request(app).put(`${base}/a.js`).send({ content: 'a' }).expect(200);
+        expect(await messages()).toEqual(['Initial commit']);
+
+        fs.rmSync(indexLock);
+        await request(app).post(`${base}/rollback`).send({ hash: 'deadbeef' }).expect(500);
+        await request(app).put(`${base}/b.js`).send({ content: 'b' }).expect(200);
+        expect(await messages()).toEqual(['[Studio] write b.js', 'Initial commit']);
+        expect(fs.readFileSync(path.join(cardAppsDir, 'locked-char', 'a.js'), 'utf8')).toBe('a');
     });
 
     test('enforces read-only guard even before initStorage is called', async () => {

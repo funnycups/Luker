@@ -488,11 +488,12 @@ class IsomorphicGitClient {
         // index entry, even if the contents differ. Walk the workdir ourselves
         // and stage everything we find through git.add, then sweep the index for
         // entries whose backing file no longer exists.
-        const tracked = new Set();
-        for (const filepath of await listWorkdirFiles(dir)) {
-            await git.add({ fs, dir, filepath });
-            tracked.add(filepath);
+        const files = await listWorkdirFiles(dir);
+        // Every call rewrites the index, so stage in batches. A batch is read into memory at once.
+        for (let i = 0; i < files.length; i += 10) {
+            await git.add({ fs, dir, filepath: files.slice(i, i + 10) });
         }
+        const tracked = new Set(files);
         for (const filepath of await git.listFiles({ fs, dir })) {
             if (!tracked.has(filepath)) {
                 await git.remove({ fs, dir, filepath });
