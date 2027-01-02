@@ -14,20 +14,39 @@ const ENDS_WITH_WORD_CHAR = new RegExp(`${WORD_CHAR}$`, 'u');
  * @returns {boolean} Whether the text contains at least that many hits
  */
 export function containsBlacklistedWords(text, blacklist, threshold) {
-    const entries = blacklist
-        .filter(entry => typeof entry === 'string' && entry.trim())
-        .map(entry => entry.trim().normalize());
+    const entries = [...new Set(
+        blacklist
+            .filter(entry => typeof entry === 'string' && entry.trim())
+            .map(entry => entry.trim().normalize().toLowerCase()),
+    )].sort((a, b) => b.length - a.length);
     if (!entries.length) {
         return false;
     }
 
     const escapeEntry = entry => entry.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    const wordEntries = entries.filter(entry => ENDS_WITH_WORD_CHAR.test(entry)).map(escapeEntry);
-    const otherEntries = entries.filter(entry => !ENDS_WITH_WORD_CHAR.test(entry)).map(escapeEntry);
-    // One edge check for all entries, because every copy of it takes time to compile.
-    const alternatives = wordEntries.length ? [`(?:${wordEntries.join('|')})(?!${WORD_CHAR})`, ...otherEntries] : otherEntries;
-    // Words that are not listed are skipped as a whole, so an entry cannot start in the middle of one.
-    // A lookbehind would do the same, but it is a syntax error before iOS 16.4.
+    // Group adjacent word-ending entries so longest-first precedence holds across all entries
+    // while sharing a single trailing word-boundary check per run.
+    const alternatives = [];
+    let wordRun = [];
+    const flushWordRun = () => {
+        if (wordRun.length) {
+            alternatives.push(`(?:${wordRun.join('|')})(?!${WORD_CHAR})`);
+            wordRun = [];
+        }
+    };
+    for (const entry of entries) {
+        const escaped = escapeEntry(entry);
+        if (ENDS_WITH_WORD_CHAR.test(entry)) {
+            wordRun.push(escaped);
+        } else {
+            flushWordRun();
+            alternatives.push(escaped);
+        }
+    }
+    flushWordRun();
+
+    // Unlisted words are consumed as whole tokens on the right branch so listed entries never
+    // match mid-word while keeping WORD_CHAR expansion minimal.
     const regex = new RegExp(`(${alternatives.join('|')})|(?:${WORD_CHAR})+`, 'giu');
     const hits = [...text.normalize().matchAll(regex)].filter(match => match[1]);
     return hits.length >= threshold;

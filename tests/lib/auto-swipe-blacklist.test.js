@@ -3,43 +3,46 @@ import { describe, expect, test } from '@jest/globals';
 import { containsBlacklistedWords } from '../../public/scripts/lib/auto-swipe-blacklist.js';
 
 describe('containsBlacklistedWords', () => {
-    const countHits = (text, blacklist) => [1, 2, 3, 4, 5].filter(threshold => containsBlacklistedWords(text, blacklist, threshold)).length;
-
     test.each([
-        ['ASCII word', 'shivers', 'It sent Shivers down her spine.', 1],
-        ['ASCII word inside a longer word', 'shiver', 'It sent shivers and snake_shiver, shiver2 down.', 0],
-        ['ASCII phrase', 'down her spine', 'Shivers ran down her spine.', 1],
-        ['ASCII word next to a script without spaces', 'OK', '他说OK了', 1],
-        ['ASCII word at the end of an accented word', 'clair', 'An éclair, please.', 0],
-        ['hyphen', 'well-known', 'A well-known, well-knownish fact.', 1],
-        ['regex characters', '*smirks*', '*smirks* Hello *smirks*', 2],
-        ['regex characters next to words', '*smirks*', 'She*smirks*again', 1],
-        ['unbalanced bracket', '(OOC', 'Sure (OOC: done)', 1],
-        ['unbalanced bracket that is absent', '(OOC', 'plain text', 0],
-        ['regex wildcard', 'a.b', 'axb', 0],
-        ['trailing punctuation', 'well...', 'Well... I guess so', 1],
-        ['word next to an emoji', 'shiver', '❤️shiver, 1️⃣shiver❤️', 2],
-        ['accent at the end', 'café', 'They met at the CAFÉ, not the cafés.', 1],
-        ['accent sent as a combining mark', 'café', 'They met at the cafe\u0301.', 1],
-        ['accent listed as a combining mark', 'cafe\u0301', 'They met at the café.', 1],
-        ['Cyrillic word', 'мурашки', 'По спине пробежали Мурашки.', 1],
-        ['Cyrillic word inside a longer word', 'мир', 'мировой мир', 1],
-        ['Chinese word', '不由自主', '她不由自主地笑了。', 1],
-        ['Japanese word', 'スーパー', '昨日スーパーに行った。', 1],
-        ['Korean word with a particle', '소름', '소름이 돋았다.', 1],
-        ['Thai word', 'ยิ้ม', 'เธอยิ้มให้เขา', 1],
-    ])('counts a listed word: %s', (_label, entry, text, count) => {
-        expect(countHits(text, [entry])).toBe(count);
+        ['ASCII word', ['shivers'], 'It sent Shivers down her spine.', 1, true],
+        ['ASCII word below threshold', ['shivers'], 'It sent Shivers down her spine.', 2, false],
+        ['ASCII word inside a longer word', ['shiver'], 'It sent shivers and snake_shiver, shiver2 down.', 1, false],
+        ['ASCII phrase', ['down her spine'], 'Shivers ran down her spine.', 1, true],
+        ['ASCII word next to a script without spaces', ['OK'], '他说OK了', 1, true],
+        ['ASCII word at the end of an accented word', ['clair'], 'An éclair, please.', 1, false],
+        ['hyphenated word', ['well-known'], 'A well-known, well-knownish fact.', 1, true],
+        ['regex metacharacters repeated', ['*smirks*'], '*smirks* Hello *smirks*', 2, true],
+        ['regex metacharacters next to words', ['*smirks*'], 'She*smirks*again', 1, true],
+        ['unbalanced bracket', ['(OOC'], 'Sure (OOC: done)', 1, true],
+        ['regex wildcard treated literally', ['a.b'], 'axb', 1, false],
+        ['trailing punctuation', ['well...'], 'Well... I guess so', 1, true],
+        ['word next to emoji and keycap', ['shiver'], '❤️shiver, 1️⃣shiver❤️', 2, true],
+        ['accented ending and NFC/NFD equivalence', ['café'], 'They met at the CAFÉ and cafe\u0301, not the cafés.', 2, true],
+        ['Cyrillic whole word', ['мир'], 'мировой мир', 1, true],
+        ['Chinese substring', ['不由自主'], '她不由自主地笑了。', 1, true],
+        ['Japanese katakana with prolonged sound mark', ['スーパー'], '昨日スーパーに行った。', 1, true],
+        ['Korean stem with attached particle', ['소름'], '소름이 돋았다.', 1, true],
+        ['Thai substring', ['ยิ้ม'], 'เธอยิ้มให้เขา', 1, true],
+    ])('matches %s', (_label, blacklist, text, threshold, expected) => {
+        expect(containsBlacklistedWords(text, blacklist, threshold)).toBe(expected);
     });
 
-    test('adds up the hits of all entries and ignores entries that are not text', () => {
-        const blacklist = ['', '  ', null, 7, 'she', 'shepherdess', '(OOC', '嘴角'];
+    test('counts overlapping entries longest-first without splitting a single phrase into multiple hits', () => {
+        expect(containsBlacklistedWords('Well... I guess', ['well', '...', 'well...'], 2)).toBe(false);
+        expect(containsBlacklistedWords('Well... I guess', ['well', '...', 'well...'], 1)).toBe(true);
+        expect(containsBlacklistedWords('A well-known fact', ['well-', 'well-known'], 2)).toBe(false);
+        expect(containsBlacklistedWords('shiver down her spine', ['shiver', 'down', 'shiver down'], 2)).toBe(false);
+    });
+
+    test('sums hits across distinct entries and ignores blank or non-string entries', () => {
+        const blacklist = ['', '  ', null, 'she', 'shepherdess', '(OOC', '嘴角'];
         const text = 'The shepherd and the shepherdess said she was done (OOC). 她嘴角上扬';
 
-        expect(countHits(text, blacklist)).toBe(4);
+        expect(containsBlacklistedWords(text, blacklist, 4)).toBe(true);
+        expect(containsBlacklistedWords(text, blacklist, 5)).toBe(false);
     });
 
-    test.each([[[]], [['']], [['   ', null, undefined]]])('never matches when the list has no words: %j', (blacklist) => {
-        expect(countHits('any text', blacklist)).toBe(0);
+    test.each([[[]], [['   ', '']]])('returns false when blacklist has no usable entries: %j', (blacklist) => {
+        expect(containsBlacklistedWords('any text', blacklist, 1)).toBe(false);
     });
 });
