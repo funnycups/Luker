@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, describe, expect, jest } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import storage from 'node-persist';
 import request from 'supertest';
 
@@ -16,6 +16,7 @@ import { initUserStorage, toKey } from '../../src/users.js';
 import { router as statsRouter } from '../../src/endpoints/stats.js';
 import * as statsEndpoint from '../../src/endpoints/stats.js';
 import {
+    calculateTotalGenTimeAndWordCountFromBody,
     evictStatsForHandle,
     flushAllStats,
     flushStatsForHandle,
@@ -535,5 +536,38 @@ describe('stats service lifecycle and bounded recreation', () => {
             await storage.clear();
             globalThis.DATA_ROOT = prevDataRoot;
         }
+    });
+});
+
+describe('calculateTotalGenTimeAndWordCountFromBody', () => {
+    const timed = (seconds) => ({ gen_started: '2026-01-01T00:00:00.000Z', gen_finished: `2026-01-01T00:00:0${seconds}.000Z` });
+    const totals = (...messages) => calculateTotalGenTimeAndWordCountFromBody(messages, new Set());
+
+    test('counts every stored reply once, whichever swipe is selected', () => {
+        const none = { totalGenTime: 0, userWordCount: 0, nonUserWordCount: 0, userMsgCount: 0, nonUserMsgCount: 0, totalSwipeCount: 0 };
+        const swipes = ['one', 'two words', '', 'now three words'];
+        const swipe_info = [timed(1), timed(2), timed(3), timed(4)];
+        const all = { ...none, totalGenTime: 10_000, nonUserWordCount: 6, nonUserMsgCount: 4, totalSwipeCount: 3 };
+        for (const [swipe_id, mes] of swipes.entries()) {
+            expect(totals({ mes, swipes, swipe_id, swipe_info, ...swipe_info[swipe_id] })).toEqual(all);
+            // The timings of the selected swipe may only be stored in `swipe_info`.
+            expect(totals({ mes, swipes, swipe_id, swipe_info })).toEqual(all);
+            // Old chats lack `swipe_info`, and the oldest ones also lack `swipe_id`.
+            expect(totals({ mes, swipes, swipe_id, ...timed(2) })).toEqual({ ...all, totalGenTime: 8000 });
+            expect(totals({ mes, swipes, ...timed(2) })).toEqual({ ...all, totalGenTime: 8000 });
+        }
+
+        // Only text counts as a reply, so "messages minus swipes" stays at one per message.
+        const single = { ...none, totalGenTime: 2000, nonUserWordCount: 2, nonUserMsgCount: 1 };
+        expect(totals({ mes: 'All good', ...timed(2) })).toEqual(single);
+        expect(totals({ mes: 'All good', swipes: ['All good'], swipe_id: 0, ...timed(2) })).toEqual(single);
+        expect(totals({ mes: 'All good', swipes: [null, 'All good', null, 7], swipe_id: 1, ...timed(2) })).toEqual(single);
+        expect(totals({ mes: 'All good', swipes: [null, 'All good'], swipe_id: 1, swipe_info: [null, timed(2)] })).toEqual(single);
+        expect(totals(null, { mes: 7 }, { mes: { text: 'x' }, swipes: 'x', swipe_info: {} })).toEqual(none);
+
+        // Swipes are replies of the character, so a user message never adds to them.
+        expect(totals({ is_user: true, mes: 'hi', swipes: ['hi', 'hello there'], swipe_id: 0 }))
+            .toEqual({ ...none, userWordCount: 3, userMsgCount: 2 });
+        expect(totals({ is_user: true, mes: '' })).toEqual({ ...none, userMsgCount: 1 });
     });
 });
