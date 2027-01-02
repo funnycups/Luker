@@ -449,11 +449,11 @@ const calculateStats = async (handle, item) => {
 
 /**
  * In-memory equivalent of the legacy jsonl-streaming calculation that accepts
- * the full body array directly. Every stored reply of a message counts once, so
- * the result does not depend on which swipe is selected.
+ * the full body array directly. Every stored reply of a message counts once,
+ * whichever swipe is selected. A message that repeats an earlier text is skipped.
  *
  * @param {object[]} body Chat messages
- * @param {Set<string>} uniqueGenStartTimes Hashes of the texts counted so far, updated in place
+ * @param {Set<string>} uniqueGenStartTimes Hashes of the message texts counted so far, updated in place
  * @returns {{ totalGenTime: number, userWordCount: number, nonUserWordCount: number, userMsgCount: number, nonUserMsgCount: number, totalSwipeCount: number }}
  */
 export function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
@@ -491,10 +491,10 @@ export function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTi
             totalSwipeCount += extraSwipes;
         }
 
-        const genStarted = json.gen_started || swipeInfo[selected]?.gen_started;
-        const genFinished = json.gen_finished || swipeInfo[selected]?.gen_finished;
-        if (genStarted && genFinished) {
-            const genTime = calculateGenTime(genStarted, genFinished);
+        // Take both times from one place: a start and a finish of different replies do not belong together.
+        const timings = json.gen_started && json.gen_finished ? json : swipeInfo[selected];
+        if (timings?.gen_started && timings.gen_finished) {
+            const genTime = calculateGenTime(timings.gen_started, timings.gen_finished);
             // Without `swipe_info`, assume that the other swipes took as long as this one.
             totalGenTime += json.swipe_info ? genTime : genTime * (1 + extraSwipes);
         }

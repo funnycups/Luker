@@ -555,6 +555,10 @@ describe('calculateTotalGenTimeAndWordCountFromBody', () => {
             // Old chats lack `swipe_info`, and the oldest ones also lack `swipe_id`.
             expect(totals({ mes, swipes, swipe_id, ...timed(2) })).toEqual({ ...all, totalGenTime: 8000 });
             expect(totals({ mes, swipes, ...timed(2) })).toEqual({ ...all, totalGenTime: 8000 });
+            // An index without a stored swipe does not hide which text is selected.
+            expect(totals({ mes, swipes, swipe_id: 4, swipe_info })).toEqual(all);
+            // A reply that started but did not finish must not be paired with the finish of another one.
+            expect(totals({ mes, swipes, swipe_id, swipe_info, gen_started: '2026-01-05T00:00:00.000Z' })).toEqual(all);
         }
 
         // Only text counts as a reply, so "messages minus swipes" stays at one per message.
@@ -564,6 +568,10 @@ describe('calculateTotalGenTimeAndWordCountFromBody', () => {
         expect(totals({ mes: 'All good', swipes: [null, 'All good', null, 7], swipe_id: 1, ...timed(2) })).toEqual(single);
         expect(totals({ mes: 'All good', swipes: [null, 'All good'], swipe_id: 1, swipe_info: [null, timed(2)] })).toEqual(single);
         expect(totals(null, { mes: 7 }, { mes: { text: 'x' }, swipes: 'x', swipe_info: {} })).toEqual(none);
+
+        // A repeated text is the same message in another chat file, but empty messages say nothing about that.
+        expect(totals({ mes: 'All good', ...timed(2) }, { mes: 'All good', ...timed(2) })).toEqual(single);
+        expect(totals({ mes: '' }, { mes: '' })).toEqual({ ...none, nonUserMsgCount: 2 });
 
         // Swipes are replies of the character, so a user message never adds to them.
         expect(totals({ is_user: true, mes: 'hi', swipes: ['hi', 'hello there'], swipe_id: 0 }))
