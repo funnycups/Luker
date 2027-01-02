@@ -46,13 +46,11 @@ export function shouldUseLukerServerPersistenceForType(type) {
 
 export function createGenerationRecoveryController(host) {
     let lukerRecoveryPollTimer = null;
-    let lukerRecoveryPollBusy = false;
     let lukerRecoveryJobId = '';
-    let lukerRecoveryChatId = '';
     let lukerRecoveryEventSource = null;
     let lukerRecoveryLastSeq = 0;
-    let lukerRecoveryFinalizeBusy = false;
-    let lukerRecoveryFinalizingChatId = '';
+    let activeRecovery = null;
+    let finalizingRecovery = null;
     let pendingReplayPersistedRecovery = null;
 
     const lukerMetaTracker = createGenerationMetaTracker({
@@ -188,6 +186,11 @@ export function createGenerationRecoveryController(host) {
         host.getChatElement().find(`#${LUKER_RECOVERY_PREVIEW_ID}`).remove();
     }
 
+    function ownsCurrentChat(owner) {
+        return owner && owner.chatId === host.getCurrentChatId()
+            && (owner.reloading || owner.epoch === host.getChatTransitionEpoch());
+    }
+
     function collectPendingServerPersistedMessageIds() {
         const pendingIds = [];
         for (let i = 0; i < chat.length; i++) {
@@ -277,7 +280,7 @@ export function createGenerationRecoveryController(host) {
         expectedChatId = host.getCurrentChatId(),
         expectedEpoch = host.getChatTransitionEpoch(),
     } = {}) {
-        if (lukerRecoveryFinalizeBusy) {
+        if (ownsCurrentChat(finalizingRecovery)) {
             return false;
         }
         if (is_send_press || host.isGenerating() || (!host.getSelectedGroup() && this_chid === undefined)) {
@@ -293,8 +296,8 @@ export function createGenerationRecoveryController(host) {
             return false;
         }
 
-        lukerRecoveryFinalizeBusy = true;
-        lukerRecoveryFinalizingChatId = expectedChatId;
+        const owner = { chatId: expectedChatId, epoch: expectedEpoch };
+        finalizingRecovery = owner;
         try {
             return await finalizeClaimedMessages(pendingIds, {
                 expectedChatId,
@@ -304,8 +307,7 @@ export function createGenerationRecoveryController(host) {
             console.warn('[LukerGeneration] Failed to finalize pending server-persisted messages', error);
             return false;
         } finally {
-            lukerRecoveryFinalizeBusy = false;
-            lukerRecoveryFinalizingChatId = '';
+            if (finalizingRecovery === owner) finalizingRecovery = null;
         }
     }
 
@@ -319,16 +321,21 @@ export function createGenerationRecoveryController(host) {
         expectedChatId = undefined,
         allowLoadedMessageText = false,
     } = {}) {
-        if (lukerRecoveryFinalizeBusy) {
+        const finalizingChatId = expectedChatId !== undefined ? expectedChatId : activeRecovery?.chatId;
+        if (finalizingChatId !== host.getCurrentChatId() || ownsCurrentChat(finalizingRecovery)) {
             return;
         }
-        const finalizingChatId = expectedChatId !== undefined ? expectedChatId : lukerRecoveryChatId;
-        lukerRecoveryFinalizeBusy = true;
-        lukerRecoveryFinalizingChatId = finalizingChatId;
+        // Our reload emits CHAT_CHANGED with a new epoch. Suppress re-entry
+        // during the reload, then scope the pending save to the new epoch.
+        const owner = { chatId: finalizingChatId, reloading: true };
+        finalizingRecovery = owner;
         try {
             const wasBusyAnnounced = is_send_press;
             stopLukerGenerationRecovery();
             await host.reloadCurrentChat();
+            if (finalizingRecovery !== owner) return;
+            owner.epoch = host.getChatTransitionEpoch();
+            owner.reloading = false;
 
             if (wasBusyAnnounced || host.isGenerating() || (!host.getSelectedGroup() && this_chid === undefined)) {
                 return;
@@ -350,13 +357,12 @@ export function createGenerationRecoveryController(host) {
 
             await finalizeClaimedMessages(pendingIds, {
                 expectedChatId: finalizingChatId,
-                expectedEpoch: host.getChatTransitionEpoch(),
+                expectedEpoch: owner.epoch,
             });
         } catch (error) {
             console.warn('[LukerGeneration] Failed to finalize recovered generation', error);
         } finally {
-            lukerRecoveryFinalizeBusy = false;
-            lukerRecoveryFinalizingChatId = '';
+            if (finalizingRecovery === owner) finalizingRecovery = null;
         }
     }
 
@@ -416,6 +422,7 @@ export function createGenerationRecoveryController(host) {
     }
 
     function stopLukerGenerationRecovery() {
+        activeRecovery = null;
         if (lukerRecoveryPollTimer) {
             clearInterval(lukerRecoveryPollTimer);
             lukerRecoveryPollTimer = null;
@@ -424,9 +431,7 @@ export function createGenerationRecoveryController(host) {
             try { lukerRecoveryEventSource.close(); } catch { /* already closed */ }
             lukerRecoveryEventSource = null;
         }
-        lukerRecoveryPollBusy = false;
         lukerRecoveryJobId = '';
-        lukerRecoveryChatId = '';
         lukerRecoveryLastSeq = 0;
         removeLukerRecoveryPreview();
     }
@@ -489,8 +494,16 @@ export function createGenerationRecoveryController(host) {
         preview.find('.luker_preview_text').text(String(text || ''));
     }
 
+    function isCurrentRecovery(owner) {
+        // A queued callback from a closed transport must never stop its successor.
+        if (!owner || owner !== activeRecovery) return false;
+        if (ownsCurrentChat(owner)) return true;
+        stopLukerGenerationRecovery();
+        return false;
+    }
+
     async function startLukerGenerationRecovery() {
-        if (lukerRecoveryFinalizeBusy && host.getCurrentChatId() === lukerRecoveryFinalizingChatId) {
+        if (ownsCurrentChat(finalizingRecovery)) {
             return;
         }
         stopLukerGenerationRecovery();
@@ -502,6 +515,8 @@ export function createGenerationRecoveryController(host) {
 
         const chatIdSnapshot = host.getCurrentChatId();
         const epochSnapshot = host.getChatTransitionEpoch();
+        const owner = { chatId: chatIdSnapshot, epoch: epochSnapshot };
+        activeRecovery = owner;
 
         try {
             const activeResponse = await globalThis.fetch('/api/backends/chat-completions/jobs/active', {
@@ -515,12 +530,12 @@ export function createGenerationRecoveryController(host) {
                 return;
             }
 
-            if (chatIdSnapshot !== host.getCurrentChatId() || epochSnapshot !== host.getChatTransitionEpoch()) {
+            if (!isCurrentRecovery(owner)) {
                 return;
             }
 
             const activeData = await activeResponse.json();
-            if (chatIdSnapshot !== host.getCurrentChatId() || epochSnapshot !== host.getChatTransitionEpoch()) {
+            if (!isCurrentRecovery(owner)) {
                 return;
             }
 
@@ -534,7 +549,6 @@ export function createGenerationRecoveryController(host) {
             }
 
             lukerRecoveryJobId = String(activeJob.id);
-            lukerRecoveryChatId = chatIdSnapshot;
             lukerRecoveryLastSeq = Number(activeJob.last_seq || 0);
             renderLukerRecoveryPreview(activeJob.text || '', activeJob.status || 'running');
 
@@ -550,7 +564,15 @@ export function createGenerationRecoveryController(host) {
         }
     }
 
+    function pendingRecoveryFor(chatId) {
+        const owner = activeRecovery;
+        if (!isCurrentRecovery(owner) || owner.chatId !== chatId) return null;
+        return lukerRecoveryJobId && !lukerRecoveryEventSource && !lukerRecoveryPollTimer ? owner : null;
+    }
+
     function startLukerRecoverySseStream(chatIdSnapshot) {
+        const owner = pendingRecoveryFor(chatIdSnapshot);
+        if (!owner) return;
         const url = `/api/backends/chat-completions/jobs/events-stream?id=${encodeURIComponent(lukerRecoveryJobId)}&after_seq=${lukerRecoveryLastSeq}`;
         const EventSourceCtor = globalThis.EventSource;
         let source;
@@ -565,10 +587,7 @@ export function createGenerationRecoveryController(host) {
         let liveText = '';
 
         const handleStatus = (event) => {
-            if (lukerRecoveryChatId !== host.getCurrentChatId()) {
-                stopLukerGenerationRecovery();
-                return;
-            }
+            if (!isCurrentRecovery(owner)) return;
             let payload;
             try { payload = JSON.parse(event.data); } catch { return; }
             if (typeof payload?.text === 'string') {
@@ -582,7 +601,7 @@ export function createGenerationRecoveryController(host) {
                 stopLukerGenerationRecovery();
                 void finalizePendingServerPersistedMessages({
                     expectedChatId: chatIdSnapshot,
-                    expectedEpoch: host.getChatTransitionEpoch(),
+                    expectedEpoch: owner.epoch,
                 });
             } else if (payload?.status === 'completed') {
                 void finalizeLukerRecoveredGeneration(liveText);
@@ -590,6 +609,7 @@ export function createGenerationRecoveryController(host) {
         };
 
         const handleEvent = (event) => {
+            if (!isCurrentRecovery(owner)) return;
             // We don't reconstruct text from raw SSE frames here — the next status
             // frame carries authoritative `text`. Tracking last_seq lets us
             // reconnect with after_seq if the connection drops.
@@ -603,7 +623,7 @@ export function createGenerationRecoveryController(host) {
         source.addEventListener('status', handleStatus);
         source.addEventListener('event', handleEvent);
         source.onerror = () => {
-            if (!lukerRecoveryEventSource) return;
+            if (!isCurrentRecovery(owner)) return;
             // EventSource auto-reconnects on transient errors; only fall back to
             // polling if the connection truly closed (readyState === CLOSED).
             if (source.readyState === EventSourceCtor.CLOSED) {
@@ -615,25 +635,20 @@ export function createGenerationRecoveryController(host) {
                 // phantom events). A terminal status, when it exists, is always
                 // re-delivered on the next successful reconnect via handleStatus;
                 // here just refresh the chat so any persisted state shows up.
-                const stillHere = lukerRecoveryChatId === host.getCurrentChatId();
                 stopLukerGenerationRecovery();
-                if (stillHere) void host.reloadCurrentChat();
+                void host.reloadCurrentChat();
             }
         };
     }
 
     function startLukerRecoveryPollFallback(chatIdSnapshot) {
+        const owner = pendingRecoveryFor(chatIdSnapshot);
+        if (!owner) return;
+        let busy = false;
         lukerRecoveryPollTimer = setInterval(async () => {
-            if (lukerRecoveryPollBusy) {
-                return;
-            }
+            if (!isCurrentRecovery(owner) || busy) return;
 
-            if (lukerRecoveryChatId !== host.getCurrentChatId()) {
-                stopLukerGenerationRecovery();
-                return;
-            }
-
-            lukerRecoveryPollBusy = true;
+            busy = true;
             try {
                 const statusResponse = await globalThis.fetch('/api/backends/chat-completions/jobs/status', {
                     method: 'POST',
@@ -642,12 +657,14 @@ export function createGenerationRecoveryController(host) {
                     cache: 'no-cache',
                 });
 
+                if (!isCurrentRecovery(owner)) return;
                 if (!statusResponse.ok) {
                     stopLukerGenerationRecovery();
                     return;
                 }
 
                 const statusData = await statusResponse.json();
+                if (!isCurrentRecovery(owner)) return;
                 renderLukerRecoveryPreview(statusData?.text || '', statusData?.status || 'running');
 
                 if (statusData?.status === 'cancelled') {
@@ -660,7 +677,7 @@ export function createGenerationRecoveryController(host) {
                     stopLukerGenerationRecovery();
                     void finalizePendingServerPersistedMessages({
                         expectedChatId: chatIdSnapshot,
-                        expectedEpoch: host.getChatTransitionEpoch(),
+                        expectedEpoch: owner.epoch,
                     });
                     return;
                 }
@@ -671,7 +688,7 @@ export function createGenerationRecoveryController(host) {
             } catch (error) {
                 console.warn('Failed to poll recovered generation status', error);
             } finally {
-                lukerRecoveryPollBusy = false;
+                busy = false;
             }
         }, 1000);
     }
