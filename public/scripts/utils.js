@@ -2586,12 +2586,16 @@ export async function checkOverwriteExistingData(type, existingNames, name, { in
         return false;
     }
 
-    toastr.info(`Overwriting Existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
-
     // If there is an action to delete the existing data, do it, as the name might be slightly different so file name would not be the same
     if (deleteAction) {
-        await deleteAction(existing);
+        const deleted = await deleteAction(existing);
+        if (deleted === false) {
+            toastr.error(`Failed to delete existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
+            return false;
+        }
     }
+
+    toastr.info(`Overwriting Existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
 
     return true;
 }

@@ -3878,6 +3878,7 @@
     "File is not valid: ${0}": "文件无效或格式不正确：${0}",
     "World Info \"${0}\" imported successfully!": "世界书 \"${0}\" 导入成功！",
     "Failed to import World Info": "导入世界书失败",
+    "Failed to create World Info": "创建世界书失败",
     "Source lorebook '${0}' not found.": "未找到源世界书 '${0}'。",
     "Target lorebook '${0}' not found.": "未找到目标世界书 '${0}'。",
     "Failed to load data for source lorebook '${0}'.": "加载源世界书 '${0}' 的数据失败。",

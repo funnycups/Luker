@@ -11854,7 +11854,12 @@ export function initWorldInfo() {
         const finalName = await Popup.show.input(t`Create a new World Info`, t`Enter a name for the new file:`, tempName);
 
         if (finalName) {
-            await createNewWorldInfo(finalName, { interactive: true });
+            try {
+                await createNewWorldInfo(finalName, { interactive: true });
+            } catch (error) {
+                console.error('Error creating world info:', error);
+                toastr.error(String(error?.message || error), t`Failed to create World Info`);
+            }
         }
     });
 
