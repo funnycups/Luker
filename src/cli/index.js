@@ -149,7 +149,7 @@ function formatChangeActionCode(action) {
     return lower ? lower.toUpperCase() : '?';
 }
 
-function formatTurnListText(turns) {
+function formatTurnListText(turns, { verbose = false } = {}) {
     if (!Array.isArray(turns) || turns.length === 0) {
         return '';
     }
@@ -165,11 +165,13 @@ function formatTurnListText(turns) {
         const source = String(turn?.source || '').trim() || '-';
         const countLabel = `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`;
         const lines = [`${turn?.turnId || '-'}\t${status}\t${ts}\t${source}\t${countLabel}`];
-        for (const change of changes) {
-            const code = formatChangeActionCode(change?.action);
-            const target = change?.path || change?.resourceId || '-';
-            const revertedMark = change?.resourceId && revertedIds.has(change.resourceId) ? ' [reverted]' : '';
-            lines.push(`  ${code} ${target}${revertedMark}`);
+        if (verbose) {
+            for (const change of changes) {
+                const code = formatChangeActionCode(change?.action);
+                const target = change?.path || change?.resourceId || '-';
+                const revertedMark = change?.resourceId && revertedIds.has(change.resourceId) ? ' [reverted]' : '';
+                lines.push(`  ${code} ${target}${revertedMark}`);
+            }
         }
         blocks.push(lines.join('\n'));
     }
@@ -895,14 +897,16 @@ export async function runCli(argv, io = {}) {
     // ── tx & undo ──
     parser.command('tx', 'Inspect recorded TurnLedger change history (list|diff)', (y) => {
         y.demandCommand(1, 'Specify a tx subcommand (list|diff).').strictCommands();
-        y.command('list', 'List recorded TurnLedger turns', {}, async (args) => {
+        y.command('list', 'List recorded TurnLedger turns', (sub) => sub
+            .option('verbose', { alias: 'v', type: 'boolean', default: false, describe: 'List every changed path under each turn' }),
+        async (args) => {
             const { client } = makeClientFromArgs(args, clientIo);
             const res = await client.listTurns({ signal });
             if (args.json) {
                 printOut(outIo, res, { json: true });
                 return;
             }
-            const text = formatTurnListText(res?.turns);
+            const text = formatTurnListText(res?.turns, { verbose: Boolean(args.verbose) });
             if (text) printOut(outIo, text);
         });
         y.command('diff <turnId>', 'Show unified diff summary for a recorded turn', (sub) => sub
