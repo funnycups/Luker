@@ -449,9 +449,14 @@ const calculateStats = async (handle, item) => {
 
 /**
  * In-memory equivalent of the legacy jsonl-streaming calculation that accepts
- * the full body array directly.
+ * the full body array directly. Every stored reply of a message counts once,
+ * whichever swipe is selected. A message that repeats an earlier text is skipped.
+ *
+ * @param {object[]} body Chat messages
+ * @param {Set<string>} uniqueGenStartTimes Hashes of the message texts counted so far, updated in place
+ * @returns {{ totalGenTime: number, userWordCount: number, nonUserWordCount: number, userMsgCount: number, nonUserMsgCount: number, totalSwipeCount: number }}
  */
-function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
+export function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
     let totalGenTime = 0;
     let userWordCount = 0;
     let nonUserWordCount = 0;
@@ -460,37 +465,42 @@ function calculateTotalGenTimeAndWordCountFromBody(body, uniqueGenStartTimes) {
     let totalSwipeCount = 0;
     for (const json of body) {
         if (!json || typeof json !== 'object') continue;
-        if (json.mes) {
+        if (json.mes && typeof json.mes === 'string') {
             const hash = crypto.createHash('sha256').update(json.mes).digest('hex');
             if (uniqueGenStartTimes.has(hash)) continue;
-            if (hash) uniqueGenStartTimes.add(hash);
+            uniqueGenStartTimes.add(hash);
         }
-        if (json.gen_started && json.gen_finished) {
-            const genTime = calculateGenTime(json.gen_started, json.gen_finished);
-            totalGenTime += genTime;
-            if (json.swipes && !json.swipe_info) {
-                totalGenTime += genTime * json.swipes.length;
-            }
+
+        // `mes` and the timings of the message itself belong to the selected swipe.
+        const swipes = Array.isArray(json.swipes) ? json.swipes : [];
+        const swipeInfo = Array.isArray(json.swipe_info) ? json.swipe_info : [];
+        const selected = Number.isInteger(json.swipe_id) && json.swipe_id >= 0 && json.swipe_id < swipes.length
+            ? json.swipe_id
+            : Math.max(0, swipes.indexOf(json.mes));
+        const isOtherReply = (_, index) => index !== selected;
+
+        const replies = [json.mes, ...swipes.filter(isOtherReply)].filter(text => typeof text === 'string');
+        const wordCount = replies.reduce((total, text) => total + countWordsInString(text), 0);
+        const extraSwipes = Math.max(0, replies.length - 1);
+        if (json.is_user) {
+            userWordCount += wordCount;
+            userMsgCount += replies.length;
+        } else {
+            nonUserWordCount += wordCount;
+            nonUserMsgCount += replies.length;
+            totalSwipeCount += extraSwipes;
         }
-        if (json.mes) {
-            const wordCount = countWordsInString(json.mes);
-            json.is_user ? (userWordCount += wordCount) : (nonUserWordCount += wordCount);
-            json.is_user ? userMsgCount++ : nonUserMsgCount++;
+
+        // Take both times from one place: a start and a finish of different replies do not belong together.
+        const timings = json.gen_started && json.gen_finished ? json : swipeInfo[selected];
+        if (timings?.gen_started && timings.gen_finished) {
+            const genTime = calculateGenTime(timings.gen_started, timings.gen_finished);
+            // Without `swipe_info`, assume that the other swipes took as long as this one.
+            totalGenTime += json.swipe_info ? genTime : genTime * (1 + extraSwipes);
         }
-        if (json.swipes && json.swipes.length > 1) {
-            totalSwipeCount += json.swipes.length - 1;
-            for (let i = 1; i < json.swipes.length; i++) {
-                const wordCount = countWordsInString(json.swipes[i]);
-                json.is_user ? (userWordCount += wordCount) : (nonUserWordCount += wordCount);
-                json.is_user ? userMsgCount++ : nonUserMsgCount++;
-            }
-        }
-        if (json.swipe_info && json.swipe_info.length > 1) {
-            for (let i = 1; i < json.swipe_info.length; i++) {
-                const swipe = json.swipe_info[i];
-                if (swipe && swipe.gen_started && swipe.gen_finished) {
-                    totalGenTime += calculateGenTime(swipe.gen_started, swipe.gen_finished);
-                }
+        for (const info of swipeInfo.filter(isOtherReply)) {
+            if (info?.gen_started && info.gen_finished) {
+                totalGenTime += calculateGenTime(info.gen_started, info.gen_finished);
             }
         }
     }
