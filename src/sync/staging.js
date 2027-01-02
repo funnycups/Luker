@@ -24,16 +24,6 @@ const SWAP_LOCKS = new Map();
 const ACTIVE_SWAPS = new Set();
 const SWAP_JOURNAL_PREFIX = `${STAGING_PREFIX}swap-`;
 
-/**
- * Removes the old copy of a replaced directory. The new one is already in place,
- * so a copy that cannot be deleted must not fail this swap or block later ones.
- * @param {string} dir
- */
-async function removeReplacedDirectory(dir) {
-    await fs.promises.rm(dir, { recursive: true, force: true })
-        .catch(error => console.warn('Failed to remove a replaced directory', dir, error));
-}
-
 export async function recoverStagedSwaps(parentDir) {
     let entries;
     try { entries = await fs.promises.readdir(parentDir); } catch (error) {
@@ -68,7 +58,7 @@ export async function recoverStagedSwaps(parentDir) {
                 if (restoreError.code !== 'ENOENT') throw restoreError;
             }
         }
-        await removeReplacedDirectory(old);
+        await fs.promises.rm(old, { recursive: true, force: true });
         try { await fs.promises.unlink(journal); } catch (error) {
             if (error.code !== 'ENOENT') throw error;
         }
@@ -188,7 +178,7 @@ async function performSwap(source, target) {
             if (hadTarget) await fs.promises.rename(parked, target);
             throw error;
         }
-        if (hadTarget) await removeReplacedDirectory(parked);
+        if (hadTarget) await fs.promises.rm(parked, { recursive: true, force: true });
         await fs.promises.unlink(journal);
     } finally {
         ACTIVE_SWAPS.delete(journal);
