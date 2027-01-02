@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { getChatRepo, getGroupRepo, getStorageEngine } from '../storage/index.js';
@@ -8,7 +7,7 @@ import { formatBytes, isPathUnderParent } from '../util.js';
 import { hasUnsafePathToken, resolveCharDirectory, resolveChatTarget, resolveHandle } from './common.js';
 import { ChatValidationError } from './errors.js';
 import { formatChatExport } from './importers.js';
-import { canRetryJsonlInJs, getNativeJsonEngine, isNativeJsonlFormatErrorCode } from './jsonl-native.js';
+import { getNativeJsonEngine, isNativeJsonlFormatErrorCode } from './jsonl-native.js';
 import { ensureRecentChatIndex } from './recent-index.js';
 import {
     getMatchPreview,
@@ -180,9 +179,7 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
                     if (scan.code === 'LUKER_JSONL_ENOENT') {
                         continue;
                     }
-                    // The chat can be deleted while the native search runs.
-                    const readBytes = () => fs.existsSync(candidatePaths[i]) ? fs.readFileSync(candidatePaths[i]) : undefined;
-                    if (canRetryJsonlInJs(scan.code, readBytes)) {
+                    if (scan.code === 'LUKER_JSONL_PARSE_ERROR') {
                         const item = await searchChatDocument(repo, handle, candidates[i], query, fragments);
                         if (item) {
                             results.push(item);

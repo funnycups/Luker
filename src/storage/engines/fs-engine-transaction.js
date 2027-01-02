@@ -1,3 +1,4 @@
+import { constants, isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +35,7 @@ import { invalidateCurrentJsonFile, readCurrentJsonFile, readCurrentJsonFileEntr
 import { jsonTypeOf } from './json-value.js';
 import { ByteBoundedLruMap } from '../../util/byte-budget.js';
 import { computeServerMemoryBudgets } from '../../util/memory-budget.js';
-import { canRetryJsonlInJs, getNativeJsonEngine, mapNativeJsonlError } from '../../chats/jsonl-native.js';
+import { getNativeJsonEngine, mapNativeJsonlError } from '../../chats/jsonl-native.js';
 
 export class FsTransaction {
     constructor({ directoriesByHandle }) {
@@ -182,10 +183,19 @@ function registerChatHandler(tx) {
             if (fd !== undefined) fs.closeSync(fd);
         }
     };
+    const decodeOwned = (owned, file) => {
+        if (owned.bytes.length > constants.MAX_STRING_LENGTH) {
+            throw new UnreadableResourceError('chat', `Unreadable chat data at ${file}: exceeds maximum string length`);
+        }
+        if (!isUtf8(owned.bytes)) {
+            throw new UnreadableResourceError('chat', `Unreadable chat data at ${file}: invalid UTF-8`);
+        }
+        return { raw: owned.bytes.toString('utf8'), bytes: owned.bytes, stat: owned.stat };
+    };
     const readOwned = (key, file) => {
         const owned = readOwnedBytes(key, file);
         if (owned === null) return null;
-        return { raw: owned.bytes.toString('utf8'), bytes: owned.bytes, stat: owned.stat };
+        return decodeOwned(owned, file);
     };
     // Publish a complete owned file without replacing a late-arriving entry.
     const createOnly = (key, file, content, updatedAt, { requireEmptyState = false } = {}) => {
@@ -254,9 +264,9 @@ function registerChatHandler(tx) {
         return [...out];
     };
 
-    const readParent = key => {
+    const readParent = (key, preloadedOwned = null) => {
         const filePath = chatFilePath(key);
-        const owned = readOwned(key, filePath);
+        const owned = preloadedOwned !== null ? decodeOwned(preloadedOwned, filePath) : readOwned(key, filePath);
         if (owned === null) return null;
         const { raw, stat } = owned;
         const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
@@ -289,11 +299,11 @@ function registerChatHandler(tx) {
     const sameOwned = (a, b) => b !== null && ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs', 'mode'].every(field => a.stat[field] === b.stat[field]) && a.bytes.equals(b.bytes);
     const assertSourceUnchanged = snapshot => {
         const changed = namespace => { throw new ConflictError('rename_source_changed', { ...snapshot.key, namespace }); };
-        if (!sameOwned(snapshot.owned, readOwned(snapshot.key, chatFilePath(snapshot.key)))) changed();
+        if (!sameOwned(snapshot.owned, readOwnedBytes(snapshot.key, chatFilePath(snapshot.key)))) changed();
         const namespaces = listNamespaces(snapshot.key).sort();
         if (namespaces.length !== snapshot.states.length || namespaces.some((ns, index) => ns !== snapshot.states[index].namespace)) changed();
         for (const state of snapshot.states) {
-            if (!sameOwned(state.owned, readOwned(snapshot.key, sidecarPath(snapshot.key, state.namespace)))) changed(state.namespace);
+            if (!sameOwned(state.owned, readOwnedBytes(snapshot.key, sidecarPath(snapshot.key, state.namespace)))) changed(state.namespace);
         }
     };
 
@@ -519,28 +529,30 @@ function registerChatHandler(tx) {
         },
     });
 
-    // Runs a chat reader with the native engine when there is one, and with `null`
-    // (plain JS) when there is none or when it refused a file that JS may still read.
-    const withNativeJsonl = (read) => (key, ...args) => {
+    // Reads the chat file once, runs the native JSONL reader when available, and falls
+    // back to JS parsing on the same preloaded buffer if simdjson rejects valid JS JSON
+    // (such as unpaired surrogates, integers beyond 64 bits, or nesting deeper than 1024).
+    const readWithNativeJsonl = (key, onMissing, readNative, readRecord) => {
+        const filePath = chatFilePath(key);
+        const owned = readOwnedBytes(key, filePath);
+        if (!owned) return onMissing();
         const nativeJson = getNativeJsonEngine();
         if (nativeJson) {
             try {
-                return read(nativeJson, key, ...args);
+                return readNative(nativeJson, owned, filePath);
             } catch (error) {
-                const filePath = chatFilePath(key);
-                if (!canRetryJsonlInJs(error?.code, () => readOwnedBytes(key, filePath)?.bytes)) {
+                if (error?.code !== 'LUKER_JSONL_PARSE_ERROR') {
                     throw mapNativeJsonlError(error, filePath) ?? error;
                 }
             }
         }
-        return read(null, key, ...args);
+        return readRecord(readParent(key, owned).record);
     };
 
-    tx.getChatHeader = withNativeJsonl((nativeJson, key) => {
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return null;
+    tx.getChatHeader = (key) => readWithNativeJsonl(
+        key,
+        () => null,
+        (nativeJson, owned, filePath) => {
             const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             const header = parseChatJson(inspected.headerJson, `${filePath} line 1`);
             return {
@@ -552,30 +564,28 @@ function registerChatHandler(tx) {
                 updatedAt: normalizeChatTimestampMs(Math.floor(owned.stat.mtimeMs)),
                 createdAt: normalizeChatTimestampMs(Math.floor(owned.stat.birthtimeMs || owned.stat.ctimeMs)),
             };
-        }
-        const selected = readParent(key);
-        if (!selected) return null;
-        const { record } = selected;
-        let bodyBytes = 0;
-        for (const msg of record.body) {
-            bodyBytes += Buffer.byteLength(JSON.stringify(msg), 'utf8');
-        }
-        return {
-            key,
-            header: record.header,
-            integrity: record.integrity,
-            messageCount: record.body.length,
-            bodyBytes,
-            updatedAt: record.updatedAt,
-            createdAt: record.createdAt,
-        };
-    });
+        },
+        (record) => {
+            let bodyBytes = 0;
+            for (const msg of record.body) {
+                bodyBytes += Buffer.byteLength(JSON.stringify(msg), 'utf8');
+            }
+            return {
+                key,
+                header: record.header,
+                integrity: record.integrity,
+                messageCount: record.body.length,
+                bodyBytes,
+                updatedAt: record.updatedAt,
+                createdAt: record.createdAt,
+            };
+        },
+    );
 
-    tx.getChatInfo = withNativeJsonl((nativeJson, key) => {
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return null;
+    tx.getChatInfo = (key) => readWithNativeJsonl(
+        key,
+        () => null,
+        (nativeJson, owned, filePath) => {
             const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             const header = parseChatJson(inspected.headerJson, `${filePath} line 1`);
             const lastMessage = inspected.lastMessageJson !== null
@@ -591,63 +601,61 @@ function registerChatHandler(tx) {
                 updatedAt: normalizeChatTimestampMs(Math.floor(owned.stat.mtimeMs)),
                 createdAt: normalizeChatTimestampMs(Math.floor(owned.stat.birthtimeMs || owned.stat.ctimeMs)),
             };
-        }
-        const selected = readParent(key);
-        if (!selected) return null;
-        const { record } = selected;
-        const body = Array.isArray(record.body) ? record.body : [];
-        const headerLine = record.header ? JSON.stringify(record.header) : '';
-        const bodyLines = body.map((m) => JSON.stringify(m)).join('\n');
-        const serialized = bodyLines ? `${headerLine}\n${bodyLines}` : headerLine;
-        return {
-            key,
-            header: record.header,
-            integrity: record.integrity,
-            messageCount: body.length,
-            byteSize: Buffer.byteLength(serialized, 'utf8'),
-            lastMessage: body.length > 0 ? body[body.length - 1] : null,
-            updatedAt: record.updatedAt,
-            createdAt: record.createdAt,
-        };
-    });
+        },
+        (record) => {
+            const body = Array.isArray(record.body) ? record.body : [];
+            const headerLine = record.header ? JSON.stringify(record.header) : '';
+            const bodyLines = body.map((m) => JSON.stringify(m)).join('\n');
+            const serialized = bodyLines ? `${headerLine}\n${bodyLines}` : headerLine;
+            return {
+                key,
+                header: record.header,
+                integrity: record.integrity,
+                messageCount: body.length,
+                byteSize: Buffer.byteLength(serialized, 'utf8'),
+                lastMessage: body.length > 0 ? body[body.length - 1] : null,
+                updatedAt: record.updatedAt,
+                createdAt: record.createdAt,
+            };
+        },
+    );
 
-    tx.getChatMessagesBySeq = withNativeJsonl((nativeJson, key, seqs) => {
+    tx.getChatMessagesBySeq = (key, seqs) => {
         const out = new Map();
         if (!Array.isArray(seqs) || seqs.length === 0) return out;
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return out;
-            const validSeqs = seqs.filter((n) => Number.isInteger(n) && n >= 0);
-            const items = nativeJson.readJsonlBySeqBuffer(owned.bytes, validSeqs);
-            const bySeq = new Map();
-            for (const item of items) {
-                bySeq.set(item.seq, item.json);
-            }
-            for (const seq of validSeqs) {
-                const rawJson = bySeq.get(seq);
-                if (rawJson !== undefined && !out.has(seq)) {
-                    out.set(seq, parseChatJson(rawJson, `${filePath} line ${seq + 2}`));
+        return readWithNativeJsonl(
+            key,
+            () => out,
+            (nativeJson, owned, filePath) => {
+                const validSeqs = seqs.filter((n) => Number.isInteger(n) && n >= 0);
+                const items = nativeJson.readJsonlBySeqBuffer(owned.bytes, validSeqs);
+                const bySeq = new Map();
+                for (const item of items) {
+                    bySeq.set(item.seq, item.json);
                 }
-            }
-            return out;
-        }
-        const selected = readParent(key);
-        if (!selected) return out;
-        const body = selected.record.body;
-        for (const seq of seqs) {
-            if (Number.isInteger(seq) && seq >= 0 && seq < body.length) {
-                out.set(seq, body[seq]);
-            }
-        }
-        return out;
-    });
+                for (const seq of validSeqs) {
+                    const rawJson = bySeq.get(seq);
+                    if (rawJson !== undefined && !out.has(seq)) {
+                        out.set(seq, parseChatJson(rawJson, `${filePath} line ${seq + 2}`));
+                    }
+                }
+                return out;
+            },
+            (record) => {
+                for (const seq of seqs) {
+                    if (Number.isInteger(seq) && seq >= 0 && seq < record.body.length) {
+                        out.set(seq, record.body[seq]);
+                    }
+                }
+                return out;
+            },
+        );
+    };
 
-    tx.getChatMessagesRange = withNativeJsonl((nativeJson, key, fromSeq = 0) => {
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return [];
+    tx.getChatMessagesRange = (key, fromSeq = 0) => readWithNativeJsonl(
+        key,
+        () => [],
+        (nativeJson, owned, filePath) => {
             const start = Math.max(0, Number(fromSeq) || 0);
             const rawLines = nativeJson.readJsonlRangeBuffer(owned.bytes, start);
             const out = new Array(rawLines.length);
@@ -656,23 +664,21 @@ function registerChatHandler(tx) {
                 out[i] = { seq, doc: parseChatJson(rawLines[i], `${filePath} line ${seq + 2}`) };
             }
             return out;
-        }
-        const selected = readParent(key);
-        if (!selected) return [];
-        const body = selected.record.body;
-        const start = Math.max(0, Number(fromSeq) || 0);
-        const out = [];
-        for (let seq = start; seq < body.length; seq++) {
-            out.push({ seq, doc: body[seq] });
-        }
-        return out;
-    });
+        },
+        (record) => {
+            const start = Math.max(0, Number(fromSeq) || 0);
+            const out = [];
+            for (let seq = start; seq < record.body.length; seq++) {
+                out.push({ seq, doc: record.body[seq] });
+            }
+            return out;
+        },
+    );
 
-    tx.getLastChatMessage = withNativeJsonl((nativeJson, key) => {
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return null;
+    tx.getLastChatMessage = (key) => readWithNativeJsonl(
+        key,
+        () => null,
+        (nativeJson, owned, filePath) => {
             const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             if (inspected.messageCount === 0 || inspected.lastMessageJson === null) {
                 return null;
@@ -682,46 +688,48 @@ function registerChatHandler(tx) {
                 seq,
                 doc: parseChatJson(inspected.lastMessageJson, `${filePath} line ${seq + 2}`),
             };
-        }
-        const selected = readParent(key);
-        if (!selected || selected.record.body.length === 0) return null;
-        const seq = selected.record.body.length - 1;
-        return { seq, doc: selected.record.body[seq] };
-    });
+        },
+        (record) => {
+            if (record.body.length === 0) return null;
+            const seq = record.body.length - 1;
+            return { seq, doc: record.body[seq] };
+        },
+    );
 
-    tx.findChatMessagesByGenIds = withNativeJsonl((nativeJson, key, { genIds = [], lukerGenIds = [] } = {}) => {
+    tx.findChatMessagesByGenIds = (key, { genIds = [], lukerGenIds = [] } = {}) => {
         const matchedGenIds = new Set();
         const matchedLukerGenIds = new Set();
         if (genIds.length === 0 && lukerGenIds.length === 0) {
             return { matchedGenIds, matchedLukerGenIds };
         }
-        if (nativeJson) {
-            const filePath = chatFilePath(key);
-            const owned = readOwnedBytes(key, filePath);
-            if (!owned) return { matchedGenIds, matchedLukerGenIds };
-            const wantGen = genIds.filter((s) => typeof s === 'string' && s.length > 0);
-            const wantLuker = lukerGenIds.filter((s) => typeof s === 'string' && s.length > 0);
-            const res = nativeJson.findGenIdsBuffer(owned.bytes, wantGen, wantLuker);
-            for (const gid of res.matchedGenIds) matchedGenIds.add(gid);
-            for (const lgid of res.matchedLukerGenIds) matchedLukerGenIds.add(lgid);
-            return { matchedGenIds, matchedLukerGenIds };
-        }
-        const selected = readParent(key);
-        if (!selected) return { matchedGenIds, matchedLukerGenIds };
-        const wantGen = new Set(genIds);
-        const wantLuker = new Set(lukerGenIds);
-        for (const msg of selected.record.body) {
-            if (wantGen.size > 0) {
-                const gid = extractChatMessageGenId(msg);
-                if (gid && wantGen.has(gid)) matchedGenIds.add(gid);
-            }
-            if (wantLuker.size > 0) {
-                const lgid = extractChatMessageLukerGenId(msg);
-                if (lgid && wantLuker.has(lgid)) matchedLukerGenIds.add(lgid);
-            }
-        }
-        return { matchedGenIds, matchedLukerGenIds };
-    });
+        return readWithNativeJsonl(
+            key,
+            () => ({ matchedGenIds, matchedLukerGenIds }),
+            (nativeJson, owned) => {
+                const wantGen = genIds.filter((s) => typeof s === 'string' && s.length > 0);
+                const wantLuker = lukerGenIds.filter((s) => typeof s === 'string' && s.length > 0);
+                const res = nativeJson.findGenIdsBuffer(owned.bytes, wantGen, wantLuker);
+                for (const gid of res.matchedGenIds) matchedGenIds.add(gid);
+                for (const lgid of res.matchedLukerGenIds) matchedLukerGenIds.add(lgid);
+                return { matchedGenIds, matchedLukerGenIds };
+            },
+            (record) => {
+                const wantGen = new Set(genIds);
+                const wantLuker = new Set(lukerGenIds);
+                for (const msg of record.body) {
+                    if (wantGen.size > 0) {
+                        const gid = extractChatMessageGenId(msg);
+                        if (gid && wantGen.has(gid)) matchedGenIds.add(gid);
+                    }
+                    if (wantLuker.size > 0) {
+                        const lgid = extractChatMessageLukerGenId(msg);
+                        if (lgid && wantLuker.has(lgid)) matchedLukerGenIds.add(lgid);
+                    }
+                }
+                return { matchedGenIds, matchedLukerGenIds };
+            },
+        );
+    };
 
     const assertFsExpectedIntegrity = (selected, expectedIntegrity) => {
         if (expectedIntegrity !== null && expectedIntegrity !== undefined
