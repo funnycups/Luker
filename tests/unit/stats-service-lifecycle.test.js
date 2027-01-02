@@ -315,16 +315,18 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle)).toEqual({});
     });
 
-    testWithResources('recreateStats accumulates UTF-8 chat_size bytes for non-ASCII messages', async (scope) => {
+    testWithResources('recreateStats accumulates UTF-8 chat_size bytes and keeps a character named timestamp apart', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'utf8-user', mount: mountStats });
         touchedHandles.add(harness.handle);
 
         fs.writeFileSync(path.join(harness.dirs.characters, 'Alice.png'), 'stub');
+        fs.writeFileSync(path.join(harness.dirs.characters, 'timestamp.png'), 'stub');
         const body = [
             { name: 'User', is_user: true, mes: '你好世界，这是一个多字节测试 🌍' },
             { name: 'Alice', is_user: false, mes: 'こんにちは！テストメッセージ ✨' },
         ];
         await getChatRepo().save(harness.handle, 'Alice', 'utf8-chat', HEADER, body, null);
+        await getChatRepo().save(harness.handle, 'timestamp', 'chat-1', HEADER, [{ name: 'User', is_user: true, mes: 'hello' }], null);
 
         await recreateStats(harness.handle, harness.dirs.chats, harness.dirs.characters);
 
@@ -337,6 +339,40 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(expectedBytes).toBeGreaterThan(jsLength);
         expect(stats.Alice.chat_size).toBe(expectedBytes);
         expect(stats.Alice.chat_size).toBeGreaterThan(0);
+        expect(stats.timestamp).toEqual(expect.any(Number));
+        expect(stats['timestamp.png'].user_msg_count).toBe(1);
+    });
+
+    testWithResources('stats in an older format are normalized when they are loaded or updated', async (scope) => {
+        const { handle, dirs, server } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'legacy-user', mount: mountStats });
+        touchedHandles.add(handle);
+        const legacy = Object.freeze({
+            'Alice.png': { user_msg_count: 7, date_first_chat: 253402300799999 },
+            Alice: { user_msg_count: 2, date_first_chat: 0 },
+            timestamp: 10,
+        });
+        const normalized = { Alice: { user_msg_count: 7, date_first_chat: 0 }, timestamp: 10 };
+        const served = async () => (await request(server).post('/api/stats/get').send({})).body;
+
+        await getStatsRepo().save(handle, legacy);
+        for (const load of [replaceStatsFromStorage, reloadStatsForHandle]) {
+            evictStatsForHandle(handle);
+            await load(handle);
+            expect(await served()).toEqual(normalized);
+        }
+
+        // An update normalizes a copy, and a reload merges it with the saved document.
+        updateCharStatsForHandle(handle, legacy);
+        expect(await served()).toEqual({ ...normalized, timestamp: expect.any(Number) });
+        expect(legacy.timestamp).toBe(10);
+        updateCharStatsForHandle(handle, { Alice: { user_msg_count: 3 }, 'Bob.png': { user_msg_count: 1 } });
+        await reloadStatsForHandle(handle);
+        await flushStatsForHandle({ handle, userRoot: dirs.root });
+        expect(await getStatsRepo().get(handle)).toEqual({
+            Alice: { user_msg_count: 7, date_first_chat: 0 },
+            Bob: { user_msg_count: 1 },
+            timestamp: expect.any(Number),
+        });
     });
 
     testWithResources('recreateStats bounds character hydration concurrency to 4 across 12 character PNGs', async (scope) => {
@@ -522,11 +558,11 @@ describe('stats service lifecycle and bounded recreation', () => {
                 salt: '',
             });
 
-            const persisted = { Alice: { user_word_count: 33 }, timestamp: Date.now() + 60_000 };
-            await getStatsRepo().save(harness.handle, persisted);
+            const timestamp = Date.now() + 60_000;
+            await getStatsRepo().save(harness.handle, { 'Alice.png': { user_word_count: 33 }, timestamp });
 
             await init();
-            expect(getStatsForHandle(harness.handle)).toEqual(persisted);
+            expect(getStatsForHandle(harness.handle)).toEqual({ Alice: { user_word_count: 33 }, timestamp });
             expect(intervalSpy).toHaveBeenCalled();
 
             fs.unlinkSync(path.join(harness.dirs.root, 'stats.json'));

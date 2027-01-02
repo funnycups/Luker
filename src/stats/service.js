@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
-import sanitize from 'sanitize-filename';
-
+import { getCharacterStatsKey, normalizeStats } from '../../public/scripts/lib/character-stats.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
@@ -45,16 +44,18 @@ const SAVE_QUEUES = new Map();
 const SAVED = new Map();
 
 /**
- * Caches stats that match storage, dropping any pending update.
+ * Caches stats that match storage, dropping any pending update. Entries in an older format
+ * are normalized in memory; the stored document follows with the next save.
  *
  * @param {string} handle
  * @param {Object} stats
  */
 function setSavedStats(handle, stats) {
-    STATS.set(handle, stats);
+    const normalized = normalizeStats(stats);
+    STATS.set(handle, normalized);
     REVISIONS.set(handle, ++lastRevision);
     DIRTY.delete(handle);
-    SAVED.set(handle, structuredClone(stats));
+    SAVED.set(handle, structuredClone(normalized));
 }
 
 /**
@@ -197,8 +198,9 @@ export function getStatsForHandle(handle) {
  */
 export function updateCharStatsForHandle(handle, body) {
     assertWritable();
-    body.timestamp = Date.now();
-    STATS.set(handle, body);
+    const stats = normalizeStats(body);
+    stats.timestamp = Date.now();
+    STATS.set(handle, stats);
     REVISIONS.set(handle, ++lastRevision);
     DIRTY.add(handle);
 }
@@ -314,7 +316,7 @@ export async function reloadStatsForHandle(handle) {
     if (DIRTY.has(handle)) {
         STATS.set(handle, mergeStatsDocuments(SAVED.get(handle), STATS.get(handle), stats));
         REVISIONS.set(handle, ++lastRevision);
-        SAVED.set(handle, structuredClone(stats));
+        SAVED.set(handle, structuredClone(normalizeStats(stats)));
     } else {
         setSavedStats(handle, stats);
     }
@@ -391,7 +393,7 @@ function countWordsInString(str) {
  *
  * @param {string} handle User handle (storage scope).
  * @param {string} item Avatar file name with `.png` suffix.
- * @returns {Promise<object>} Stats object keyed by sanitized character name.
+ * @returns {Promise<object>} Stats object keyed by character.
  */
 const calculateStats = async (handle, item) => {
     const charDir = item.replace(/\.png$/i, '');
@@ -444,7 +446,7 @@ const calculateStats = async (handle, item) => {
         if (createdAtMs > 0 && createdAtMs < stats.date_first_chat) stats.date_first_chat = createdAtMs;
     }
     if (stats.date_first_chat > Date.now()) stats.date_first_chat = 0;
-    return { [sanitize(charDir)]: stats };
+    return { [getCharacterStatsKey(item)]: stats };
 };
 
 /**
