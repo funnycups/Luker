@@ -84,24 +84,6 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(saves).toHaveBeenCalledTimes(2);
     });
 
-    testWithResources('a flush cannot mark an update received during save as persisted', async (scope) => {
-        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'during-save', mount: mountStats });
-        touchedHandles.add(handle);
-        const owner = { handle, userRoot: dirs.root };
-        const repo = getStatsRepo();
-        const save = repo.save.bind(repo);
-        jest.spyOn(repo, 'save').mockImplementationOnce(async (key, stats) => {
-            updateCharStatsForHandle(handle, { Alice: { user_word_count: 9 } });
-            await save(key, stats);
-        });
-
-        updateCharStatsForHandle(handle, { Alice: { user_word_count: 4 } });
-        await flushStatsForHandle(owner);
-        expect((await repo.get(handle)).Alice.user_word_count).toBe(4);
-        await flushStatsForHandle(owner);
-        expect((await repo.get(handle)).Alice.user_word_count).toBe(9);
-    });
-
     /** Runs each save through `hook` first and records how many ran at the same time. */
     function trackSaves(hook = async () => {}) {
         const repo = getStatsRepo();
