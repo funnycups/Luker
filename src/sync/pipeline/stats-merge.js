@@ -12,7 +12,7 @@ const num = value => (Number.isFinite(Number(value)) ? Number(value) : 0);
  * and the merge never needs a conflict record. A key in `base` missing on
  * either side is removed. `timestamp` takes the maximum. A character on
  * both sides takes the field-wise maximum of each counter and of
- * `date_last_chat`, the smallest non-zero `date_first_chat`, and ours for
+ * `date_last_chat`, the earliest known `date_first_chat`, and ours for
  * any other field. Entries stored under an avatar file name merge into the
  * character they belong to. A side that is not an object counts as empty.
  *

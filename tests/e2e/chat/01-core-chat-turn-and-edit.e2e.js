@@ -353,8 +353,8 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             expect(await openStats()).toMatch(/First Interaction:\s+a few seconds ago\s/);
         } finally {
             replyDone();
-            await page.unroute('**/api/stats/get', holdRead);
             await mock.stop();
+            await page.unroute('**/api/stats/get', holdRead);
         }
     });
 

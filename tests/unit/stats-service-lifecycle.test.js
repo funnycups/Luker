@@ -567,11 +567,11 @@ describe('stats service lifecycle and bounded recreation', () => {
                 salt: '',
             });
 
-            const persisted = { Alice: { user_word_count: 33 }, timestamp: Date.now() + 60_000 };
-            await getStatsRepo().save(harness.handle, persisted);
+            const timestamp = Date.now() + 60_000;
+            await getStatsRepo().save(harness.handle, { 'Alice.png': { user_word_count: 33 }, timestamp });
 
             await init();
-            expect(getStatsForHandle(harness.handle)).toEqual(persisted);
+            expect(getStatsForHandle(harness.handle)).toEqual({ Alice: { user_word_count: 33 }, timestamp });
             expect(intervalSpy).toHaveBeenCalled();
 
             fs.unlinkSync(path.join(harness.dirs.root, 'stats.json'));
