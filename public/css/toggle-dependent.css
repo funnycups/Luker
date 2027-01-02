@@ -580,11 +580,11 @@ label[for="trim_spaces"]:not(:has(input:checked)) small {
     padding: 5px 10px;
 }
 
-#top-settings-holder:has(#main_api option[value="openai"]:checked) #advanced-formatting-cc-notice {
+#top-settings-holder[data-main-api="openai"] #advanced-formatting-cc-notice {
     display: flex;
 }
 
-#top-settings-holder:has(#main_api option[value="openai"]:checked) #AdvancedFormatting [data-cc-null] {
+#top-settings-holder[data-main-api="openai"] #AdvancedFormatting [data-cc-null] {
     opacity: 0.5;
     filter: grayscale(0.5);
     cursor: not-allowed;

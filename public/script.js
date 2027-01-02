@@ -115,7 +115,11 @@ import {
 } from './scripts/chats/state-client.js';
 import { createChatPersistenceController, createTargetBoundDebouncedSave } from './scripts/chats/persistence.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
-import { collectClosableOpenDrawersAndIcons } from './scripts/lib/nav-panel-layout.js';
+import {
+    collectClosableOpenDrawersAndIcons,
+    syncTopSettingsHolderElevation,
+    syncTopSettingsHolderMainApi,
+} from './scripts/lib/nav-panel-layout.js';
 import {
     abortGenerationControllers,
 } from './scripts/message-takeover.js';
@@ -6155,6 +6159,7 @@ export function changeMainAPI(api = null) {
     }
 
     setMainApi(selectedVal);
+    syncTopSettingsHolderMainApi(selectedVal);
     setOnlineStatus('no_connection');
 
     if (main_api == 'koboldhorde') {
@@ -7123,12 +7128,14 @@ export async function doNavbarIconClick() {
         for (const el of openDrawers) {
             $(el).toggleClass('closedDrawer openDrawer');
         }
+        syncTopSettingsHolderElevation();
         syncClosedDrawerOpenStorage(openIcons);
         if (openDrawers.length && animation_duration) {
             await delay(animation_duration);
         }
         icon.toggleClass('openIcon closedIcon');
         drawer.toggleClass('openDrawer closedDrawer');
+        syncTopSettingsHolderElevation();
 
         if (targetDrawerID === 'right-nav-panel') {
             favsToHotswap();
@@ -7142,6 +7149,7 @@ export async function doNavbarIconClick() {
     } else if (drawerWasOpenAlready) {
         icon.toggleClass('closedIcon openIcon');
         drawer.toggleClass('closedDrawer openDrawer');
+        syncTopSettingsHolderElevation();
     }
 }
 
