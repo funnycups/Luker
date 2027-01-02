@@ -124,7 +124,7 @@ export function positionDebugMenu(button, list, viewportWidth = window.innerWidt
 
 function closeDebugMenu() {
     const list = document.getElementById('debug-menu-list');
-    if (list) {
+    if (list && !list.hidden) {
         list.hidden = true;
     }
 }

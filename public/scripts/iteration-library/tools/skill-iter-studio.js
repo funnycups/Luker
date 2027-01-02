@@ -1014,7 +1014,7 @@ const HANDLERS = {
         }
         const after = replaceAll
             ? before.split(args.oldString).join(args.newString)
-            : before.replace(args.oldString, args.newString);
+            : before.replace(args.oldString, () => args.newString);
         return proposalReturn({
             kind: 'content',
             skillName: name,

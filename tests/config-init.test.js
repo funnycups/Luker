@@ -104,6 +104,21 @@ describe('addMissingConfigValues', () => {
         expect(readConfig().privateAddressWhitelist.mode).toBe('auto');
     });
 
+    test('keeps lists the user shortened when new keys are added', () => {
+        fs.writeFileSync(configPath, yaml.stringify({
+            whitelist: ['192.168.1.10'],
+            requestProxy: { bypass: [] },
+        }));
+
+        addMissingConfigValues(configPath);
+
+        const config = readConfig();
+        expect(config.whitelist).toEqual(['192.168.1.10']);
+        expect(config.requestProxy.bypass).toEqual([]);
+        expect(config.requestProxy).toHaveProperty('enabled');
+        expect(config.whitelistImportDomains).not.toHaveLength(0);
+    });
+
     test.each(['false', 'true'])('keeps the private request filter environment value %s under the new key', (value) => {
         process.env[oldFilterEnvKey] = value;
 

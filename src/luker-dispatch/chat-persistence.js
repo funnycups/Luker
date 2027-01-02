@@ -458,7 +458,7 @@ async function persistGeneratedReply(task, state, text, generationId = '', model
     const messageExtra = {
         api: String(state?.requestMeta?.api || 'unknown'),
         model: modelName || state?.modelName || state?.requestMeta?.model || '',
-        luker_server_persisted: true,
+        luker_pending_client_finalize: true,
         ...(generationId ? { luker_generation_id: generationId } : {}),
     };
     if (turn) {

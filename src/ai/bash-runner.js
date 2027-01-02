@@ -212,23 +212,24 @@ function deserializeWorkerError(info, rpcErrors) {
     return err;
 }
 
-const WORKER_DISALLOWED_EXEC_ARGV = new Set(['-e', '--eval', '-p', '--print']);
+const WORKER_MODULE_RESOLUTION_FLAGS = new Set([
+    '--preserve-symlinks',
+    '--preserve-symlinks-main',
+    '--experimental-vm-modules',
+]);
 
-function getCleanWorkerExecArgv() {
-    const filtered = [];
+function getWorkerOptions() {
     const argv = Array.isArray(process.execArgv) ? process.execArgv : [];
-    for (let i = 0; i < argv.length; i++) {
-        const arg = argv[i];
-        if (WORKER_DISALLOWED_EXEC_ARGV.has(arg) || arg === '--input-type') {
-            i += 1;
-            continue;
-        }
-        if (arg.startsWith('--input-type=') || arg.startsWith('--eval=') || arg.startsWith('--print=')) {
-            continue;
-        }
-        filtered.push(arg);
+    const hasInputType = argv.some(arg => arg === '--input-type' || arg.startsWith('--input-type='));
+    if (!hasInputType) {
+        // Omit execArgv so Node inherits host flags natively without re-validating
+        // V8 or process-level flags such as --jitless, --no-verify-heap,
+        // --report-on-fatalerror, or --max-old-space-size.
+        return undefined;
     }
-    return filtered;
+    return {
+        execArgv: argv.filter(arg => WORKER_MODULE_RESOLUTION_FLAGS.has(arg)),
+    };
 }
 
 function runBashInWorker({ vfs, proxy, command, cwd, executionLimits, signal }) {
@@ -250,9 +251,7 @@ function runBashInWorker({ vfs, proxy, command, cwd, executionLimits, signal }) 
         let settled = false;
         let terminatePromise = null;
 
-        const worker = new Worker(BASH_WORKER_URL, {
-            execArgv: getCleanWorkerExecArgv(),
-        });
+        const worker = new Worker(BASH_WORKER_URL, getWorkerOptions());
 
         const terminateWorker = () => {
             if (!terminatePromise) {

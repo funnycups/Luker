@@ -574,7 +574,11 @@ export function createStreamingProcessorClass(host) {
                 this.markUIGenStopped();
             }
 
-            host.extractMessageById(this.messageId);
+            host.finalizeAssistantMessageCore(this.messageId, {
+                useLatestPrefix: !suppressEmit,
+                redrawDom: true,
+                redrawMode: 'block',
+            });
             // deferEmit lets the streaming-finish path persist BEFORE notifying
             // extensions, so a MESSAGE_RECEIVED listener calling saveChatConditional
             // doesn't double-write the same message and produce a snapshot phantom
@@ -695,7 +699,7 @@ export function createStreamingProcessorClass(host) {
 
             if (!this.isStaleEpoch()) {
                 host.playMessageSound();
-                host.notifyMessageComplete(text, String(chat[this.messageId]?.name || ''));
+                host.notifyMessageComplete(String(chat[this.messageId]?.mes ?? text), String(chat[this.messageId]?.name || ''));
             }
         }
 

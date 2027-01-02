@@ -7,7 +7,7 @@ import { currentScopeForResources } from './harness/storage-scope.js';
 import { initStorage, getStorageEngine } from '../src/storage/index.js';
 import { getConfigEnvKeys } from '../src/util.js';
 import { ChatIntegrityConflictError } from '../src/chats/errors.js';
-import { getBackupKey, flushChatBackups, scheduleChatBackup } from '../src/chats/backups.js';
+import { getBackupKey, flushChatBackups, scheduleChatBackup, snapshotChatBeforeOverwrite } from '../src/chats/backups.js';
 import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
 import { saveChat } from '../src/chats/service.js';
 
@@ -184,7 +184,7 @@ describe('chat backups via saveChat + FsEngine', () => {
         flushChatBackups(secondOwner.directories.backups);
     });
 
-    test('chats with equal-length CJK names get independent backups and quotas', async () => {
+    test('chats with colliding or prefix-sharing names get independent backups and quotas', async () => {
         const owner = createOwner('test-user', 'cjk-case', 'backups');
         const backupsDir = owner.directories.backups;
 
@@ -204,6 +204,20 @@ describe('chat backups via saveChat + FsEngine', () => {
         const keyB = getBackupKey('测试角色');
         expect(backupFiles.some(f => f.startsWith(`chat_${keyA}_`))).toBe(true);
         expect(backupFiles.some(f => f.startsWith(`chat_${keyB}_`))).toBe(true);
+
+        // The limit of one backup per chat applies to Alice only, not to Alice Smith.
+        const ownBackup = 'chat_alice_20000101-000000.jsonl';
+        const siblingBackup = 'chat_alice_smith_20000101-000000.jsonl';
+        fs.writeFileSync(path.join(backupsDir, ownBackup), 'old');
+        fs.writeFileSync(path.join(backupsDir, siblingBackup), 'sibling');
+        await saveChat(owner, { charDir: 'Alice', name: 'c' }, {
+            chatData: makeChat('third'),
+            force: true,
+        });
+
+        const aliceFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_alice_')).sort();
+        expect(aliceFiles).toEqual([expect.stringMatching(/^chat_alice_\d{8}-\d{6}\.jsonl$/), siblingBackup]);
+        expect(aliceFiles).not.toContain(ownBackup);
     });
 });
 
@@ -337,6 +351,16 @@ describe('live backup config via env + saveChat', () => {
         const remaining = fs.readdirSync(backupsDir);
         expect(remaining).toHaveLength(1);
         expect(remaining[0]).toMatch(/^chat_charthree_/);
+
+        // Snapshots taken before an overwrite share the same total; other files are not backups and stay.
+        const otherFiles = ['chat_keep-20000101-000000.jsonl', 'chat_notes_20000101-000000.json'];
+        for (const f of otherFiles) fs.writeFileSync(path.join(backupsDir, f), f);
+        fs.renameSync(path.join(backupsDir, remaining[0]), path.join(backupsDir, 'chat_charthree_20200101-000000.jsonl'));
+        snapshotChatBeforeOverwrite({ backupName: 'CharFour', backupDirectory: backupsDir, header: {}, body: [] });
+        expect(fs.readdirSync(backupsDir).sort()).toEqual([
+            ...otherFiles,
+            expect.stringMatching(/^chat_pre_overwrite_charfour_\d{8}-\d{6}\.jsonl$/),
+        ]);
     });
 
     test('changing backups.chat.throttleInterval rebuilds the throttled wrapper without stale cooldown', async () => {
@@ -397,6 +421,18 @@ describe('live backup config via env + saveChat', () => {
         setBackupConfig({ enabled: true, throttleInterval: 60000, numberOfBackups: 50 });
         let loadCalls = 0;
         let currentBody = [{ mes: 'first-turn' }];
+        const ownBackups = () => fs.readdirSync(backupsDir).filter(f => /^chat_lazychar_\d{8}-\d{6}\.jsonl$/.test(f)).sort();
+
+        // Another character whose backup has the same bytes and a name that sorts after every LazyChar backup.
+        await scheduleChatBackup({
+            handle,
+            backupName: 'LazyChar Smith',
+            backupDirectory: backupsDir,
+            header: { user_name: 'U', chat_metadata: {} },
+            body: currentBody,
+            integrity: 'int-1',
+        });
+        expect(fs.readdirSync(backupsDir)).toEqual([expect.stringMatching(/^chat_lazychar_smith_/)]);
 
         await scheduleChatBackup({
             handle,
@@ -409,8 +445,7 @@ describe('live backup config via env + saveChat', () => {
             contextLabel: 'lazy-test',
         });
         expect(loadCalls).toBe(1);
-        const filesAfterLeading = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_'));
-        expect(filesAfterLeading).toHaveLength(1);
+        expect(ownBackups()).toHaveLength(1);
 
         // Multiple writes during cooldown must NOT invoke loadChat.
         for (let i = 0; i < 5; i++) {
@@ -431,15 +466,18 @@ describe('live backup config via env + saveChat', () => {
         // Flushing drains once using the latest lazy loader.
         await flushChatBackups(backupsDir);
         expect(loadCalls).toBe(2);
-        const contentAfterFlush = fs.readdirSync(backupsDir)
-            .filter(f => f.startsWith('chat_lazychar_'))
+        const contentAfterFlush = ownBackups()
             .map(f => fs.readFileSync(path.join(backupsDir, f), 'utf8'))
             .join('\n');
         expect(contentAfterFlush).toContain('cooldown-turn-4');
 
         // Re-scheduling with identical payload (throttleInterval=0) skips writing a duplicate file.
         setBackupConfig({ enabled: true, throttleInterval: 0, numberOfBackups: 50 });
-        const countBeforeDedup = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_')).length;
+        // Age the files so that a duplicate could not reuse the name of a backup from the same second.
+        for (const [idx, f] of ownBackups().entries()) {
+            fs.renameSync(path.join(backupsDir, f), path.join(backupsDir, `chat_lazychar_20200101-00000${idx}.jsonl`));
+        }
+        const backupsBeforeDedup = ownBackups();
         await scheduleChatBackup({
             handle,
             backupName: 'LazyChar',
@@ -450,8 +488,7 @@ describe('live backup config via env + saveChat', () => {
             },
             contextLabel: 'dedup-test',
         });
-        const countAfterDedup = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_')).length;
         expect(loadCalls).toBe(3);
-        expect(countAfterDedup).toBe(countBeforeDedup);
+        expect(ownBackups()).toEqual(backupsBeforeDedup);
     });
 });

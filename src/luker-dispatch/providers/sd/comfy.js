@@ -14,8 +14,9 @@ import { dispatchLog as console } from '../../logging.js';
 //     (attached to promptBody.client_id) so the internal WebSocket can
 //     receive execution status messages.
 //   • Wait for completion via a WebSocket to `${wsBase}/ws?clientId=…`
-//     with up to WS_MAX_RETRIES auto-reconnects; fall back to
-//     `${baseUrl}/history/${promptId}` polling on WS failure.
+//     with up to WS_MAX_RETRIES auto-reconnects; check
+//     `${baseUrl}/history/${promptId}` on every open and fall back to
+//     polling it on WS failure.
 //   • On abort, fire-and-forget POST to `${baseUrl}/interrupt` and call
 //     ctx.inspection.abort() (replaces the legacy request.socket poking).
 //   • On success fetch `${baseUrl}/view?filename=…&subfolder=…&type=…`,
@@ -101,6 +102,18 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
     const parsedBase = new URL(baseUrl);
     const wsProtocol = parsedBase.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProtocol}//${parsedBase.host}/ws?clientId=${clientId}`;
+    const historyUrl = new URL(urlJoin(baseUrl, `/history/${promptId}`));
+
+    async function isInHistory() {
+        const result = await ctxFetch(historyUrl, {
+            signal,
+            ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
+        });
+        if (!result.ok) throw new Error(`HTTP ${result.status}`);
+        /** @type {any} */
+        const history = await result.json();
+        return Boolean(history[promptId]);
+    }
 
     for (let attempt = 0; attempt <= WS_MAX_RETRIES; attempt++) {
         if (signal?.aborted) throw new Error('Aborted');
@@ -126,8 +139,17 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
                     ws.terminate();
                     reject(new Error('WS open timeout'));
                 }, WS_OPEN_TIMEOUT_MS);
+                function done() {
+                    cleanup();
+                    ws.close();
+                    resolve('done');
+                }
                 ws.on('open', () => {
                     clearTimeout(openTimeout);
+                    // ComfyUI does not replay events, so the job may have ended before this socket opened.
+                    isInHistory().then((finished) => finished && done(), (error) => {
+                        console.debug(`[ComfyUI] History check failed: ${error.message}`);
+                    });
                     if (attempt > 0) {
                         console.debug(`[ComfyUI] WebSocket reconnected (attempt ${attempt + 1})`);
                     } else {
@@ -145,9 +167,7 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
                     try { msg = JSON.parse(rawData.toString()); } catch { return; }
 
                     if (msg.type === 'executing' && msg.data?.prompt_id === promptId && msg.data?.node === null) {
-                        cleanup();
-                        ws.close();
-                        resolve('done');
+                        done();
                     } else if (msg.type === 'execution_error' && msg.data?.prompt_id === promptId) {
                         const d = msg.data;
                         fail(new Error(`ComfyUI generation failed.\n\n${d.node_type || 'Unknown'} [${d.node_id || '?'}] ${d.exception_type || 'Error'}: ${d.exception_message || 'Unknown error'}`));
@@ -179,21 +199,12 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
 
     // Polling fallback
     console.debug('[ComfyUI] Using polling fallback (2s interval)...');
-    const historyUrl = new URL(urlJoin(baseUrl, `/history/${promptId}`));
 
     while (!signal?.aborted) {
         let lastError = null;
         for (let retry = 0; retry < POLL_RETRY_MAX; retry++) {
             try {
-                const result = await ctxFetch(historyUrl, {
-                    signal,
-                    ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
-                });
-                if (!result.ok) throw new Error(`HTTP ${result.status}`);
-                /** @type {any} */
-                const history = await result.json();
-                const item = history[promptId];
-                if (item) return;
+                if (await isInHistory()) return;
                 break;
             } catch (err) {
                 lastError = err;

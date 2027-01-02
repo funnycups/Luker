@@ -16,7 +16,7 @@ import { withOptionalSyncGate } from '../trash/service.js';
 import { loadThemesForSettings } from '../themes/service.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
-import { createDrainingThrottle, generateTimestamp, getConfigValue, removeOldBackups } from '../util.js';
+import { createDrainingThrottle, generateTimestamp, getConfigValue, getTimestampedBackupPattern, removeOldBackups } from '../util.js';
 import { SettingsNotFoundError, SettingsValidationError } from './errors.js';
 
 const ENABLE_ACCOUNTS = !!getConfigValue('enableUserAccounts', false, 'boolean');
@@ -206,9 +206,10 @@ async function getLatestBackup(userDirectories, handle) {
     const prefix = getSettingsBackupFilePrefix(handle);
     // Backup filenames embed a sortable timestamp: `${prefix}YYYYMMDD-HHmmss.json`.
     // Picking the lexicographically greatest name avoids a stat per backup file.
+    const pattern = getTimestampedBackupPattern(prefix, '.json');
     let latestBackup = null;
     for (const name of entries) {
-        if (name.startsWith(prefix) && name.endsWith('.json') && (latestBackup === null || name > latestBackup)) {
+        if (pattern.test(name) && (latestBackup === null || name > latestBackup)) {
             latestBackup = name;
         }
     }
@@ -294,7 +295,7 @@ async function backupUserSettings(handle, userDirectories, preventDuplicates, re
 
         const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
         await writeFileAtomic(backupFile, serialized, { encoding: 'utf8' });
-        removeOldBackups(userDirectories.backups, `settings_${handle}`);
+        removeOldBackups(userDirectories.backups, getSettingsBackupFilePrefix(handle), null, '.json');
     }, { dirty: false });
 }
 

@@ -117,10 +117,11 @@ describe('worldinfo domain service', () => {
 
         const imported = await importWorldInfo(owner, {
             originalName: 'Beta .json',
-            rawContent: JSON.stringify({ entries: [{ uid: 0, content: 'imported' }] }),
+            rawContent: `\uFEFF${JSON.stringify({ entries: [{ uid: 0, content: 'imported \uFEFFbody' }] })}`,
             syncGate: false,
         });
         expect(imported.name).toBe('Beta');
+        expect((await getWorldInfo(owner, 'Beta')).entries['0'].content).toBe('imported \uFEFFbody');
         expect(dirtyProbe).toHaveBeenCalledTimes(1);
 
         const patched = await patchWorldInfo(owner, 'Alpha', [

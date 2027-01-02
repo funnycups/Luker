@@ -16,6 +16,7 @@ import { getTagsList } from './tags.js';
 import { groups, selected_group } from './group-chats.js';
 import { getCurrentLocale, t } from './i18n.js';
 import { importWorldInfo } from './world-info.js';
+import { normalizeChatTimestampMs } from './lib/chat-timestamp.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/import-host-approval.js';
@@ -575,12 +576,8 @@ export function getBase64Async(file) {
  * @returns {Promise<any>} A promise that resolves to the parsed JSON object.
  */
 export async function parseJsonFile(file) {
-    return new Promise((resolve, reject) => {
-        const fileReader = new FileReader();
-        fileReader.readAsText(file);
-        fileReader.onload = event => resolve(JSON.parse(String(event.target.result)));
-        fileReader.onerror = error => reject(error);
-    });
+    const text = await getFileText(file);
+    return JSON.parse(text);
 }
 
 /**
@@ -1186,6 +1183,11 @@ export function isOdd(number) {
  * @returns {number} A negative number if a is before b, a positive number if a is after b, or 0 if they are equal.
  */
 export function sortMoments(a, b) {
+    const aValid = a.isValid();
+    const bValid = b.isValid();
+    if (!aValid || !bValid) {
+        return Number(bValid) - Number(aValid);
+    }
     if (a.isBefore(b)) {
         return 1;
     } else if (a.isAfter(b)) {
@@ -1225,7 +1227,7 @@ function parseTimestamp(timestamp) {
 
     // Date object
     if (timestamp instanceof Date) {
-        return timestamp.toISOString();
+        return Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : undefined;
     }
 
     // Unix time (legacy TAI / tags)
@@ -1233,10 +1235,12 @@ function parseTimestamp(timestamp) {
         const unixTime = Number(timestamp);
         const isValid = Number.isFinite(unixTime) && !Number.isNaN(unixTime) && unixTime >= 0;
         if (!isValid) return;
-        return new Date(unixTime).toISOString();
+        const date = new Date(normalizeChatTimestampMs(unixTime));
+        return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
     }
 
     // ISO 8601
+    if (typeof timestamp !== 'string') return;
     if (moment(timestamp, moment.ISO_8601, true).isValid()) {
         return timestamp;
     }
@@ -1273,7 +1277,9 @@ function parseTimestamp(timestamp) {
     return;
 }
 
-/** Split string to parts no more than length in size.
+/**
+ * Split text up to the requested length without breaking surrogate pairs.
+ * A single code point can exceed the limit when the requested length is one.
  * @param {string} input The string to split.
  * @param {number} length The maximum length of each part.
  * @param {string[]} delimiters The delimiters to use when splitting the string.
@@ -1288,12 +1294,11 @@ export function splitRecursive(input, length, delimiters = ['\n\n', '\n', ' ', '
     }
 
     const delim = delimiters[0] ?? '';
-    const parts = input.split(delim);
-
-    const flatParts = parts.flatMap(p => {
-        if (p.length < length) return p;
+    // The character fallback is terminal, even for a chunk size of one.
+    const flatParts = delim ? input.split(delim).flatMap(p => {
+        if (p.length <= length) return p;
         return splitRecursive(p, length, delimiters.slice(1));
-    });
+    }) : Array.from(input);
 
     // Merge short chunks
     const result = [];
@@ -2571,7 +2576,7 @@ export function highlightRegex(regexStr) {
  * @param {object} options - Optional parameters
  * @param {boolean} [options.interactive=false] - Whether to show a confirmation dialog when needing to overwrite an existing data object
  * @param {string} [options.actionName='overwrite'] - The action name to display in the confirmation dialog
- * @param {(existingName:string)=>void} [options.deleteAction=null] - Optional action to execute wen deleting an existing data object on overwrite
+ * @param {(existingName:string)=>unknown} [options.deleteAction=null] - Optional action to execute wen deleting an existing data object on overwrite
  * @returns {Promise<boolean>} True if the user confirmed the overwrite or there is no overwrite needed, false otherwise
  */
 export async function checkOverwriteExistingData(type, existingNames, name, { interactive = false, actionName = 'Overwrite', deleteAction = null } = {}) {
@@ -2586,12 +2591,16 @@ export async function checkOverwriteExistingData(type, existingNames, name, { in
         return false;
     }
 
-    toastr.info(`Overwriting Existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
-
     // If there is an action to delete the existing data, do it, as the name might be slightly different so file name would not be the same
     if (deleteAction) {
-        deleteAction(existing);
+        const deleted = await deleteAction(existing);
+        if (deleted === false) {
+            toastr.error(`Failed to delete existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
+            return false;
+        }
     }
+
+    toastr.info(`Overwriting Existing ${type}:<br />${escapeHtml(existing)}`, `${type} ${actionName}`, { escapeHtml: false });
 
     return true;
 }
@@ -3053,8 +3062,8 @@ function compareVersionPrerelease(a, b) {
         if (aIsNumber && bIsNumber) return av > bv ? 1 : -1;
         if (aIsNumber !== bIsNumber) return aIsNumber ? -1 : 1;
 
-        const lexical = String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' });
-        if (lexical !== 0) return lexical > 0 ? 1 : -1;
+        // SemVer compares non-numeric identifiers in ASCII order, including case and embedded digits.
+        return av > bv ? 1 : -1;
     }
 
     return 0;

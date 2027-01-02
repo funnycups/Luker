@@ -729,7 +729,7 @@ export async function importCharacterChats(
         let jsonData = rawData;
         if (typeof rawData === 'string') {
             try {
-                jsonData = JSON.parse(rawData);
+                jsonData = JSON.parse(rawData.replace(/^\uFEFF/, ''));
             } catch {
                 throw new ChatValidationError('invalid_json_format', 400);
             }

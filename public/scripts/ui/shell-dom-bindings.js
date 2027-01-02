@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { event_types, eventSource } from '../events.js';
-import { collectClosableOpenDrawersAndIcons } from '../lib/nav-panel-layout.js';
+import {
+    collectClosableOpenDrawersAndIcons,
+    observeTopSettingsHolderElevation,
+    syncTopSettingsHolderElevation,
+} from '../lib/nav-panel-layout.js';
 import { cleanupPopupChildOverlays } from '../lib/popup-dialog.js';
 import {
     main_api,
@@ -25,11 +29,16 @@ import {
  * @param {object} host Host dependency bridge
  */
 export function createShellDomBindings(host) {
+    /** @type {(() => void) | null} */
+    let stopObservingTopBarElevation = null;
+
     /**
      * Binds all shared shell, dialogue popup, slider, drawer, and world-info
      * toggle DOM listeners.
      */
     function bindShellDomHandlers() {
+        stopObservingTopBarElevation?.();
+        stopObservingTopBarElevation = observeTopSettingsHolderElevation();
         $('#dialogue_popup_ok').on('click', async function (_e) {
             setDialogueCloseStop(false);
             const animationDuration = animation_duration;
@@ -192,6 +201,7 @@ export function createShellDomBindings(host) {
                     // Toggle icon and drawer classes
                     $(openIcons).toggleClass('closedIcon openIcon');
                     $(openDrawers).toggleClass('closedDrawer openDrawer');
+                    syncTopSettingsHolderElevation();
                     host.onDrawersAutoClosed?.(openIcons);
                 }
             }
@@ -225,6 +235,7 @@ export function createShellDomBindings(host) {
             icon.toggleClass('fa-window-maximize fa-window-restore');
             const drawerContent = $(this).closest('.drawer-content');
             drawerContent.toggleClass('maximized');
+            syncTopSettingsHolderElevation();
             const drawerId = drawerContent.attr('id');
             host.resetMovableStyles(drawerId);
         });

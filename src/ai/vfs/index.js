@@ -163,7 +163,6 @@ import {
     resolveVfsPath,
     splitVfsPath,
     toUint8Array,
-    toUtf8String,
     vfsError,
     withOwnerVfsWriteLock,
     withVfsPersistentWrite,
@@ -220,6 +219,17 @@ function isEnoentError(err) {
 
 function encodeByteString(uint8) {
     return Buffer.from(uint8.buffer, uint8.byteOffset, uint8.byteLength).toString('latin1');
+}
+
+/**
+ * Decode non-UTF-8 string write encodings (`binary`, `latin1`, `base64`, `hex`)
+ * into raw bytes so mounts persist exact byte sequences instead of UTF-8 text.
+ */
+function unpackEncodedString(content, options) {
+    const encoding = typeof options === 'string' ? options : options?.encoding;
+    const isEncodedString = typeof content === 'string'
+        && (encoding === 'binary' || encoding === 'latin1' || encoding === 'base64' || encoding === 'hex');
+    return isEncodedString ? toUint8Array(content, encoding) : content;
 }
 
 function decodeContentWithEncoding(uint8, options) {
@@ -1464,6 +1474,7 @@ export function createLukerVfs({
         },
 
         async writeFile(p, content, options) {
+            content = unpackEncodedString(content, options);
             if (typeof assertWriteQuota === 'function') {
                 const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
                     ? content.byteLength
@@ -1502,6 +1513,7 @@ export function createLukerVfs({
         },
 
         async appendFile(p, content, options) {
+            content = unpackEncodedString(content, options);
             if (typeof assertWriteQuota === 'function') {
                 const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
                     ? content.byteLength
@@ -1523,13 +1535,13 @@ export function createLukerVfs({
                     await scratch.appendFile(toScratchSubPath(segs.slice(1)), content, options);
                     return;
                 }
-                let existing = '';
+                let existing = new Uint8Array();
                 try {
-                    existing = await vfs.readFile(resolved, 'utf8');
+                    existing = await vfs.readFileBuffer(resolved);
                 } catch (err) {
                     if (!isEnoentError(err)) throw err;
                 }
-                await vfs.writeFile(resolved, `${existing}${toUtf8String(content, options)}`, options);
+                await vfs.writeFile(resolved, Buffer.concat([existing, toUint8Array(content, options)]));
             });
         },
 

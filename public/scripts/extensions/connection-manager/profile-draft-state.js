@@ -736,11 +736,6 @@ export function hasUnsavedConnectionProfileChanges({
                 return true;
             }
         }
-        if (Object.hasOwn(profile, 'reasoning-template')) {
-            if (String(profile['reasoning-template'] ?? '') !== String(powerUser.reasoning?.name ?? '')) {
-                return true;
-            }
-        }
     }
 
     // ---- Fields covered by custom-connection when excluded or snapshotted ----

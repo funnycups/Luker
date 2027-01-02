@@ -34,7 +34,7 @@ export function createStrReplaceOp() {
         apply(deps, edit, live) {
             const current = deps.get(live, edit.path);
             const re = new RegExp(escapeRegex(edit.find), 'g');
-            deps.set(live, edit.path, current.replace(re, edit.replace));
+            deps.set(live, edit.path, current.replace(re, () => edit.replace));
             return live;
         },
 

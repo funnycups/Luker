@@ -349,7 +349,7 @@ export async function runTakeoverLifecycle({
     rollbackTakeoverPlaceholder,
     applyPostGenerationText,
     resolveAssistantTokenCount,
-    extractMessageById,
+    finalizeAssistantMessageCore,
     redrawMessageBubble,
     hideSwipeButtons,
     showSwipeButtons,
@@ -441,8 +441,13 @@ export async function runTakeoverLifecycle({
             }
         }
 
-        extractMessageById(placeholderId);
-        redrawMessageBubble(placeholderId);
+        finalizeAssistantMessageCore(placeholderId, {
+            useLatestPrefix: true,
+            redrawDom: true,
+            redrawMode: 'bubble',
+            forceRedraw: true,
+        });
+        const finalMessageText = String(liveChat[placeholderId]?.mes ?? cleanedText);
 
         const activeController = getAbortController();
         const isAborted = activeController && activeController.signal.aborted;
@@ -476,9 +481,9 @@ export async function runTakeoverLifecycle({
         await emitEvent(event_types.CHARACTER_MESSAGE_RENDERED, placeholderId, type);
 
         if (!isStale()) {
-            triggerAutoContinue?.(cleanedText, false);
+            triggerAutoContinue?.(finalMessageText, false);
         }
-        return Object.defineProperties(new String(cleanedText), {
+        return Object.defineProperties(new String(finalMessageText), {
             fromTakeover: { value: true },
         });
     }
@@ -502,10 +507,15 @@ export async function runTakeoverLifecycle({
                 slot.swipes[slot.swipe_id] = slot.mes;
             }
         }
-        extractMessageById(placeholderId);
-        redrawMessageBubble(placeholderId);
+        finalizeAssistantMessageCore(placeholderId, {
+            useLatestPrefix: true,
+            redrawDom: true,
+            redrawMode: 'bubble',
+            forceRedraw: true,
+        });
+        const finalMessageText = String(liveChat[placeholderId]?.mes ?? cleanedText);
         unblockThisGeneration(type);
-        return Object.defineProperties(new String(cleanedText), {
+        return Object.defineProperties(new String(finalMessageText), {
             fromTakeover: { value: true },
         });
     }

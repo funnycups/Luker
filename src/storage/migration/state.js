@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 
 /**
- * Stable SHA-256 hex digest over (targetMode, db urls). Used to decide whether
- * a subsequent POST /storage/migrate is a resume of a prior failed attempt or a
- * fresh start against a different target.
+ * Stable SHA-256 hex digest over (targetMode, db urls). Used to detect whether
+ * a subsequent POST /storage/migrate targets the same destination as a prior
+ * failed attempt or conflicts with a different target.
  *
  * urls contain credentials; the hash is one-way so we never expose them back in
  * /storage/status responses.
@@ -32,23 +32,13 @@ export function createState({ targetMode, fingerprint, handles, now }) {
     };
 }
 
-export function shouldResume(state, requestFingerprint) {
-    if (state == null) return { kind: 'fresh' };
-    if (state.fingerprint === requestFingerprint) return { kind: 'resume' };
-    return { kind: 'conflict' };
-}
-
-export function pendingHandles(state) {
-    return Object.entries(state.perUser)
-        .filter(([, entry]) => entry.status !== 'done')
-        .map(([handle]) => handle);
+export function hasConflictingTarget(state, requestFingerprint) {
+    return state != null && state.fingerprint !== requestFingerprint;
 }
 
 export function markStart(state, handle, now) {
     const isoNow = typeof now === 'string' ? now : new Date(now).toISOString();
-    if (!state.perUser[handle] || state.perUser[handle].status !== 'done') {
-        state.perUser[handle] = { status: 'in_flight', startedAt: isoNow };
-    }
+    state.perUser[handle] = { status: 'in_flight', startedAt: isoNow };
     state.lastProgressAt = isoNow;
 }
 

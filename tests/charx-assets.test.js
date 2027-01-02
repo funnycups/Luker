@@ -52,6 +52,22 @@ describe('persistCharXAssets', () => {
 
     test('CharXParser streams auxiliary assets to disk without holding them in memory, skips zero-filled fakes, and rejects oversized card.json', async () => {
         const pngPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+        const taggedPng = (tag) => Buffer.concat([pngPixel, Buffer.from(tag, 'utf8')]);
+        const payloads = {
+            happy: taggedPng('happy'),
+            cn1: taggedPng('cn1'),
+            cn2: taggedPng('cn2'),
+            joyBang: taggedPng('joyBang'),
+            joyQ: taggedPng('joyQ'),
+            joyOne: taggedPng('joyOne'),
+            garden: taggedPng('garden'),
+            bgCn1: taggedPng('bgCn1'),
+            bgCn2: taggedPng('bgCn2'),
+            emblem: taggedPng('emblem'),
+            mapBang: taggedPng('mapBang'),
+            mapQ: taggedPng('mapQ'),
+            mapWebp: taggedPng('mapWebp'),
+        };
         const card = {
             spec: 'chara_card_v3',
             spec_version: '3.0',
@@ -60,19 +76,41 @@ describe('persistCharXAssets', () => {
                 assets: [
                     { type: 'icon', name: 'main', ext: 'png', uri: 'embeded://assets/icon.png' },
                     { type: 'emotion', name: 'happy', ext: 'png', uri: 'embeded://assets/happy.png' },
+                    { type: 'emotion', name: '开心1', ext: 'png', uri: 'embeded://assets/cn1.png' },
+                    { type: 'emotion', name: '生气1', ext: 'png', uri: 'embeded://assets/cn2.png' },
+                    { type: 'emotion', name: 'joy!', ext: 'png', uri: 'embeded://assets/joy-bang.png' },
+                    { type: 'emotion', name: 'joy?', ext: 'png', uri: 'embeded://assets/joy-q.png' },
+                    { type: 'emotion', name: 'joy-1', ext: 'png', uri: 'embeded://assets/joy-1.png' },
+                    // Duplicate reference to the same zipPath under the same normalized key should be deduplicated.
+                    { type: 'expression', name: 'joy!', ext: 'png', uri: 'embeded://assets/joy-bang.png' },
                     { type: 'emotion', name: 'fake-bomb', ext: 'png', uri: 'embeded://assets/fake-bomb.png' },
                     { type: 'background', name: 'garden', ext: 'png', uri: 'embeded://assets/garden.png' },
+                    { type: 'background', name: '教室1', ext: 'png', uri: 'embeded://assets/bg-cn1.png' },
+                    { type: 'background', name: '海边1', ext: 'png', uri: 'embeded://assets/bg-cn2.png' },
                     { type: 'misc', name: 'emblem', ext: 'png', uri: 'embeded://assets/emblem.png' },
+                    { type: 'x-map', name: 'map!', ext: 'png', uri: 'embeded://assets/map-bang.png' },
+                    { type: 'x-map', name: 'map?', ext: 'png', uri: 'embeded://assets/map-q.png' },
+                    { type: 'x-map', name: 'map', ext: 'webp', uri: 'embeded://assets/map.webp' },
                 ],
             },
         };
         const zip = new AdmZip();
         zip.addFile('card.json', Buffer.from(JSON.stringify(card), 'utf8'));
         zip.addFile('assets/icon.png', pngPixel);
-        zip.addFile('assets/happy.png', pngPixel);
+        zip.addFile('assets/happy.png', payloads.happy);
+        zip.addFile('assets/cn1.png', payloads.cn1);
+        zip.addFile('assets/cn2.png', payloads.cn2);
+        zip.addFile('assets/joy-bang.png', payloads.joyBang);
+        zip.addFile('assets/joy-q.png', payloads.joyQ);
+        zip.addFile('assets/joy-1.png', payloads.joyOne);
         zip.addFile('assets/fake-bomb.png', Buffer.alloc(8 * 1024 * 1024, 0));
-        zip.addFile('assets/garden.png', pngPixel);
-        zip.addFile('assets/emblem.png', pngPixel);
+        zip.addFile('assets/garden.png', payloads.garden);
+        zip.addFile('assets/bg-cn1.png', payloads.bgCn1);
+        zip.addFile('assets/bg-cn2.png', payloads.bgCn2);
+        zip.addFile('assets/emblem.png', payloads.emblem);
+        zip.addFile('assets/map-bang.png', payloads.mapBang);
+        zip.addFile('assets/map-q.png', payloads.mapQ);
+        zip.addFile('assets/map.webp', payloads.mapWebp);
 
         const parsed = await new CharXParser(zip.toBuffer()).parse();
         expect(Buffer.isBuffer(parsed.avatar)).toBe(true);
@@ -80,29 +118,33 @@ describe('persistCharXAssets', () => {
         expect(parsed.extractedBuffers.has('assets/fake-bomb.png')).toBe(false);
 
         // StagedCharXAssetsMap implements full Map iteration protocol lazily from disk.
-        const entryKeys = [...parsed.extractedBuffers.keys()].sort();
-        expect(entryKeys).toEqual(['assets/emblem.png', 'assets/garden.png', 'assets/happy.png']);
-        expect(
-            [...parsed.extractedBuffers.entries()]
-                .map(([k, v]) => [k, v.equals(pngPixel)])
-                .sort(([a], [b]) => a.localeCompare(b)),
-        ).toEqual([
-            ['assets/emblem.png', true],
-            ['assets/garden.png', true],
-            ['assets/happy.png', true],
-        ]);
-        expect([...parsed.extractedBuffers.values()].every((v) => v.equals(pngPixel))).toBe(true);
-        expect([...parsed.extractedBuffers].length).toBe(3);
+        expect([...parsed.extractedBuffers.keys()].length).toBe(13);
+        expect([...parsed.extractedBuffers.values()].every((v) => v.subarray(0, pngPixel.length).equals(pngPixel))).toBe(true);
+        expect([...parsed.extractedBuffers].length).toBe(13);
         const visited = [];
-        parsed.extractedBuffers.forEach((buf, key) => visited.push([key, buf.equals(pngPixel)]));
-        expect(visited).toHaveLength(3);
+        parsed.extractedBuffers.forEach((buf, key) => visited.push([key, buf.length]));
+        expect(visited).toHaveLength(13);
 
         const summary = persistCharXAssets(parsed.auxiliaryAssets, parsed.extractedBuffers, directories, 'Alice');
-        expect(summary).toEqual({ sprites: 1, backgrounds: 1, misc: 1 });
-        expect(fs.readFileSync(path.join(directories.characters, 'Alice', 'happy.png')).equals(pngPixel)).toBe(true);
-        expect(fs.existsSync(path.join(directories.characters, 'Alice', 'fake-bomb.png'))).toBe(false);
-        expect(fs.readFileSync(path.join(directories.characters, 'Alice', 'backgrounds', 'garden.png')).equals(pngPixel)).toBe(true);
-        expect(fs.readFileSync(path.join(directories.userImages, 'Alice', 'emblem.png')).equals(pngPixel)).toBe(true);
+        expect(summary).toEqual({ sprites: 6, backgrounds: 3, misc: 4 });
+
+        const spriteDir = path.join(directories.characters, 'Alice');
+        const bgDir = path.join(spriteDir, 'backgrounds');
+        const miscDir = path.join(directories.userImages, 'Alice');
+        expect(fs.readFileSync(path.join(spriteDir, 'happy.png')).equals(payloads.happy)).toBe(true);
+        expect(fs.readFileSync(path.join(spriteDir, '开心1.png')).equals(payloads.cn1)).toBe(true);
+        expect(fs.readFileSync(path.join(spriteDir, '生气1.png')).equals(payloads.cn2)).toBe(true);
+        expect(fs.readFileSync(path.join(spriteDir, 'joy.png')).equals(payloads.joyBang)).toBe(true);
+        expect(fs.readFileSync(path.join(spriteDir, 'joy-2.png')).equals(payloads.joyQ)).toBe(true);
+        expect(fs.readFileSync(path.join(spriteDir, 'joy-1.png')).equals(payloads.joyOne)).toBe(true);
+        expect(fs.existsSync(path.join(spriteDir, 'fake-bomb.png'))).toBe(false);
+        expect(fs.readFileSync(path.join(bgDir, 'garden.png')).equals(payloads.garden)).toBe(true);
+        expect(fs.readFileSync(path.join(bgDir, '教室1.png')).equals(payloads.bgCn1)).toBe(true);
+        expect(fs.readFileSync(path.join(bgDir, '海边1.png')).equals(payloads.bgCn2)).toBe(true);
+        expect(fs.readFileSync(path.join(miscDir, 'emblem.png')).equals(payloads.emblem)).toBe(true);
+        expect(fs.readFileSync(path.join(miscDir, 'map.png')).equals(payloads.mapBang)).toBe(true);
+        expect(fs.readFileSync(path.join(miscDir, 'map_1.png')).equals(payloads.mapQ)).toBe(true);
+        expect(fs.readFileSync(path.join(miscDir, 'map.webp')).equals(payloads.mapWebp)).toBe(true);
         // Staging directory is cleaned up once persistCharXAssets completes.
         expect(parsed.extractedBuffers.size).toBe(0);
 

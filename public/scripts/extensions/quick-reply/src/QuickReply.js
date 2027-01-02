@@ -1913,7 +1913,7 @@ export class QuickReply {
             label: this.label,
             title: this.title,
             message: this.message,
-            contextList: this.contextList,
+            contextList: this.contextList?.filter(Boolean).map(link => link.toJSON()),
             preventAutoExecute: this.preventAutoExecute,
             isHidden: this.isHidden,
             executeOnStartup: this.executeOnStartup,

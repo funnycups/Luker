@@ -206,6 +206,11 @@ describe('C1 shared storage foundations', () => {
         const resolvedSprite = await resolveConfinedMediaPath(root, '/characters/Alice/joy.png', charOptions);
         expect(resolvedSprite).not.toBeNull();
         expect(resolvedSprite.diskPath).toBe(path.resolve(charSprite));
+
+        expect(await resolveConfinedMediaPath(root, `/user/images/album/${'a'.repeat(300)}.png`)).toBeNull();
+        expect(await resolveConfinedMediaPath(root, '/user/images/album/ok.png/child.png')).toBeNull();
+        expect(await resolveConfinedMediaPath(root, '/user/images/album/ok.png/child/grandchild.png')).toBeNull();
+        expect(await resolveConfinedMediaPath(root, '/user/images/album/ok.png/child.png', { mustExist: true })).toBeNull();
     });
 
     test('SecretManager mutations and card-app file writes/deletes throw StorageReadOnlyError when storage is read-only', async () => {

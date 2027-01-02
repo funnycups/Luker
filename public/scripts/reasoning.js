@@ -20,6 +20,7 @@ import { copyText, escapeRegex, isFalseBoolean, isTrueBoolean, setDatasetPropert
 import { isSummaryResourceEntry, readPresetDocument } from './named-resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { joinReasoningDetailsText } from './lib/reasoning-details.js';
+import { findStreamingReasoningPrefixEnd } from './lib/reasoning-parse-helpers.js';
 import { applyCodeBlockWrapSafety } from './lib/code-block-wrap.js';
 import { morphMessageHtml } from './lib/message-dom-morph.js';
 
@@ -545,8 +546,10 @@ export class ReasoningHandler {
     #isHiddenReasoningModel;
     /** @type {boolean} True if the handler is currently handling a manual parse of reasoning blocks */
     #isParsingReasoning = false;
-    /** @type {number?} When reasoning is being parsed manually, and the reasoning has ended, this will be the index at which the actual messages starts */
-    #parsingReasoningMesStartIndex = null;
+    /** @type {number?} Distance from opening-prefix end to closing-suffix end once a manually parsed reasoning block closes */
+    #parsingReasoningSuffixEndOffset = null;
+    /** @type {boolean} True when manual stream parsing consumed PromptReasoning's incomplete prefix */
+    #consumedPromptPrefix = false;
 
     /**
      * @param {Date?} [timeStarted=null] - When the generation started
@@ -647,6 +650,9 @@ export class ReasoningHandler {
             this.initialTime = new Date();
             this.startTime = null;
             this.endTime = null;
+            this.#isParsingReasoning = false;
+            this.#parsingReasoningSuffixEndOffset = null;
+            this.#consumedPromptPrefix = false;
         }
 
         this.updateDom(messageId);
@@ -695,13 +701,13 @@ export class ReasoningHandler {
         const reasoningChanged = extra.reasoning !== reasoning;
         this.reasoning = getRegexedString(reasoning ?? '', regex_placement.REASONING);
 
-        this.type = (this.#isParsingReasoning || this.#parsingReasoningMesStartIndex) ? ReasoningType.Parsed : ReasoningType.Model;
+        this.type = (this.#isParsingReasoning || this.#parsingReasoningSuffixEndOffset !== null) ? ReasoningType.Parsed : ReasoningType.Model;
 
         if (persist) {
             // Build and save the reasoning data to message extras
             extra.reasoning = this.reasoning;
             extra.reasoning_duration = this.getDuration();
-            extra.reasoning_type = (this.#isParsingReasoning || this.#parsingReasoningMesStartIndex) ? ReasoningType.Parsed : ReasoningType.Model;
+            extra.reasoning_type = (this.#isParsingReasoning || this.#parsingReasoningSuffixEndOffset !== null) ? ReasoningType.Parsed : ReasoningType.Model;
         }
 
         return reasoningChanged;
@@ -754,22 +760,28 @@ export class ReasoningHandler {
         const message = chat[messageId];
         if (!message) return mesChanged;
 
-        const parseTarget = promptReasoning?.prefixIncomplete ? (promptReasoning.prefixReasoningFormatted + message.mes) : message.mes;
+        const hasPromptPrefix = Boolean(promptReasoning?.prefixIncomplete);
+        const parseTarget = hasPromptPrefix ? (promptReasoning.prefixReasoningFormatted + message.mes) : message.mes;
 
         // Tags are matched case-insensitively, the same way parseReasoningFromString() does it
         const prefix = power_user.reasoning.prefix;
         const suffix = power_user.reasoning.suffix;
+        const prefixEndIndex = findStreamingReasoningPrefixEnd(parseTarget, prefix);
 
         // If we are done with reasoning parse, we just split the message correctly so the reasoning doesn't show up inside of it.
-        if (this.#parsingReasoningMesStartIndex) {
-            message.mes = trimSpaces(parseTarget.slice(this.#parsingReasoningMesStartIndex));
+        if (this.#parsingReasoningSuffixEndOffset !== null) {
+            if (prefixEndIndex !== -1) {
+                message.mes = trimSpaces(parseTarget.slice(prefixEndIndex + this.#parsingReasoningSuffixEndOffset));
+            }
             return mesChanged;
         }
 
         if (this.state === ReasoningState.None || this.#isHiddenReasoningModel) {
-            // If streamed message starts with the opening, cut it out and put all inside reasoning
-            if (parseTarget.toLowerCase().startsWith(prefix.toLowerCase()) && parseTarget.length > prefix.length) {
+            // If streamed message starts with the opening (allowing leading whitespace like parseReasoningFromString),
+            // cut it out and put all inside reasoning
+            if (prefixEndIndex !== -1 && parseTarget.length > prefixEndIndex) {
                 this.#isParsingReasoning = true;
+                this.#consumedPromptPrefix = hasPromptPrefix;
 
                 // Manually set starting state here, as we might already have received the ending suffix
                 this.state = ReasoningState.Thinking;
@@ -778,20 +790,24 @@ export class ReasoningHandler {
             }
         }
 
-        if (!this.#isParsingReasoning)
+        if (!this.#isParsingReasoning || prefixEndIndex === -1)
             return mesChanged;
 
         // If we are in manual parsing mode, all currently streaming mes tokens will go to the reasoning block
-        this.reasoning = parseTarget.slice(prefix.length);
+        this.reasoning = parseTarget.slice(prefixEndIndex);
         message.mes = '';
 
         // If the reasoning contains the ending suffix, we cut that off and continue as message streaming
         const suffixIndex = this.reasoning.toLowerCase().indexOf(suffix.toLowerCase());
         if (suffixIndex !== -1) {
             this.reasoning = this.reasoning.slice(0, suffixIndex);
-            this.#parsingReasoningMesStartIndex = prefix.length + suffixIndex + suffix.length;
-            message.mes = trimSpaces(parseTarget.slice(this.#parsingReasoningMesStartIndex));
+            this.#parsingReasoningSuffixEndOffset = suffixIndex + suffix.length;
+            message.mes = trimSpaces(parseTarget.slice(prefixEndIndex + this.#parsingReasoningSuffixEndOffset));
             this.#isParsingReasoning = false;
+            if (this.#consumedPromptPrefix) {
+                PromptReasoning.clearLatest();
+                this.#consumedPromptPrefix = false;
+            }
         }
 
         // Only return the original mesChanged value if we haven't cut off the complete message
@@ -808,6 +824,10 @@ export class ReasoningHandler {
      * @returns {Promise<void>}
      */
     async finish(messageId) {
+        if (this.#consumedPromptPrefix) {
+            PromptReasoning.clearLatest();
+            this.#consumedPromptPrefix = false;
+        }
         if (this.state === ReasoningState.None) return;
 
         // Make sure the finish time is recorded if a reasoning was in process and it wasn't ended correctly during streaming
@@ -1894,60 +1914,79 @@ export function parseReasoningInSwipes(swipes, swipeInfoArray, duration) {
     }
 }
 
-function registerReasoningAppEvents() {
-    const eventHandler = (/** @type {string} */ type, /** @type {number} */ idx) => {
-        if (!power_user.reasoning.auto_parse) {
-            return;
-        }
+/**
+ * Auto-parse reasoning tags from `chat[idx]` using the active reasoning template.
+ * Keeps `chat[idx].swipes[swipe_id]` / `swipe_info` synced via `syncMesToSwipe(idx)`.
+ *
+ * Returns `true` when `chat[idx]` was mutated, `false` otherwise.
+ *
+ * @param {number} idx Message index in `chat`
+ * @param {object} [options]
+ * @param {boolean} [options.useLatestPrefix=false] Prepend PromptReasoning.getLatestPrefix()
+ * @param {boolean} [options.persist=true] Schedule saveChatDebounced() when mutated
+ * @param {boolean} [options.updateDom=true] Refresh rendered `.mes[mesid="${idx}"]` when mutated
+ * @returns {boolean}
+ */
+export function autoParseReasoningForMessage(idx, { useLatestPrefix = false, persist = true, updateDom = true } = {}) {
+    if (!power_user.reasoning.auto_parse) {
+        return false;
+    }
 
-        console.debug('[Reasoning] Auto-parsing reasoning block for message', idx);
-        const prefix = type === event_types.MESSAGE_RECEIVED ? PromptReasoning.getLatestPrefix() : '';
-        const message = chat[idx];
+    console.debug('[Reasoning] Auto-parsing reasoning block for message', idx);
+    const prefix = useLatestPrefix ? PromptReasoning.getLatestPrefix() : '';
+    const message = chat[idx];
 
-        if (!message) {
-            console.warn('[Reasoning] Message not found', idx);
-            return null;
-        }
+    if (!message) {
+        console.warn('[Reasoning] Message not found', idx);
+        return false;
+    }
 
-        if (!message.mes || message.mes === '...') {
-            console.debug('[Reasoning] Message content is empty or a placeholder', idx);
-            return null;
-        }
+    if (!message.mes || message.mes === '...') {
+        console.debug('[Reasoning] Message content is empty or a placeholder', idx);
+        return false;
+    }
 
-        if (message.extra?.reasoning && !prefix) {
-            console.debug('[Reasoning] Message already has reasoning', idx);
-            return null;
-        }
+    if (message.extra?.reasoning && !prefix) {
+        console.debug('[Reasoning] Message already has reasoning', idx);
+        return false;
+    }
 
-        const parsedReasoning = parseReasoningFromString(prefix + message.mes);
+    const parsedReasoning = parseReasoningFromString(prefix + message.mes);
 
-        // No reasoning block found
-        if (!parsedReasoning) {
-            return;
-        }
+    // No reasoning block found
+    if (!parsedReasoning) {
+        return false;
+    }
 
-        // Make sure the message has an extra object
-        if (!message.extra || typeof message.extra !== 'object') {
-            message.extra = {};
-        }
+    // Make sure the message has an extra object
+    if (!message.extra || typeof message.extra !== 'object') {
+        message.extra = {};
+    }
 
-        const contentUpdated = !!parsedReasoning.reasoning || parsedReasoning.content !== message.mes;
+    const contentUpdated = !!parsedReasoning.reasoning || parsedReasoning.content !== message.mes;
 
-        // If reasoning was found, add it to the message
-        if (parsedReasoning.reasoning) {
-            message.extra.reasoning = getRegexedString(parsedReasoning.reasoning, regex_placement.REASONING);
-            message.extra.reasoning_type = ReasoningType.Parsed;
-        }
+    // If reasoning was found, add it to the message
+    if (parsedReasoning.reasoning) {
+        message.extra.reasoning = getRegexedString(parsedReasoning.reasoning, regex_placement.REASONING);
+        message.extra.reasoning_type = ReasoningType.Parsed;
+    }
 
-        // Update the message text if it was changed
-        if (parsedReasoning.content !== message.mes) {
-            message.mes = parsedReasoning.content;
-        }
+    // Update the message text if it was changed
+    if (parsedReasoning.content !== message.mes) {
+        message.mes = parsedReasoning.content;
+    }
 
-        if (contentUpdated) {
-            syncMesToSwipe();
+    if (prefix && contentUpdated) {
+        PromptReasoning.clearLatest();
+    }
+
+    if (contentUpdated) {
+        syncMesToSwipe(idx);
+        if (persist) {
             saveChatDebounced();
+        }
 
+        if (updateDom) {
             // Find if a message already exists in DOM and must be updated
             const messageRendered = document.querySelector(`.mes[mesid="${idx}"]`) !== null;
             if (messageRendered) {
@@ -1955,10 +1994,18 @@ function registerReasoningAppEvents() {
                 updateMessageBlock(idx, message);
             }
         }
-    };
+    }
 
+    return contentUpdated;
+}
+
+function registerReasoningAppEvents() {
     for (const event of [event_types.MESSAGE_RECEIVED, event_types.MESSAGE_UPDATED]) {
-        eventSource.on(event, (/** @type {number} */ idx) => eventHandler(event, idx));
+        eventSource.on(event, (/** @type {number} */ idx) => autoParseReasoningForMessage(idx, {
+            useLatestPrefix: event === event_types.MESSAGE_RECEIVED,
+            persist: true,
+            updateDom: true,
+        }));
     }
 
     for (const event of [event_types.GENERATION_STOPPED, event_types.GENERATION_ENDED, event_types.CHAT_CHANGED]) {

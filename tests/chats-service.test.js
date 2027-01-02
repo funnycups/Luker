@@ -854,18 +854,18 @@ describe.each([
         expect(await getChat(owner, { charDir: 'Alice', name: 'c1' })).toBeNull();
         expect(await getChatState(owner, { charDir: 'Alice', name: 'c1' }, 'notes')).toBeNull();
 
-        // Import character & group chats
+        // Import character & group chats (including a leading UTF-8 BOM on JSON upload)
         const charImported = await importCharacterChats(owner, {
             charDir: 'Alice',
             characterName: 'Alice',
             userName: 'User',
             format: 'json',
-            rawData: JSON.stringify({ data_visible: [['imported q', 'imported a']] }),
+            rawData: `\uFEFF${JSON.stringify({ data_visible: [['imported q', 'imported \uFEFFa']] })}`,
         });
         expect(charImported.fileNames).toHaveLength(1);
         const importedName = path.parse(charImported.fileNames[0]).name;
         const importedDoc = await getChat(owner, { charDir: 'Alice', name: importedName });
-        expect(importedDoc.body.map(m => m.mes)).toEqual(['imported q', 'imported a']);
+        expect(importedDoc.body.map(m => m.mes)).toEqual(['imported q', 'imported \uFEFFa']);
 
         const groupImported = await importGroupChat(owner, {
             rawData: [
