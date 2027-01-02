@@ -14,7 +14,7 @@ export const STATS_COUNTER_FIELDS = Object.freeze([
 ]);
 
 /** The `date_first_chat` that older versions stored for a character without chats: 9999-12-31T23:59:59.999Z. */
-export const LEGACY_NO_CHAT_TIMESTAMP = 253402300799999;
+const LEGACY_NO_CHAT_TIMESTAMP = 253402300799999;
 
 /** Message types that extend the last message instead of adding one. */
 const CONTINUED_MESSAGE_TYPES = ['append', 'continue', 'appendFinal'];
