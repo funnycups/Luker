@@ -172,7 +172,10 @@ describe.each(ENDPOINT_HARNESSES)('chat import endpoints on $name', ({ mode }) =
 
         const chat = await getChatRepo().get(harness.handle, avatarUrl, name);
         expect(chat).not.toBeNull();
-        expect(chat.body.length).toBeGreaterThan(0);
+        expect(chat.body).toMatchObject([
+            { name: userName, is_user: true, mes: 'opening line' },
+            { name: characterName, is_user: false, mes: 'hi from kobold' },
+        ]);
     });
 
     test('REGRESSION: /api/chats/import (json — Ooba) writes through ChatRepo', async () => {
