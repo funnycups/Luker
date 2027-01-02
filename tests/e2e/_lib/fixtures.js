@@ -111,7 +111,7 @@ export function writeWorldBook({ dataRoot, handle = 'default-user', name = 'e2e-
             group: '',
             groupOverride: false,
             groupWeight: 100,
-            sticky: 0,
+            sticky: e.sticky ?? 0,
             cooldown: 0,
             delay: 0,
             probability: 100,
