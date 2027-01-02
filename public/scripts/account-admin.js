@@ -1198,32 +1198,73 @@ export class AdminPages {
     pluginCard(pl, enabled = true) {
         const dir = pl.directory;
         const dep = pl.dependencyStatus;
+        const required = Array.isArray(dep?.required) ? dep.required : [];
+        const missingRequired = Array.isArray(dep?.missingRequired) ? dep.missingRequired : [];
+        const missingOptional = Array.isArray(dep?.missingOptional) ? dep.missingOptional : [];
+        const hasMissingRequired = missingRequired.length > 0;
+        const hasMissingOptional = missingOptional.length > 0;
+        const hasAnyMissing = hasMissingRequired || hasMissingOptional;
         const meta = [pl.packageName, pl.description].filter(Boolean).join(' · ') || t`No package metadata`;
         let depTag = '';
         if (dep?.hasDependencies) {
-            depTag = dep.needsInstall
-                ? `<span class="dw-pilltag is-warn">${t`Dependencies not installed:`} ${dep.missing?.length ?? 0}</span>`
-                : `<span class="dw-pilltag is-ok">${t`Dependencies installed`}</span>`;
+            if (hasMissingRequired) {
+                depTag = `<span class="dw-pilltag is-warn">${t`Dependencies not installed:`} ${missingRequired.length}</span>`;
+            } else if (hasMissingOptional && required.length === 0) {
+                depTag = `<span class="dw-pilltag">${t`Optional dependencies not installed:`} ${missingOptional.length}</span>`;
+            } else {
+                depTag = `<span class="dw-pilltag is-ok">${t`Dependencies installed`}</span>`;
+            }
+        }
+        const depDetails = [];
+        if (hasMissingRequired) {
+            depDetails.push(`<div class="dw-adm-dep-line is-warn"><span>${t`Missing dependencies:`}</span><code>${esc(missingRequired.join(', '))}</code></div>`);
+        }
+        if (hasMissingOptional) {
+            depDetails.push(`<div class="dw-adm-dep-line"><span>${t`Optional not installed:`}</span><code>${esc(missingOptional.join(', '))}</code></div>`);
         }
         const k = name => `${name}:${dir}`;
         const disabledAttr = enabled ? '' : ` disabled title="${esc(t`Server plugins are currently disabled in config.`)}"`;
         const updateDisabledAttr = !enabled
             ? disabledAttr
             : (pl.remoteUrl ? '' : ` disabled title="${esc(t`No git remote detected`)}"`);
+        const depsBtnLabel = hasMissingRequired ? t`Install dependencies` : t`Install optional dependencies`;
+        const depsTitleAttr = enabled ? ` title="${esc(depsBtnLabel)}"` : '';
         return `
-            <div class="dw-card" data-state="${dep?.needsInstall ? 'attention' : 'ok'}">
+            <div class="dw-card" data-state="${hasMissingRequired ? 'attention' : 'ok'}">
                 <span class="dw-card-icon">${ic('branch')}</span>
                 <div class="dw-card-main">
                     <div class="dw-card-title"><span class="dw-card-name">${esc(dir || '-')}</span>${pl.version ? `<span class="dw-kind">v${esc(pl.version)}</span>` : ''}</div>
                     <div class="dw-card-meta">${depTag}<span>${esc(meta)}</span></div>
                 </div>
                 <div class="dw-card-act">
-                    ${dep?.hasDependencies && dep.needsInstall ? `<button class="dw-btn${this.busyCls(k('deps'))}" data-act="adm-plugin-deps" data-dir="${esc(dir)}"${disabledAttr}>${this.busyIc(k('deps'), 'download')}${t`Install dependencies`}</button>` : ''}
+                    ${dep?.hasDependencies && hasAnyMissing ? `<button class="dw-btn${this.busyCls(k('deps'))}" data-act="adm-plugin-deps" data-dir="${esc(dir)}"${disabledAttr}${depsTitleAttr}>${this.busyIc(k('deps'), 'download')}${depsBtnLabel}</button>` : ''}
                     <button class="dw-btn${this.busyCls(k('update'))}" data-act="adm-plugin-update" data-dir="${esc(dir)}"${updateDisabledAttr}>${this.busyIc(k('update'), 'sync')}${t`Update`}</button>
                     <button class="dw-ibtn dw-adm-danger${this.busyCls(k('remove'))}" data-act="adm-plugin-remove" data-dir="${esc(dir)}" title="${t`Remove`}">${this.busyIc(k('remove'), 'trash')}</button>
                 </div>
+                ${depDetails.length ? `<div class="dw-adm-deps">${depDetails.join('')}</div>` : ''}
                 <code class="dw-adm-remote">${esc(pl.remoteUrl || t`No git remote detected`)}</code>
             </div>`;
+    }
+
+    /**
+     * Formats the post-install feedback from the updated dependency status.
+     * Throws when required dependencies are still missing after installation.
+     * @param {any} dep Updated dependencyStatus from the server
+     * @returns {string}
+     */
+    formatDepsInstallResult(dep) {
+        const missingRequired = Array.isArray(dep?.missingRequired) ? dep.missingRequired : [];
+        const missingOptional = Array.isArray(dep?.missingOptional) ? dep.missingOptional : [];
+        const required = Array.isArray(dep?.required) ? dep.required : [];
+        if (missingRequired.length > 0) {
+            throw new Error(t`Dependencies still missing after install: ${missingRequired.join(', ')}.`);
+        }
+        if (missingOptional.length > 0) {
+            return required.length > 0
+                ? t`Required dependencies installed. Skipped optional dependencies: ${missingOptional.join(', ')}.`
+                : t`Skipped optional dependencies: ${missingOptional.join(', ')}.`;
+        }
+        return t`Dependencies installed.`;
     }
 
     /**
@@ -1235,8 +1276,8 @@ export class AdminPages {
         const ok = await this.w.confirm({ title: t`This plugin declares dependencies that are not installed. Install them now?`, ok: t`Install dependencies` });
         if (!ok) return;
         await this.act(`deps:${plugin.directory}`, async () => {
-            await requestInstallPluginDependencies(plugin.directory);
-            return t`Dependencies installed.`;
+            const result = await requestInstallPluginDependencies(plugin.directory);
+            return this.formatDepsInstallResult(result?.plugin?.dependencyStatus);
         });
     }
 
@@ -1285,8 +1326,8 @@ export class AdminPages {
 
     async pluginDeps(dir) {
         await this.act(`deps:${dir}`, async () => {
-            await requestInstallPluginDependencies(dir);
-            return t`Dependencies installed.`;
+            const result = await requestInstallPluginDependencies(dir);
+            return this.formatDepsInstallResult(result?.plugin?.dependencyStatus);
         });
         await this.load('plugins');
     }

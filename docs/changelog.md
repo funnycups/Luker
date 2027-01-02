@@ -30,6 +30,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 - Reduced redundant DOM writes and broad style recalculation when reopening the User Settings and Backgrounds drawers in long chats.
 
+### Server Plugins
+
+- Separated optional dependencies from required dependencies in server plugin status, displaying missing package names and reporting skipped optional packages after installation.
+
 ### Themes
 
 - Adapted global controls, regex highlighting, hover states, and extension panels to light themes, and fixed theme resolution for standalone dialogs and the built-in preset viewer.

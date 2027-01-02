@@ -257,6 +257,35 @@ svg.dw-ic.dw-adm-chev {
 
 /* ---------- plugins, security, migration ---------- */
 
+.dw-adm-deps {
+    grid-column: 2 / 4;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--dw-muted);
+}
+
+.dw-adm-dep-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.dw-adm-dep-line.is-warn > span {
+    color: var(--dw-amber);
+}
+
+.dw-adm-dep-line > code {
+    font-family: var(--dw-mono);
+    font-size: 11.5px;
+    color: var(--dw-text);
+    overflow-wrap: anywhere;
+}
+
 .dw-adm-remote {
     grid-column: 2 / 4;
     font-family: var(--dw-mono);
@@ -718,6 +747,7 @@ svg.dw-ic.dw-adm-chev {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
+    .dw-adm-deps,
     .dw-adm-remote {
         grid-column: 1 / 4;
     }
