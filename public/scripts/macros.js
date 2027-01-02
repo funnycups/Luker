@@ -615,16 +615,19 @@ export function evaluateMacros(content, env, postProcessFn) {
     postProcessFn = typeof postProcessFn === 'function' ? postProcessFn : (x => x);
     const rawContent = content;
 
-    // Escape mechanism: `\{{...}}` is treated as a literal `{{...}}` and not
-    // processed as a macro. This lets world info / character fields contain
-    // teaching examples like `\{{setvar::name::N}}` so the model sees the
-    // intended macro syntax in its prompt without those examples being
-    // executed (which would corrupt chat variables every prompt assembly).
-    // We swap escaped openers for a sentinel before substitution and restore
-    // them as literal `{{` at the end.
-    const ESCAPE_SENTINEL = 'ESC_MACRO_OPEN';
+    // Escape mechanism: consecutive backslashes directly before `{{` follow
+    // standard pair self-escaping — each `\\` yields one literal `\`, an odd
+    // trailing `\` escapes `{{` as literal text (protected via sentinel during
+    // substitution), and an even count lets `{{` evaluate normally. Backslashes
+    // not directly preceding `{{` remain untouched.
+    const ESCAPE_SENTINEL = '\u0000\u001FESC_MACRO_OPEN\u001F\u0000';
     if (content.includes('\\{{')) {
-        content = content.replace(/\\\{\{/g, ESCAPE_SENTINEL);
+        content = content.replace(/(?<!\\)(\\+)\{\{/g, (_, slashes) => {
+            const literalSlashes = '\\'.repeat(Math.floor(slashes.length / 2));
+            return slashes.length % 2 === 1
+                ? `${literalSlashes}${ESCAPE_SENTINEL}`
+                : `${literalSlashes}{{`;
+        });
     }
 
     /**
@@ -723,14 +726,9 @@ export function evaluateMacros(content, env, postProcessFn) {
         }
     }
 
-    // Restore escaped macro openers from sentinel back to literal `\{{`.
-    // The leading backslash is preserved so escape state survives any number
-    // of intermediate substituteParams passes — the single final unescape
-    // happens at the generation request boundary (see
-    // public/scripts/macros/util/escape.js). This matches the new MacroEngine
-    // behavior where `\{` / `\}` are also kept until sink-stage strip.
+    // Restore escaped macro openers from sentinel back to literal `{{`.
     if (content.includes(ESCAPE_SENTINEL)) {
-        content = content.split(ESCAPE_SENTINEL).join('\\{{');
+        content = content.split(ESCAPE_SENTINEL).join('{{');
     }
 
     return content;

@@ -17,6 +17,7 @@ import {
     eventSource,
     extension_prompt_roles,
     extension_prompt_types,
+    formatCardWhitespace,
     Generate,
     getCharacterName,
     getCurrentChatId,
@@ -27,6 +28,7 @@ import {
     getRequestHeaders,
     invalidatePresetStateCache,
     is_send_press,
+    isExtensionPromptSubstituted,
     main_api,
     name1,
     name2,
@@ -37,7 +39,6 @@ import {
     setOnlineStatus,
     startStatusLoading,
     substituteParams,
-    substituteParamsExtended,
     system_message_types,
     this_chid,
 } from '../script.js';
@@ -191,7 +192,6 @@ import {
     resolveFunctionCallMode,
 } from './lib/function-call-runtime.js';
 import { syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
-import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import {
     getReasoningOptions,
     getReasoningHint,
@@ -1537,10 +1537,15 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             && isClaudePauseTurnMessage(lastNonInjectedMessage));
     let continueMessageCollection = null;
     if (type === 'continue' && cyclePrompt && !settings.continue_prefill && !isClaudePauseTurnResume) {
+        const groupMembers = pm.getActiveGroupCharacters();
+        const continueNudgeContent = substituteParams(settings.continue_nudge_prompt, {
+            dynamicMacros: { lastChatMessage: String(cyclePrompt).trim() },
+            ...(groupMembers.length > 0 ? { groupOverride: groupMembers.join(', ') } : {}),
+        });
         const promptObject = {
             identifier: 'continueNudge',
             role: 'system',
-            content: substituteParamsExtended(settings.continue_nudge_prompt, { lastChatMessage: String(cyclePrompt).trim() }),
+            content: continueNudgeContent,
             system_prompt: true,
         };
         continueMessageCollection = new MessageCollection('continueNudge');
@@ -1570,8 +1575,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             continueMessageCollection.add(chatMessage);
         }
         const continueNudgePrompt = new Prompt(promptObject);
-        const preparedNudgePrompt = pm.preparePrompt(continueNudgePrompt);
-        const continueNudgeMessage = await Message.fromPromptAsync(preparedNudgePrompt);
+        const continueNudgeMessage = await Message.fromPromptAsync(continueNudgePrompt);
         continueMessageCollection.add(continueNudgeMessage);
         chatCompletion.reserveBudget(continueMessageCollection);
     }
@@ -1604,7 +1608,9 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         const chatPrompt = chatPool[index];
         const prompt = new Prompt(chatPrompt);
         prompt.identifier = `chatHistory-${messages.length - index}`;
-        const preparedPrompt = pm.preparePrompt(prompt);
+        // Injected depth prompts (PromptManager absolute prompts & in-chat
+        // extension prompts) were already macro-evaluated before insertion.
+        const preparedPrompt = chatPrompt.injected ? prompt : pm.preparePrompt(prompt);
         const messageName = pm.serviceSettings.names_behavior === character_names_behavior.COMPLETION && prompt.name
             ? (pm.isValidName(prompt.name) ? prompt.name : pm.sanitizeName(prompt.name))
             : undefined;
@@ -2210,15 +2216,15 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
     // Create entries for system prompts
     const systemPrompts = [
         // Ordered prompts for which a marker should exist
-        { role: 'system', content: '', identifier: 'worldInfoBefore' },
-        { role: 'system', content: '', identifier: 'worldInfoAfter' },
-        { role: 'system', content: charDescription, identifier: 'charDescription' },
-        { role: 'system', content: charPersonalityText, identifier: 'charPersonality' },
-        { role: 'system', content: scenarioText, identifier: 'scenario' },
+        { role: 'system', content: '', identifier: 'worldInfoBefore', substituted: true },
+        { role: 'system', content: '', identifier: 'worldInfoAfter', substituted: true },
+        { role: 'system', content: charDescription, identifier: 'charDescription', substituted: true },
+        { role: 'system', content: charPersonalityText, identifier: 'charPersonality', substituted: true },
+        { role: 'system', content: scenarioText, identifier: 'scenario', substituted: true },
         // Unordered prompts without marker
-        { role: 'system', content: quietPrompt, identifier: 'quietPrompt' },
-        { role: 'system', content: groupNudge, identifier: 'groupNudge' },
-        { role: 'assistant', content: bias, identifier: 'bias' },
+        { role: 'system', content: quietPrompt, identifier: 'quietPrompt', substituted: true },
+        { role: 'system', content: groupNudge, identifier: 'groupNudge', substituted: true },
+        { role: 'assistant', content: bias, identifier: 'bias', substituted: true },
     ];
 
     // Authors Note
@@ -2228,6 +2234,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         content: authorsNote.value,
         identifier: 'authorsNote',
         position: getPromptPosition(authorsNote.position),
+        substituted: isExtensionPromptSubstituted(authorsNote),
     });
 
     // Vectors Memory
@@ -2237,6 +2244,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         content: vectorsMemory.value,
         identifier: 'vectorsMemory',
         position: getPromptPosition(vectorsMemory.position),
+        substituted: isExtensionPromptSubstituted(vectorsMemory),
     });
 
     const vectorsDataBank = extensionPrompts['4_vectors_data_bank'];
@@ -2245,6 +2253,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         content: vectorsDataBank.value,
         identifier: 'vectorsDataBank',
         position: getPromptPosition(vectorsDataBank.position),
+        substituted: isExtensionPromptSubstituted(vectorsDataBank),
     });
 
     // Smart Context (ChromaDB)
@@ -2254,6 +2263,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         content: smartContext.value,
         identifier: 'smartContext',
         position: getPromptPosition(smartContext.position),
+        substituted: isExtensionPromptSubstituted(smartContext),
     });
 
     // Persona Description
@@ -2288,6 +2298,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
                 role: getPromptRole(prompt.role),
                 content: prompt.value,
                 extension: true,
+                substituted: isExtensionPromptSubstituted(prompt),
             });
         }
     }
@@ -2302,7 +2313,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
         // Apply system prompt overrides (position/depth/order/role/attach_*) from the prompt manager
         applyPromptManagerOverrides(prompt, collectionPrompt);
 
-        const newPrompt = pm.preparePrompt(prompt);
+        const newPrompt = prompt.substituted ? new Prompt(prompt) : pm.preparePrompt(prompt);
         const markerIndex = prompts.index(prompt.identifier);
 
         if (-1 !== markerIndex) prompts.collection[markerIndex] = newPrompt;
@@ -2314,7 +2325,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
     const isSystemPromptDisabled = pm.isPromptDisabledForActiveCharacter('main');
     if (systemPromptOverride && systemPrompt && systemPrompt.forbid_overrides !== true && !isSystemPromptDisabled) {
         const mainOriginalContent = systemPrompt.content;
-        systemPrompt.content = systemPromptOverride;
+        systemPrompt.content = formatCardWhitespace(systemPromptOverride);
         const mainReplacement = pm.preparePrompt(systemPrompt, mainOriginalContent);
         prompts.override(mainReplacement, prompts.index('main'));
     }
@@ -2324,7 +2335,7 @@ async function preparePromptsForChatCompletion({ scenario, charPersonality, name
     const isJailbreakPromptDisabled = pm.isPromptDisabledForActiveCharacter('jailbreak');
     if (jailbreakPromptOverride && jailbreakPrompt && jailbreakPrompt.forbid_overrides !== true && !isJailbreakPromptDisabled) {
         const jbOriginalContent = jailbreakPrompt.content;
-        jailbreakPrompt.content = jailbreakPromptOverride;
+        jailbreakPrompt.content = formatCardWhitespace(jailbreakPromptOverride);
         const jbReplacement = pm.preparePrompt(jailbreakPrompt, jbOriginalContent);
         prompts.override(jbReplacement, prompts.index('jailbreak'));
     }
@@ -4578,7 +4589,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
 
     let activeRequestId = '';
     const executeRequest = async () => {
-        const preparedPayload = unescapeMacroBracesInRequestData(requestBodyWithProxy);
+        const preparedPayload = requestBodyWithProxy;
         if (typeof onPreparedRequest === 'function') {
             onPreparedRequest({ requestApi: 'openai', payload: JSON.parse(JSON.stringify(preparedPayload)) });
         }

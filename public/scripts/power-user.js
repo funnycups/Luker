@@ -4211,6 +4211,8 @@ export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
     return performFuzzySearch(fuzzySearchCategories.groups, groups, keys, searchValue, fuzzySearchCaches);
 }
 
+let storyStringSentinelSeq = 0;
+
 /**
  * Renders a story string template with the given parameters.
  * @param {object} params Template parameters.
@@ -4230,14 +4232,50 @@ export function renderStoryString(params, { customStoryString = null, customInst
         // Validate and log possible warnings/errors
         validateStoryString(storyString, params);
 
+        // Mask pre-substituted param values with collision-free sentinels before
+        // Handlebars renders the template so the subsequent substituteParams pass
+        // only evaluates macros authored in `story_string` itself, never re-running
+        // macros inside already-evaluated fields (WI, card fields, anchors, etc.).
+        const seq = ++storyStringSentinelSeq;
+        const maskedParams = {};
+        /** @type {Array<[string, string]>} */
+        const sentinelPairs = [];
+        let paramIdx = 0;
+        for (const [key, value] of Object.entries(params ?? {})) {
+            if (typeof value === 'string' && value.length > 0) {
+                const sentinel = `\u0000SS_PARAM_${seq}_${paramIdx++}\u0000`;
+                maskedParams[key] = sentinel;
+                sentinelPairs.push([sentinel, value]);
+            } else {
+                maskedParams[key] = value;
+            }
+        }
+
         // compile the story string template into a function, with no HTML escaping
         const compiledTemplate = Handlebars.compile(storyString, { noEscape: true });
 
-        // render the story string template with the given params
-        let output = compiledTemplate(params);
+        // render the story string template with masked params (preserves truthy/falsy for {{#if}})
+        let output = compiledTemplate(maskedParams);
+
+        // Defer template-level {{trim}} until after param restoration so surrounding
+        // newlines at field boundaries are trimmed identically to direct substitution.
+        const trimSentinel = `\u0000SS_TRIM_${seq}\u0000`;
+        const hasTemplateTrim = /\{\{trim\}\}/i.test(output);
+        if (hasTemplateTrim) {
+            output = output.replace(/(?<!\\)((?:\\\\)*)\{\{trim\}\}/gi, (_, slashes) => `${'\\'.repeat(slashes.length / 2)}${trimSentinel}`);
+        }
 
         // substitute {{macro}} params that are not defined in the story string
-        output = substituteParams(output, params.user, params.char);
+        output = substituteParams(output, { name1Override: params?.user, name2Override: params?.char });
+
+        for (const [sentinel, originalValue] of sentinelPairs) {
+            if (output.includes(sentinel)) {
+                output = output.split(sentinel).join(originalValue);
+            }
+        }
+        if (hasTemplateTrim && output.includes(trimSentinel)) {
+            output = output.replace(new RegExp(`(?:\\r?\\n)*${trimSentinel}(?:\\r?\\n)*`, 'g'), '');
+        }
 
         // remove leading newlines
         output = output.replace(/^\n+/, '');

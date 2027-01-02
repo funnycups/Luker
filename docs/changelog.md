@@ -25,6 +25,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Added prebuilt native core packages for Android Termux on arm64, arm, and x64.
+- Fixed macro brace unescaping at the request boundary corrupting JSON escape sequences in tool messages and code payloads by moving <span v-pre>`\{{`</span> decoding into single-pass macro evaluation and skipping macro substitution on tool messages.
 - Fixed custom reasoning tag auto-parsing when streaming replies begin with whitespace, prior to chat persistence, and across non-last message swipes.
 - Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 - Reduced redundant DOM writes and broad style recalculation when reopening the User Settings and Backgrounds drawers in long chats.

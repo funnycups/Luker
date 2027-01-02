@@ -862,6 +862,7 @@ export function createGenerationOrchestrator(host) {
         }
 
         const cardFields = host.getCharacterCardFields();
+        const rawPromptOverrides = host.getRawCharacterPromptOverrides();
         genCtx.description = cardFields.description;
         genCtx.personality = cardFields.personality;
         genCtx.persona = cardFields.persona;
@@ -869,6 +870,8 @@ export function createGenerationOrchestrator(host) {
         genCtx.mesExamples = cardFields.mesExamples;
         genCtx.system = cardFields.system;
         genCtx.jailbreak = cardFields.jailbreak;
+        genCtx.rawSystemOverride = rawPromptOverrides.system;
+        genCtx.rawJailbreakOverride = rawPromptOverrides.jailbreak;
         genCtx.charDepthPrompt = cardFields.charDepthPrompt;
         genCtx.creatorNotes = cardFields.creatorNotes;
 
@@ -880,13 +883,13 @@ export function createGenerationOrchestrator(host) {
         if (host.selected_group && Array.isArray(groupDepthPrompts) && groupDepthPrompts.length > 0) {
             groupDepthPrompts.forEach((value, index) => {
                 const role = host.getExtensionPromptRoleByName(value.role);
-                host.setExtensionPrompt(inject_ids.DEPTH_PROMPT_INDEX(index), value.text, extension_prompt_types.IN_CHAT, value.depth, host.extension_settings.note.allowWIScan, role);
+                host.setExtensionPrompt(inject_ids.DEPTH_PROMPT_INDEX(index), value.text, extension_prompt_types.IN_CHAT, value.depth, host.extension_settings.note.allowWIScan, role, null, { substituted: true });
             });
         } else {
             const depthPromptText = genCtx.charDepthPrompt || '';
             const depthPromptDepth = characters[thisChid]?.data?.extensions?.depth_prompt?.depth ?? depth_prompt_depth_default;
             const depthPromptRole = host.getExtensionPromptRoleByName(characters[thisChid]?.data?.extensions?.depth_prompt?.role ?? depth_prompt_role_default);
-            host.setExtensionPrompt(inject_ids.DEPTH_PROMPT, depthPromptText, extension_prompt_types.IN_CHAT, depthPromptDepth, host.extension_settings.note.allowWIScan, depthPromptRole);
+            host.setExtensionPrompt(inject_ids.DEPTH_PROMPT, depthPromptText, extension_prompt_types.IN_CHAT, depthPromptDepth, host.extension_settings.note.allowWIScan, depthPromptRole, null, { substituted: true });
         }
 
         // Collect messages with usable content
@@ -924,11 +927,6 @@ export function createGenerationOrchestrator(host) {
             setGenerationStarted(continuedStart);
         }
 
-        // First message in fresh 1-on-1 chat reacts to user/character settings changes
-        if (rawChat.length) {
-            rawChat[0].mes = host.substituteParams(rawChat[0].mes);
-        }
-
         // Tool invocation summaries are persisted as compact system display messages
         // that get merged back into their owning assistant turn at prompt-build time
         // (see below). When that owner turn is hidden — via /hide (is_system), the
@@ -948,7 +946,12 @@ export function createGenerationOrchestrator(host) {
         const lastCoreChatItem = coreChat.at(-1);
 
         coreChat = await Promise.all(coreChat.map(async (chatItem, index) => {
-            const message = chatItem.mes;
+            // OpenAI substitutes every chat turn once in populateChatHistory; non-OpenAI
+            // text-completion paths evaluate the opening greeting on this copy without
+            // mutating rawChat[0].mes in place.
+            const message = (main_api !== 'openai' && rawChat.length > 0 && chatItem === rawChat[0])
+                ? host.substituteParams(chatItem.mes)
+                : chatItem.mes;
             const regexType = chatItem.is_user ? host.regex_placement.USER_INPUT : host.regex_placement.AI_OUTPUT;
             const options = { isPrompt: true, depth: (coreChat.length - index - (genCtx.isContinue ? 2 : 1)) };
 
@@ -1203,7 +1206,7 @@ export function createGenerationOrchestrator(host) {
 
         // Add WI to prompt (and also inject WI to AN value via hijack)
         // Make quiet prompt available for WIAN
-        host.setExtensionPrompt(inject_ids.QUIET_PROMPT, genCtx.quiet_prompt || '', extension_prompt_types.IN_PROMPT, 0, true);
+        host.setExtensionPrompt(inject_ids.QUIET_PROMPT, genCtx.quiet_prompt || '', extension_prompt_types.IN_PROMPT, 0, true, extension_prompt_roles.SYSTEM, null, { substituted: true });
         let chatForWI = host.buildWorldInfoChatInput(genCtx.coreChat);
         let globalScanData = host.buildWorldInfoGlobalScanData(genCtx.type, {
             personaDescription: genCtx.persona,
@@ -1408,7 +1411,7 @@ export function createGenerationOrchestrator(host) {
                 continue;
             }
 
-            const formattedExample = host.baseChatReplace(exampleMessage);
+            const formattedExample = host.formatCardWhitespace(exampleMessage);
             const cleanedExample = host.parseMesExamples(formattedExample, genCtx.isInstruct);
 
             // Insert depending on before or after position
@@ -1433,12 +1436,12 @@ export function createGenerationOrchestrator(host) {
             if (Array.isArray(worldInfoDepth)) {
                 worldInfoDepth.forEach((e) => {
                     const joinedEntries = e.entries.join('\n');
-                    host.setExtensionPrompt(inject_ids.CUSTOM_WI_DEPTH_ROLE(e.depth, e.role), joinedEntries, extension_prompt_types.IN_CHAT, e.depth, false, e.role);
+                    host.setExtensionPrompt(inject_ids.CUSTOM_WI_DEPTH_ROLE(e.depth, e.role), joinedEntries, extension_prompt_types.IN_CHAT, e.depth, false, e.role, null, { substituted: true });
                 });
             }
             if (outletEntries && typeof outletEntries === 'object' && Object.keys(outletEntries).length > 0) {
                 Object.entries(outletEntries).forEach(([key, value]) => {
-                    host.setExtensionPrompt(inject_ids.CUSTOM_WI_OUTLET(key), value.join('\n'), extension_prompt_types.NONE, 0);
+                    host.setExtensionPrompt(inject_ids.CUSTOM_WI_OUTLET(key), value.join('\n'), extension_prompt_types.NONE, 0, false, extension_prompt_roles.SYSTEM, null, { substituted: true });
                 });
             }
         } else {
@@ -1452,12 +1455,9 @@ export function createGenerationOrchestrator(host) {
         // Prepare the system prompt for Text Completion APIs
         if (main_api !== 'openai') {
             if (powerUser.sysprompt.enabled) {
-                genCtx.system = powerUser.prefer_character_prompt && genCtx.system
-                    ? host.substituteParams(genCtx.system, { original: powerUser.sysprompt.content ?? '' })
+                genCtx.system = powerUser.prefer_character_prompt && genCtx.rawSystemOverride
+                    ? host.substituteParams(host.formatCardWhitespace(genCtx.rawSystemOverride), { original: powerUser.sysprompt.content ?? '' })
                     : host.baseChatReplace(powerUser.sysprompt.content);
-                genCtx.system = genCtx.isInstruct
-                    ? host.substituteParams(genCtx.system, { original: powerUser.sysprompt.content ?? '' })
-                    : genCtx.system;
             } else {
                 // Nullify if it's not enabled
                 genCtx.system = '';
@@ -1495,7 +1495,7 @@ export function createGenerationOrchestrator(host) {
         if (applyStoryStringInject) {
             const depth = host.power_user.context.story_string_depth ?? 1;
             const role = host.power_user.context.story_string_role ?? extension_prompt_roles.SYSTEM;
-            host.setExtensionPrompt(inject_ids.STORY_STRING, genCtx.combinedStoryString, extension_prompt_types.IN_CHAT, depth, false, role);
+            host.setExtensionPrompt(inject_ids.STORY_STRING, genCtx.combinedStoryString, extension_prompt_types.IN_CHAT, depth, false, role, null, { substituted: true });
             // Remove to prevent duplication
             genCtx.combinedStoryString = '';
         } else {
@@ -1514,8 +1514,8 @@ export function createGenerationOrchestrator(host) {
         }
 
         if (main_api !== 'openai' && host.power_user.sysprompt.enabled) {
-            genCtx.jailbreak = host.power_user.prefer_character_jailbreak && genCtx.jailbreak
-                ? host.substituteParams(genCtx.jailbreak, { original: host.power_user.sysprompt.post_history ?? '' })
+            genCtx.jailbreak = host.power_user.prefer_character_jailbreak && genCtx.rawJailbreakOverride
+                ? host.substituteParams(host.formatCardWhitespace(genCtx.rawJailbreakOverride), { original: host.power_user.sysprompt.post_history ?? '' })
                 : host.baseChatReplace(host.power_user.sysprompt.post_history);
 
             // Only inject the jb if there is one
@@ -1864,8 +1864,8 @@ export function createGenerationOrchestrator(host) {
                         quietPrompt: genCtx.quiet_prompt,
                         quietImage: genCtx.quietImage,
                         cyclePrompt: genCtx.cyclePrompt,
-                        systemPromptOverride: genCtx.system,
-                        jailbreakPromptOverride: genCtx.jailbreak,
+                        systemPromptOverride: genCtx.rawSystemOverride,
+                        jailbreakPromptOverride: genCtx.rawJailbreakOverride,
                         messages: genCtx.oaiMessages,
                         messageExamples: genCtx.oaiMessageExamples,
                         presetSettings: genCtx.openAiPromptPreset.hasOverride ? genCtx.effectiveOaiSettings : null,
@@ -1959,7 +1959,7 @@ export function createGenerationOrchestrator(host) {
             padding: powerUser.token_padding,
             main_api: mainApi,
             instruction: mainApi !== 'openai' && powerUser.sysprompt.enabled
-                ? host.substituteParams(powerUser.prefer_character_prompt && genCtx.system ? genCtx.system : powerUser.sysprompt.content)
+                ? genCtx.system
                 : '',
             userPersona: (powerUser.persona_description_position == host.persona_description_positions.IN_PROMPT ? (genCtx.persona || '') : ''),
             tokenizer: host.getFriendlyTokenizerName(mainApi).tokenizerName || '',

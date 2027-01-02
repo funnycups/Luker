@@ -1,6 +1,6 @@
 import { Fuse } from '../lib.js';
 
-import { animation_duration, saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot, isChatTransitionInProgress } from '../script.js';
+import { animation_duration, saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, isExtensionPromptSubstituted, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot, isChatTransitionInProgress } from '../script.js';
 import { getChatStateTargetKey } from './lib/chat-integrity-recovery.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
@@ -9525,8 +9525,11 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
     // Put this code here since otherwise, the chat reference is modified
     for (const key of Object.keys(context.extensionPrompts)) {
         if (context.extensionPrompts[key]?.scan) {
+            const entry = context.extensionPrompts[key];
             const prompt = isolated
-                ? resolveMacro(String(context.extensionPrompts[key]?.value ?? ''))
+                ? (isExtensionPromptSubstituted(entry)
+                    ? String(entry?.value ?? '')
+                    : resolveMacro(String(entry?.value ?? '')))
                 : await getExtensionPromptByName(key);
             if (prompt) {
                 buffer.addInject(prompt);
@@ -10333,10 +10336,23 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
         }
     });
 
-    if (shouldWIAddPrompt) {
-        const originalAN = context.extensionPrompts[NOTE_MODULE_NAME].value;
+    if (shouldWIAddPrompt && (ANTopEntries.length > 0 || ANBottomEntries.length > 0)) {
+        const noteEntry = context.extensionPrompts[NOTE_MODULE_NAME];
+        const rawOriginalAN = String(noteEntry?.value ?? '');
+        const originalAN = rawOriginalAN
+            ? (isExtensionPromptSubstituted(noteEntry) ? rawOriginalAN : resolveMacro(rawOriginalAN))
+            : '';
         const ANWithWI = `${ANTopEntries.join('\n')}\n${originalAN}\n${ANBottomEntries.join('\n')}`.replace(/(^\n)|(\n$)/g, '');
-        context.setExtensionPrompt(NOTE_MODULE_NAME, ANWithWI, chat_metadata[metadata_keys.position], chat_metadata[metadata_keys.depth], extension_settings.note.allowWIScan, chat_metadata[metadata_keys.role]);
+        context.setExtensionPrompt(
+            NOTE_MODULE_NAME,
+            ANWithWI,
+            chat_metadata[metadata_keys.position],
+            chat_metadata[metadata_keys.depth],
+            extension_settings.note.allowWIScan,
+            chat_metadata[metadata_keys.role],
+            null,
+            { substituted: true },
+        );
     }
 
     timedEffects.setTimedEffects(Array.from(allActivatedEntries.values()));

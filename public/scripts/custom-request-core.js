@@ -11,7 +11,6 @@ import {
     resolveLegacyCustomConnection as defaultResolveLegacyCustomConnection,
     settingsForCustomRequest as defaultSettingsForCustomRequest,
 } from './custom-providers.js';
-import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
 import {
     resolveCustomRequestLeaseOptions,
@@ -136,13 +135,13 @@ export function createCompletionServices({
         }
         return target;
     };
-    async function openSseStreamWithLease(url, sanitizedData, signal, leaseOptions, { allowJsonFallback = false, extraHeaders = null, correlationRequestId = '' } = {}) {
+    async function openSseStreamWithLease(url, requestData, signal, leaseOptions, { allowJsonFallback = false, extraHeaders = null, correlationRequestId = '' } = {}) {
         return await runWithRequestActivityLease(leaseOptions, async () => {
             const response = await fetch(url, {
                 method: 'POST',
                 headers: extraHeaders ? { ...getRequestHeaders(), ...extraHeaders } : getRequestHeaders(),
                 cache: 'no-cache',
-                body: JSON.stringify(sanitizedData),
+                body: JSON.stringify(requestData),
                 signal: signal ?? new AbortController().signal,
             });
             if (correlationRequestId) {
@@ -197,8 +196,7 @@ export function createCompletionServices({
         }
 
         static async sendRequest(data, extractData = true, signal = null, requestOptions = {}) {
-            const sanitizedData = unescapeMacroBracesInRequestData(data);
-            if (sanitizedData?.api_server) {
+            if (data?.api_server) {
                 await flushPendingSettingsSave?.();
             }
             const leaseOptions = resolveCustomRequestLeaseOptions(requestOptions);
@@ -208,7 +206,7 @@ export function createCompletionServices({
                         method: 'POST',
                         headers: getRequestHeaders(),
                         cache: 'no-cache',
-                        body: JSON.stringify(sanitizedData),
+                        body: JSON.stringify(data),
                         signal: signal ?? new AbortController().signal,
                     });
 
@@ -239,7 +237,7 @@ export function createCompletionServices({
                 });
             }
 
-            const { response, reader } = await openSseStreamWithLease('/api/backends/text-completions/generate', sanitizedData, signal, leaseOptions);
+            const { response, reader } = await openSseStreamWithLease('/api/backends/text-completions/generate', data, signal, leaseOptions);
             return wrapStreamFactoryWithActivityLease(leaseOptions, async function* streamData() {
                 let text = '';
                 const swipes = [];
@@ -482,22 +480,21 @@ export function createCompletionServices({
         }
 
         static async sendRequest(data, extractData = true, signal = null, requestOptions = {}) {
-            const sanitizedData = unescapeMacroBracesInRequestData(data);
             const leaseOptions = resolveCustomRequestLeaseOptions(requestOptions);
-            const plainTextActive = Boolean(sanitizedData?.luker_plain_text_tools && typeof sanitizedData.luker_plain_text_tools === 'object');
-            const existingJobId = String(sanitizedData?.luker_generation?.job_id || '').trim();
+            const plainTextActive = Boolean(data?.luker_plain_text_tools && typeof data.luker_plain_text_tools === 'object');
+            const existingJobId = String(data?.luker_generation?.job_id || '').trim();
             const correlationRequestId = plainTextActive
                 ? (existingJobId || createCorrelationRequestId())
                 : existingJobId;
             const outboundData = (plainTextActive && !existingJobId)
                 ? {
-                    ...sanitizedData,
+                    ...data,
                     luker_generation: {
-                        ...(sanitizedData?.luker_generation || {}),
+                        ...(data?.luker_generation || {}),
                         job_id: correlationRequestId,
                     },
                 }
-                : sanitizedData;
+                : data;
             const extraHeaders = correlationRequestId ? { 'x-luker-request-id': correlationRequestId } : null;
 
             if (outboundData?.custom_url || outboundData?.base_url || outboundData?.azure_base_url || outboundData?.responses_url) {

@@ -114,12 +114,7 @@ export function createMessageRenderer(host) {
         const { MessageFormatter, regex_placement } = host;
 
         if (Number(messageId) === 0 && !isSystem && !isUser && !isReasoning) {
-            const mesBeforeReplace = mes;
-            const chatMessage = chat[messageId];
             mes = host.substituteParams(mes, undefined, ch_name);
-            if (chatMessage && chatMessage.mes === mesBeforeReplace && chatMessage.extra?.display_text !== mesBeforeReplace) {
-                chatMessage.mes = mes;
-            }
         }
 
         setMesForShowdownParse(mes);
