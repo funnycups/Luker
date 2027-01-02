@@ -342,7 +342,7 @@ export function basenameVfs(vfsPath) {
 export function toUtf8String(content, options) {
     const encoding = typeof options === 'string' ? options : (options?.encoding || 'utf8');
     if (typeof content === 'string') {
-        if (encoding === 'base64' || encoding === 'hex') {
+        if (encoding === 'base64' || encoding === 'hex' || encoding === 'binary' || encoding === 'latin1') {
             return Buffer.from(content, encoding).toString('utf8');
         }
         return content;

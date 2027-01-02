@@ -222,13 +222,14 @@ function encodeByteString(uint8) {
 }
 
 /**
- * The shell passes pipeline output as a string with one character per byte.
- * Turn it back into bytes so that mounts do not save it as text.
+ * Decode non-UTF-8 string write encodings (`binary`, `latin1`, `base64`, `hex`)
+ * into raw bytes so mounts persist exact byte sequences instead of UTF-8 text.
  */
-function unpackByteString(content, options) {
+function unpackEncodedString(content, options) {
     const encoding = typeof options === 'string' ? options : options?.encoding;
-    const isByteString = typeof content === 'string' && (encoding === 'binary' || encoding === 'latin1');
-    return isByteString ? toUint8Array(content, encoding) : content;
+    const isEncodedString = typeof content === 'string'
+        && (encoding === 'binary' || encoding === 'latin1' || encoding === 'base64' || encoding === 'hex');
+    return isEncodedString ? toUint8Array(content, encoding) : content;
 }
 
 function decodeContentWithEncoding(uint8, options) {
@@ -1473,7 +1474,7 @@ export function createLukerVfs({
         },
 
         async writeFile(p, content, options) {
-            content = unpackByteString(content, options);
+            content = unpackEncodedString(content, options);
             if (typeof assertWriteQuota === 'function') {
                 const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
                     ? content.byteLength
@@ -1512,7 +1513,7 @@ export function createLukerVfs({
         },
 
         async appendFile(p, content, options) {
-            content = unpackByteString(content, options);
+            content = unpackEncodedString(content, options);
             if (typeof assertWriteQuota === 'function') {
                 const incomingBytes = (content instanceof Uint8Array || Buffer.isBuffer(content))
                     ? content.byteLength
