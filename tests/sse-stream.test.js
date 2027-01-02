@@ -299,7 +299,7 @@ describe('SmoothEventSourceStream strict protocol compatibility', () => {
     });
 });
 
-describe('EventSourceStream at stream close', () => {
+describe('EventSourceStream', () => {
     async function readEvents(input) {
         const stream = new Response(input).body.pipeThrough(new EventSourceStream());
         const data = [];
@@ -308,6 +308,26 @@ describe('EventSourceStream at stream close', () => {
         }
         return data;
     }
+
+    test('accepts mixed LF, CR and CRLF blank lines without merging adjacent frames', async () => {
+        const input = 'data: one\n\r\ndata: two\r\n\ndata: three\n\rdata: four\r\n\rdata: five\r\r\ndata: [DONE]\n\n';
+        expect(await readEvents(input)).toEqual(['one', 'two', 'three', 'four', 'five', '[DONE]']);
+    });
+
+    test('a CRLF split between chunks remains a single line ending', async () => {
+        const bytes = new TextEncoder().encode('id: 42\r\nevent: part\r\ndata: A\r\ndata: 界\n\r\ndata: B\r\n\r\n');
+        const input = new ReadableStream({
+            start(controller) {
+                for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+                controller.close();
+            },
+        });
+        const events = [];
+        for await (const event of input.pipeThrough(new EventSourceStream())) {
+            events.push([event.type, event.lastEventId, event.data]);
+        }
+        expect(events).toEqual([['part', '42', 'A\n界'], ['message', '42', 'B']]);
+    });
 
     test('delivers complete JSON without a final blank line', async () => {
         expect(await readEvents('data: {"text":"end"}\n')).toEqual(['{"text":"end"}']);
