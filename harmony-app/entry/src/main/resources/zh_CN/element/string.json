@@ -27,6 +27,7 @@
     { "name": "notification_text_lite_unconfigured", "value": "未配置远程端点" },
     { "name": "notification_action_endpoint", "value": "端点" },
     { "name": "notification_action_reload", "value": "刷新页面" },
+    { "name": "message_notification_default_body", "value": "新回复已生成完成" },
     { "name": "endpoint_settings", "value": "端点设置" },
     { "name": "endpoint_configure_button", "value": "配置服务器地址" },
     { "name": "endpoint_config_failed", "value": "端点设置读取失败，已使用本地服务" },

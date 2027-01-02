@@ -19,6 +19,7 @@ import { AppConfig } from '../AppConfig';
 import { HttpAuthStore } from '../HttpAuthStore';
 import { shouldStartLocalBackend } from '../LitePolicy';
 import { RuntimeNotification } from '../RuntimeNotification';
+import { MessageNotification } from '../MessageNotification';
 import {
   ACTION_OPEN_ENDPOINT_SETTINGS,
   ACTION_RELOAD_WEBVIEW,
@@ -36,6 +37,7 @@ export default class EntryAbility extends UIAbility {
     AppConfig.attach(this.context);
     HttpAuthStore.attach(this.context);
     RuntimeNotification.attach(this.context);
+    MessageNotification.attach(this.context);
     const isLite: boolean = AppConfig.isLiteBuild();
     const customEndpoint: boolean = AppConfig.usesCustomEndpoint();
     AppStorage.setOrCreate(STORAGE_SERVER_URL, AppConfig.resolveBaseUrl());
@@ -112,6 +114,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     KeepAliveManager.setInBackground(false);
+    MessageNotification.setInBackground(false);
     RuntimeNotification.setForeground(true);
     SafeAreaManager.refresh();
     refreshSystemProxy();
@@ -119,11 +122,13 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     KeepAliveManager.setInBackground(true);
+    MessageNotification.setInBackground(true);
     RuntimeNotification.setForeground(false);
   }
 
   onDestroy(): void {
     stopSystemProxyMonitoring();
+    MessageNotification.clearDelivered();
     RuntimeNotification.exit();
     KeepAliveManager.release();
     if (!AppConfig.isLiteBuild()) {
