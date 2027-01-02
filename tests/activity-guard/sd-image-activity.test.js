@@ -287,7 +287,8 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
 
         const onStart = jest.fn();
         const onComplete = jest.fn();
-        const abortController = new AbortController();
+        const messageButton = {};
+        const abortController = tracker.getButtonAbortController(messageButton);
         const promise = tracker.generateMediaSwipe(
             { title: 'a brass compass', negative: '', width: 512, height: 512 },
             { extra: {} },
@@ -308,6 +309,10 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
             }),
         ]);
 
+        // A second click has to reach the running request, and only the one of its own button.
+        expect(tracker.getButtonAbortController(messageButton)).toBe(abortController);
+        expect(tracker.getButtonAbortController({})).not.toBe(abortController);
+
         registry.cancelChatSwitchActivities();
         expect(capturedSignal?.aborted).toBe(true);
 
@@ -321,13 +326,13 @@ describe('stable-diffusion generation tracker activity guard leases', () => {
         expect(registry.getActiveActivities()).toEqual([]);
 
         emittedEvents.length = 0;
-        sendGenerationRequestImpl = async () => '/user/images/out/compass.png';
+        sendGenerationRequestImpl = async (_mode, _prompt, _neg, _char, _cb, _init, signal) => signal.aborted ? '' : '/user/images/out/compass.png';
         const swipeResult = await tracker.generateMediaSwipe(
             { title: 'a brass compass', negative: '' },
             { extra: {} },
             jest.fn(),
             jest.fn(),
-            new AbortController(),
+            tracker.getButtonAbortController(messageButton),
         );
         expect(swipeResult?.url).toContain('.png');
         expect(emittedEvents.map(e => e.event)).toEqual([

@@ -151,6 +151,7 @@ const {
     generateBridgeImage,
     generateServiceImage,
     generateMediaSwipe,
+    getButtonAbortController,
 } = createSdGenerationTracker({
     getContext: (...args) => getContext(...args),
     getEventSource: () => eventSource,
@@ -7014,9 +7015,6 @@ function isValidState() {
     }
 }
 
-/** @type {WeakMap<HTMLElement, AbortController>} */
-const buttonAbortControllers = new WeakMap();
-
 /**
  * "Paintbrush" button handler to generate a new image for a message.
  * @param {JQuery<HTMLElement>} $icon The click target.
@@ -7039,16 +7037,7 @@ async function sdMessageButton($icon, { animate } = {}) {
 
     const classes = { busy: 'fa-hourglass', idle: 'fa-paintbrush', animation: 'fa-fade' };
     const context = getContext();
-    const abortController = (() => {
-        const nativeElement = $icon.get(0);
-        if (buttonAbortControllers.has(nativeElement)) {
-            return buttonAbortControllers.get(nativeElement);
-        } else {
-            const controller = new AbortController();
-            buttonAbortControllers.set(nativeElement, controller);
-            return controller;
-        }
-    })();
+    const abortController = getButtonAbortController($icon.get(0));
 
     if ($icon.hasClass(classes.busy)) {
         abortController.abort('Aborted by user');
