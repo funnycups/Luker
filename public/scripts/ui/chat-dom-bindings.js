@@ -190,7 +190,9 @@ export function createChatDomBindings(host) {
         const chatElementScroll = document.getElementById('chat');
         const chatScrollHandler = function () {
             const powerUser = host.getPowerUser();
-            const scrollToMessageTop = Boolean(powerUser.auto_scroll_to_new_message_top);
+            const scrollToMessageTop = Boolean(
+                powerUser.auto_scroll_chat_to_bottom !== false && powerUser.auto_scroll_to_new_message_top,
+            );
             const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(chatElementScroll) : null;
             const next = resolveChatScrollLock({
                 waifuMode: Boolean(powerUser.waifuMode),

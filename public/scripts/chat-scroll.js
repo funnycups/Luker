@@ -11,7 +11,10 @@ export const CHAT_SCROLL_TOLERANCE_PX = 5;
  * @returns {boolean}
  */
 export function shouldAutoScrollToNewMessageTop(powerUser) {
-    return Boolean(powerUser?.waifuMode || powerUser?.auto_scroll_to_new_message_top);
+    return Boolean(
+        powerUser?.waifuMode
+        || (powerUser?.auto_scroll_chat_to_bottom !== false && powerUser?.auto_scroll_to_new_message_top),
+    );
 }
 
 /**
@@ -85,6 +88,9 @@ export function resolveChatScrollLock({
     tolerance = CHAT_SCROLL_TOLERANCE_PX,
 }) {
     if (waifuMode) {
+        if (Number.isFinite(lastAutoScrollTop) && Math.abs(scrollTop - lastAutoScrollTop) < tolerance) {
+            return { scrollLock: currentScrollLock, clearLastAutoScrollTop: false };
+        }
         return { scrollLock: true, clearLastAutoScrollTop: true };
     }
 

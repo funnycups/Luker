@@ -217,7 +217,14 @@ export function resolvePrependScrollTop({
     }
 
     const beforeMaxScrollTop = Math.max(0, beforeScrollHeight - clientHeight);
-    const wasNearBottom = Math.abs(beforeMaxScrollTop - beforeScrollTop) <= tolerance;
+    const beforeTargetScrollTop = computeChatAutoScrollTarget({
+        scrollHeight: beforeScrollHeight,
+        clientHeight,
+        lastMessageTop: Number.isFinite(afterLastMessageTop) ? afterLastMessageTop - heightDelta : null,
+        scrollToMessageTop,
+    });
+    const wasNearBottom = Math.abs(beforeMaxScrollTop - beforeScrollTop) <= tolerance
+        || (scrollToMessageTop && Math.abs(beforeTargetScrollTop - beforeScrollTop) <= tolerance);
     const shouldFollowBottom = Boolean(autoScrollToBottom && !scrollLock && wasNearBottom);
 
     if (shouldFollowBottom) {

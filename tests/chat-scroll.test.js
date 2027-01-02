@@ -13,6 +13,16 @@ describe('chat-scroll helpers', () => {
             expect(shouldAutoScrollToNewMessageTop({ auto_scroll_to_new_message_top: false, waifuMode: false })).toBe(false);
             expect(shouldAutoScrollToNewMessageTop({ auto_scroll_to_new_message_top: true, waifuMode: false })).toBe(true);
             expect(shouldAutoScrollToNewMessageTop({ auto_scroll_to_new_message_top: false, waifuMode: true })).toBe(true);
+            expect(shouldAutoScrollToNewMessageTop({
+                auto_scroll_chat_to_bottom: false,
+                auto_scroll_to_new_message_top: true,
+                waifuMode: false,
+            })).toBe(false);
+            expect(shouldAutoScrollToNewMessageTop({
+                auto_scroll_chat_to_bottom: false,
+                auto_scroll_to_new_message_top: true,
+                waifuMode: true,
+            })).toBe(true);
         });
     });
 
@@ -62,7 +72,7 @@ describe('chat-scroll helpers', () => {
     });
 
     describe('resolveChatScrollLock', () => {
-        test('always locks in waifuMode', () => {
+        test('always locks in waifuMode on manual scroll while ignoring our own programmatic auto-scroll echo', () => {
             expect(resolveChatScrollLock({
                 waifuMode: true,
                 scrollToMessageTop: false,
@@ -71,6 +81,16 @@ describe('chat-scroll helpers', () => {
                 scrollHeight: 1800,
                 clientHeight: 800,
             })).toEqual({ scrollLock: true, clearLastAutoScrollTop: true });
+
+            expect(resolveChatScrollLock({
+                waifuMode: true,
+                scrollToMessageTop: false,
+                currentScrollLock: false,
+                scrollTop: 1000,
+                scrollHeight: 2200,
+                clientHeight: 800,
+                lastAutoScrollTop: 1000,
+            })).toEqual({ scrollLock: false, clearLastAutoScrollTop: false });
         });
 
         test('default bottom mode locks on scroll up and unlocks when returning to bottom', () => {

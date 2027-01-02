@@ -331,6 +331,22 @@ describe('progressive chat render scheduler pure helpers', () => {
             isAutoScroll: true,
         });
 
+        // scrollToMessageTop keeps following when an oversized tail message parked beforeScrollTop above maxScrollTop.
+        expect(resolvePrependScrollTop({
+            beforeScrollTop: 620,
+            beforeScrollHeight: 2000,
+            afterScrollHeight: 3400,
+            clientHeight: 500,
+            autoScrollToBottom: true,
+            scrollLock: false,
+            scrollToMessageTop: true,
+            afterLastMessageTop: 2020,
+        })).toEqual({
+            shouldAdjust: true,
+            scrollTop: 2020,
+            isAutoScroll: true,
+        });
+
         // User scrolled up (or scrollLock active) -> compensate relative to beforeScrollTop.
         expect(resolvePrependScrollTop({
             beforeScrollTop: 120,

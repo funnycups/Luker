@@ -2277,6 +2277,7 @@ const messageRenderer = createMessageRenderer({
     isElementInViewport,
     get clamp() { return clamp; },
     delay,
+    watchChatLoads,
     applyCharacterTagsToMessageDivs,
     applyStylePins,
     updateBookmarkDisplay,
