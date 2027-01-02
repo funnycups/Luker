@@ -62,6 +62,7 @@ import {
     buildVectorsChatsSummary,
 } from './behavior-summary-models.js';
 import { createVectorsSyncController } from './sync-controller.js';
+import { getTextWithoutAttachments, replaceAttachmentText } from './attachment-text.js';
 
 /**
  * @typedef {object} HashedMessage
@@ -481,9 +482,6 @@ async function processFiles(chat) {
                 continue;
             }
 
-            const rawMessage = message.mes;
-            const trimmedMessage = rawMessage.substring(fileLength);
-
             const allFileChunks = [];
             const queryText = await getQueryText(chat, 'file');
 
@@ -511,7 +509,7 @@ async function processFiles(chat) {
             }
 
             if (allFileChunks.length > 0) {
-                message.mes = `${allFileChunks.join('\n\n')}\n\n${trimmedMessage}`;
+                replaceAttachmentText(message, fileLength, allFileChunks.join('\n\n'));
             }
         }
     } catch (error) {
@@ -726,11 +724,6 @@ globalThis.vectors_rearrangeChat = rearrangeChat;
 const onChatEvent = debounce(async () => await moduleWorker.update(), debounce_timeout.relaxed);
 
 async function getQueryText(chat, initiator) {
-    const getTextWithoutAttachments = (x) => {
-        const fileLength = x?.extra?.fileLength || 0;
-        return String(x?.mes || '').substring(fileLength).trim();
-    };
-
     let hashedMessages = chat
         .map(x => ({ text: substituteParams(getTextWithoutAttachments(x)), hash: getStringHash(substituteParams(getTextWithoutAttachments(x))), index: chat.indexOf(x) }))
         .filter(x => x.text)
