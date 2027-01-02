@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
     private val runtimeReportFileName = "luker-runtime-last-error.txt"
     private val messageAlertNotificationChannelId = "luker_message_alerts_v1"
     private val messageProgressNotificationChannelId = "luker_message_progress_v1"
-    private val messageNotificationId = 12001
+    private val messageNotificationBaseId = 20000
     private val messageProgressNotificationId = 12002
     private val streamDownloadNotificationId = 12003
     private val streamDownloadTerminalNotificationId = 12004
@@ -173,6 +173,11 @@ class MainActivity : AppCompatActivity() {
     private var contentRootBasePaddingRight: Int = 0
     private var contentRootBasePaddingBottom: Int = 0
     private var lastAppliedImeOverlapBottom: Int = -1
+    private data class MessageProgressSnapshot(
+        val title: String,
+        val body: String,
+    )
+
     @Volatile
     private var backgroundKeepAliveEnabled: Boolean = false
     @Volatile
@@ -181,6 +186,12 @@ class MainActivity : AppCompatActivity() {
     private var localGenerationServiceElevated: Boolean = false
     @Volatile
     private var activityForeground: Boolean = false
+    @Volatile
+    private var activityStopped: Boolean = false
+    private var forcedWebViewVisibleActive: Boolean = false
+    private var nextMessageNotificationId: Int = messageNotificationBaseId
+    private val postedMessageNotificationIds = LinkedHashSet<Int>()
+    private var activeMessageProgress: MessageProgressSnapshot? = null
     @Volatile
     private var pendingReloadAfterBackgroundRendererExit: Boolean = false
     private val memoryPressureListener: (JSONObject) -> Unit = { detail ->
@@ -612,10 +623,7 @@ class MainActivity : AppCompatActivity() {
                     pendingPopupWebView?.let { discardPopupWebView(it) }
                 }
                 updateCurrentMainFrameUrl(url)
-                if (generationActive) {
-                    generationActive = false
-                    syncKeepAliveService()
-                }
+                resetActiveGenerationState()
                 if (!LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
                 }
@@ -721,10 +729,7 @@ class MainActivity : AppCompatActivity() {
                 Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, recovery=$recoveryDecision, url=$url)")
                 updateCurrentMainFrameUrl(null)
                 revokePrivilegedBridge()
-                if (generationActive) {
-                    generationActive = false
-                    syncKeepAliveService()
-                }
+                resetActiveGenerationState()
                 runCatching {
                     (view?.parent as? ViewGroup)?.removeView(view)
                     view?.destroy()
@@ -1032,12 +1037,11 @@ class MainActivity : AppCompatActivity() {
     private fun showMessageCompletionNotification(rawTitle: String?, rawBody: String?) {
         clearMessageProgressNotificationInternal()
 
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-            || ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
+        if (activityForeground) {
+            return
+        }
+
+        if (!hasPostNotificationsPermission()) {
             return
         }
 
@@ -1060,11 +1064,22 @@ class MainActivity : AppCompatActivity() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val notificationId = nextMessageNotificationId
+        nextMessageNotificationId = if (nextMessageNotificationId == Int.MAX_VALUE) {
+            messageNotificationBaseId
+        } else {
+            nextMessageNotificationId + 1
+        }
+
+        val now = System.currentTimeMillis()
         val notification = NotificationCompat.Builder(this, messageAlertNotificationChannelId)
             .setSmallIcon(R.drawable.ic_notification_runtime)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setWhen(now)
+            .setShowWhen(true)
+            .setOnlyAlertOnce(false)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -1073,30 +1088,34 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         runCatching {
-            NotificationManagerCompat.from(this).notify(messageNotificationId, notification)
+            val manager = NotificationManagerCompat.from(this)
+            manager.cancel(notificationId)
+            postedMessageNotificationIds.add(notificationId)
+            manager.notify(notificationId, notification)
         }.onFailure {
             Log.w(tag, "Failed to post message completion notification", it)
         }
     }
 
     private fun showMessageProgressNotification(rawTitle: String?, rawBody: String?) {
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-            || ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            return
-        }
-
-        ensureMessageNotificationChannels()
-
         val title = rawTitle?.trim().orEmpty().ifBlank {
             getString(R.string.message_notification_default_title)
         }
         val body = rawBody?.trim().orEmpty().ifBlank {
             getString(R.string.message_notification_progress_body)
         }
+        activeMessageProgress = MessageProgressSnapshot(title = title, body = body)
+        if (!activityForeground) {
+            postMessageProgressNotification(title, body)
+        }
+    }
+
+    private fun postMessageProgressNotification(title: String, body: String) {
+        if (!hasPostNotificationsPermission()) {
+            return
+        }
+
+        ensureMessageNotificationChannels()
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -1128,11 +1147,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearMessageProgressNotificationInternal() {
+    private fun dismissDisplayedMessageProgressNotification() {
         runCatching {
             NotificationManagerCompat.from(this).cancel(messageProgressNotificationId)
         }.onFailure {
             Log.w(tag, "Failed to clear message progress notification", it)
+        }
+    }
+
+    private fun syncMessageProgressNotificationForLifecycle() {
+        if (activityForeground) {
+            dismissDisplayedMessageProgressNotification()
+            return
+        }
+        val snapshot = activeMessageProgress ?: return
+        postMessageProgressNotification(snapshot.title, snapshot.body)
+    }
+
+    private fun clearMessageProgressNotificationInternal() {
+        activeMessageProgress = null
+        dismissDisplayedMessageProgressNotification()
+    }
+
+    private fun clearDeliveredMessageCompletionNotifications() {
+        val compatManager = NotificationManagerCompat.from(this)
+        if (postedMessageNotificationIds.isNotEmpty()) {
+            val ids = postedMessageNotificationIds.toList()
+            postedMessageNotificationIds.clear()
+            for (id in ids) {
+                runCatching { compatManager.cancel(id) }
+            }
+        }
+        runCatching {
+            val sysManager = getSystemService(NotificationManager::class.java)
+            for (statusBarNotification in sysManager?.activeNotifications.orEmpty()) {
+                if (statusBarNotification.notification?.channelId == messageAlertNotificationChannelId) {
+                    compatManager.cancel(statusBarNotification.tag, statusBarNotification.id)
+                }
+            }
+        }.onFailure {
+            Log.w(tag, "Failed to clear delivered message completion notifications", it)
         }
     }
 
@@ -1845,19 +1899,35 @@ class MainActivity : AppCompatActivity() {
         return backgroundKeepAliveEnabled && generationActive
     }
 
+    private fun shouldForceWebViewVisibleInBackground(): Boolean {
+        return isGenerationKeepAliveHeld() && activityStopped && !activityForeground && !isFinishing && !isDestroyed
+    }
+
+    private fun resetActiveGenerationState() {
+        clearMessageProgressNotificationInternal()
+        if (generationActive) {
+            generationActive = false
+            syncWebViewRendererPriority()
+            syncKeepAliveService()
+        }
+        releaseForcedWebViewVisibleIfStopped()
+    }
+
     private fun applyBackgroundKeepAlive(enabled: Boolean) {
         val changed = backgroundKeepAliveEnabled != enabled
         backgroundKeepAliveEnabled = enabled
         if (!enabled) {
             generationActive = false
-            cancelForceWebViewVisibleCallbacks()
-            setWebBackgroundState(false)
+            releaseForcedWebViewVisibleIfStopped()
         }
         if (changed) {
             LukerDebugTrail.append("native", "keepalive enabled=$enabled")
         }
         syncWebViewRendererPriority()
         syncKeepAliveService()
+        if (shouldForceWebViewVisibleInBackground()) {
+            scheduleForceWebViewVisible()
+        }
     }
 
     private fun applyGenerationActive(active: Boolean) {
@@ -1869,9 +1939,12 @@ class MainActivity : AppCompatActivity() {
             "native",
             "keepalive generationActive=$active enabled=$backgroundKeepAliveEnabled",
         )
+        syncWebViewRendererPriority()
         syncKeepAliveService()
-        if (!activityForeground && isGenerationKeepAliveHeld()) {
+        if (shouldForceWebViewVisibleInBackground()) {
             scheduleForceWebViewVisible()
+        } else {
+            releaseForcedWebViewVisibleIfStopped()
         }
     }
 
@@ -1933,7 +2006,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncWebViewRendererPriority() {
         if (!this::webView.isInitialized) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val waivedWhenNotVisible = !backgroundKeepAliveEnabled
+            val waivedWhenNotVisible = !isGenerationKeepAliveHeld()
             runCatching {
                 webView.setRendererPriorityPolicy(
                     WebView.RENDERER_PRIORITY_IMPORTANT,
@@ -1946,10 +2019,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyForcedWebViewVisible() {
-        if (!backgroundKeepAliveEnabled || activityForeground || isFinishing || isDestroyed) return
+        if (!shouldForceWebViewVisibleInBackground()) return
         if (!this::webView.isInitialized) return
         try {
             webView.dispatchWindowVisibilityChanged(View.VISIBLE)
+            forcedWebViewVisibleActive = true
         } catch (t: Throwable) {
             Log.w(tag, "Failed to force WebView VISIBLE for background keep-alive", t)
         }
@@ -1961,8 +2035,21 @@ class MainActivity : AppCompatActivity() {
         webView.removeCallbacks(forceWebViewVisibleRetryRunnable)
     }
 
+    private fun releaseForcedWebViewVisibleIfStopped() {
+        cancelForceWebViewVisibleCallbacks()
+        if (!forcedWebViewVisibleActive) return
+        forcedWebViewVisibleActive = false
+        if (activityStopped && !activityForeground && !isFinishing && !isDestroyed && this::webView.isInitialized) {
+            try {
+                webView.dispatchWindowVisibilityChanged(View.GONE)
+            } catch (t: Throwable) {
+                Log.w(tag, "Failed to restore WebView GONE after generation keep-alive release", t)
+            }
+        }
+    }
+
     private fun scheduleForceWebViewVisible() {
-        if (!backgroundKeepAliveEnabled) return
+        if (!shouldForceWebViewVisibleInBackground()) return
         if (!this::webView.isInitialized) return
         cancelForceWebViewVisibleCallbacks()
         // Dispatch early before OS freezer grace windows elapse, then re-assert
@@ -1992,6 +2079,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (document.documentElement) {
                         document.documentElement.classList.toggle('luker-android-background', $flag);
+                    }
+                    if (typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                        document.dispatchEvent(new CustomEvent('luker:backgroundchange', { detail: { inBackground: $flag } }));
                     }
                 } catch (_) {}
             })();
@@ -2208,21 +2298,25 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus && this::contentRoot.isInitialized) {
             ViewCompat.requestApplyInsets(contentRoot)
         }
-        if (!hasFocus) {
-            scheduleForceWebViewVisible()
-        }
     }
 
     override fun onStart() {
         super.onStart()
+        activityStopped = false
+        forcedWebViewVisibleActive = false
+        cancelForceWebViewVisibleCallbacks()
         streamSaveQueue.pump()
     }
 
     override fun onResume() {
         super.onResume()
         activityForeground = true
+        activityStopped = false
+        forcedWebViewVisibleActive = false
         cancelForceWebViewVisibleCallbacks()
         setWebBackgroundState(false)
+        syncMessageProgressNotificationForLifecycle()
+        clearDeliveredMessageCompletionNotifications()
         if (pendingReloadAfterBackgroundRendererExit) {
             pendingReloadAfterBackgroundRendererExit = false
             LukerDebugTrail.append("native", "lifecycle onResume reload-after-background-renderer-exit")
@@ -2238,20 +2332,22 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         activityForeground = false
+        setWebBackgroundState(true)
+        syncMessageProgressNotificationForLifecycle()
         LukerCdpCollector.setForeground(false)
         (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onPause")
-        scheduleForceWebViewVisible()
     }
 
     override fun onStop() {
         super.onStop()
+        activityForeground = false
+        activityStopped = true
         LukerCdpCollector.setForeground(false)
         (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onStop")
-        if (backgroundKeepAliveEnabled) {
-            setWebBackgroundState(true)
-        }
+        setWebBackgroundState(true)
+        syncMessageProgressNotificationForLifecycle()
         scheduleForceWebViewVisible()
     }
 
@@ -3544,9 +3640,11 @@ class MainActivity : AppCompatActivity() {
             }
             updateCurrentMainFrameUrl(null)
             revokePrivilegedBridge()
+            clearMessageProgressNotificationInternal()
             backgroundKeepAliveEnabled = false
             generationActive = false
             localGenerationServiceElevated = false
+            forcedWebViewVisibleActive = false
             cancelForceWebViewVisibleCallbacks()
             syncWebViewRendererPriority()
             LukerRuntimeForegroundService.stop(applicationContext)
@@ -3851,9 +3949,11 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 LukerEndpointConfig.saveCustom(applicationContext, normalizedEndpoint)
+                clearMessageProgressNotificationInternal()
                 backgroundKeepAliveEnabled = false
                 generationActive = false
                 localGenerationServiceElevated = false
+                releaseForcedWebViewVisibleIfStopped()
                 syncWebViewRendererPriority()
                 Toast.makeText(
                     this,
@@ -3867,9 +3967,11 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
                 if (selection.isLite) {
                     LukerEndpointConfig.clear(applicationContext)
+                    clearMessageProgressNotificationInternal()
                     backgroundKeepAliveEnabled = false
                     generationActive = false
                     localGenerationServiceElevated = false
+                    releaseForcedWebViewVisibleIfStopped()
                     syncWebViewRendererPriority()
                     Toast.makeText(
                         this,
@@ -3878,10 +3980,11 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 } else {
                     LukerEndpointConfig.resetToDefault(applicationContext)
+                    clearMessageProgressNotificationInternal()
                     backgroundKeepAliveEnabled = false
                     generationActive = false
                     localGenerationServiceElevated = false
-                    cancelForceWebViewVisibleCallbacks()
+                    releaseForcedWebViewVisibleIfStopped()
                     syncWebViewRendererPriority()
                     LukerRuntimeForegroundService.stop(applicationContext)
                     LukerEndpointStatusNotification.clear(applicationContext)
@@ -4168,6 +4271,8 @@ class MainActivity : AppCompatActivity() {
         LukerCdpCapture.setOnTraceStateChanged(null)
         (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         cancelForceWebViewVisibleCallbacks()
+        forcedWebViewVisibleActive = false
+        clearMessageProgressNotificationInternal()
         backgroundKeepAliveEnabled = false
         generationActive = false
         val wasLocalElevated = localGenerationServiceElevated
