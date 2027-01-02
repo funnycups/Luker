@@ -53,6 +53,17 @@ function summarizeLukerGenerationIdsForMessages(messages) {
         .filter(Boolean))];
 }
 
+function isSavedStreamingTurn(previousMessages, messages, index) {
+    if (!Number.isInteger(index) || index < 0 || messages.length !== 1 || previousMessages?.length !== index + 1) {
+        return false;
+    }
+    const saved = previousMessages[index];
+    const reply = messages[0];
+    return Boolean(saved?.send_date && saved.gen_started && !saved.is_user && !saved.is_system
+        && reply && !reply.is_user && !reply.is_system && saved.name === reply.name
+        && saved.send_date === reply.send_date && saved.gen_started === reply.gen_started);
+}
+
 function resolveMessageSliceEnd(messages, mesId) {
     if (!Array.isArray(messages)) {
         return 0;
@@ -470,7 +481,7 @@ function createChatWriteExecutor(deps) {
         };
     }
 
-    async function executeAppend(job, messages, retryCount = 0) {
+    async function executeAppend(job, messages, retryCount = 0, streamingMessageIndex = undefined) {
         if (!Array.isArray(messages) || messages.length === 0) {
             return true;
         }
@@ -487,6 +498,19 @@ function createChatWriteExecutor(deps) {
         try {
             const generationIds = summarizeLukerGenerationIdsForMessages(messages);
             const previousMessages = getRawMessageSnapshot(target);
+
+            // A listener may have saved the in-flight reply while this write was
+            // queued. Check the captured target's settled snapshot, not live chat.
+            if (isSavedStreamingTurn(previousMessages, messages, streamingMessageIndex)) {
+                if (!job.lukerGenerationId && !job.lukerGenerationIds?.length) {
+                    return false; // Let the caller diff the chat as usual.
+                }
+                // Empty and extra-only diffs cannot acknowledge the generation.
+                // Commit the final reply with the existing patch test and integrity checks.
+                return await executePatch(job, [
+                    { op: 'replace', path: `/${streamingMessageIndex}`, value: messages[0] },
+                ], retryCount);
+            }
 
             // An unacknowledged group initialization needs a full save so its opening messages are not dropped.
             if (transport.isGroup && !Array.isArray(previousMessages)) {
@@ -1481,6 +1505,7 @@ export function createChatPersistenceController(host) {
             return true;
         }
         const queuedMessages = cloneAsJsonWire(messages) ?? messages;
+        const streamingMessageIndex = options?.streamingMessageIndex;
         const captured = captureWriteJob({
             withMessages: false,
             ackOptions: options,
@@ -1493,7 +1518,7 @@ export function createChatPersistenceController(host) {
             return false;
         }
         return await trackChatSaving(() => runSerializedChatWrite(
-            () => executor.executeAppend(captured.job, queuedMessages, retryCount),
+            () => executor.executeAppend(captured.job, queuedMessages, retryCount, streamingMessageIndex),
         ));
     }
 
