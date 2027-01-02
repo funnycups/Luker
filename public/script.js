@@ -1903,8 +1903,8 @@ export async function redisplayChat({ targetChat = chat, startIndex = 0, fade = 
     return messageRenderer.redisplayChat({ targetChat, startIndex, fade });
 }
 
-export function scrollOnMediaLoad(options) {
-    return messageRenderer.scrollOnMediaLoad(options);
+export function scrollOnMediaLoad() {
+    return messageRenderer.scrollOnMediaLoad();
 }
 
 /**
@@ -2277,6 +2277,7 @@ const messageRenderer = createMessageRenderer({
     isElementInViewport,
     get clamp() { return clamp; },
     delay,
+    watchChatLoads,
     applyCharacterTagsToMessageDivs,
     applyStylePins,
     updateBookmarkDisplay,
@@ -2306,8 +2307,8 @@ export function formatCharacterAvatar(characterAvatar) {
     return formatCharacterAvatarImpl(characterAvatar);
 }
 
-export function scrollChatToBottom({ waitForFrame, force } = {}) {
-    return messageRenderer.scrollChatToBottom({ waitForFrame, force });
+export function scrollChatToBottom({ waitForFrame } = {}) {
+    return messageRenderer.scrollChatToBottom({ waitForFrame });
 }
 
 /**

@@ -62,7 +62,6 @@ export function createMessageRenderer(host) {
     let requestId = null;
     let activeProgressiveRender = null;
     let progressiveRenderSeq = 0;
-    let printMessagesSeq = 0;
 
     function cancelProgressiveRender() {
         progressiveRenderSeq++;
@@ -621,19 +620,7 @@ export function createMessageRenderer(host) {
         return { timerValue, timerTitle };
     }
 
-    function resolveScrollToMessageTop(powerUser) {
-        return powerUser.auto_scroll_chat_to_bottom
-            ? shouldAutoScrollToNewMessageTop(powerUser)
-            : Boolean(powerUser.waifuMode);
-    }
-
-    /**
-     * Scrolls the chat to the bottom if configured to do so, or unconditionally when forced (e.g. initial chat open).
-     * @param {object} [options] Options
-     * @param {boolean} [options.waitForFrame] If true, waits for the animation frame before scrolling
-     * @param {boolean} [options.force=false] If true, scrolls even when `auto_scroll_chat_to_bottom` is disabled
-     */
-    function scrollChatToBottom({ waitForFrame, force = false } = {}) {
+    function scrollToChatTarget({ waitForFrame, force = false } = {}) {
         const power_user = host.getPowerUser();
         if (!force && !power_user.auto_scroll_chat_to_bottom) {
             return;
@@ -646,7 +633,7 @@ export function createMessageRenderer(host) {
                 return;
             }
 
-            const scrollToMessageTop = resolveScrollToMessageTop(power_user);
+            const scrollToMessageTop = shouldAutoScrollToNewMessageTop(power_user);
             const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
             const position = computeChatAutoScrollTarget({
                 scrollHeight: container.scrollHeight,
@@ -676,6 +663,15 @@ export function createMessageRenderer(host) {
         // https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame#return_value
         // https://gist.github.com/paulirish/5d52fb081b3570c81e3a#file-what-forces-layout-md
         requestId = requestAnimationFrame(() => doScroll());
+    }
+
+    /**
+     * Scrolls the chat to the bottom if configured to do so.
+     * @param {object} [options] Options
+     * @param {boolean} [options.waitForFrame] If true, waits for the animation frame before scrolling
+     */
+    function scrollChatToBottom({ waitForFrame } = {}) {
+        scrollToChatTarget({ waitForFrame });
     }
 
     /**
@@ -1140,7 +1136,7 @@ export function createMessageRenderer(host) {
                 }
 
                 const powerUser = host.getPowerUser();
-                const scrollToMessageTop = resolveScrollToMessageTop(powerUser);
+                const scrollToMessageTop = shouldAutoScrollToNewMessageTop(powerUser);
                 const afterScrollHeight = container.scrollHeight;
                 const afterLastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
                 const scrollAdjustment = resolvePrependScrollTop({
@@ -1272,11 +1268,8 @@ export function createMessageRenderer(host) {
         console.info(`Rendered ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
     }
 
-    function scrollOnMediaLoad({ force = false } = {}) {
+    function settleMediaScroll({ force = false, canForceScroll = null } = {}) {
         const started = Date.now();
-        const mediaSeq = printMessagesSeq;
-        const mediaChat = chat;
-        const mediaChatLength = chat.length;
         const media = host.getChatElement().find('.mes_block img, .mes_block video, .mes_block audio').toArray();
         let mediaLoaded = 0;
 
@@ -1307,27 +1300,21 @@ export function createMessageRenderer(host) {
             }
             mediaLoaded++;
             if (mediaLoaded === media.length) {
-                if (
-                    force
-                    && (
-                        scrollLock
-                        || mediaSeq !== printMessagesSeq
-                        || mediaChat !== chat
-                        || mediaChatLength !== chat.length
-                        || host.getChatElement().children('.mes').length === 0
-                    )
-                ) {
+                if (force && canForceScroll && !canForceScroll()) {
                     return;
                 }
-                scrollChatToBottom({ waitForFrame: true, force });
+                scrollToChatTarget({ waitForFrame: true, force });
             }
         }
+    }
+
+    function scrollOnMediaLoad() {
+        settleMediaScroll();
     }
 
     async function showMoreMessages(messagesToLoad = null) {
         const pendingTargetStartIndex = activeProgressiveRender ? activeProgressiveRender.targetStartIndex : null;
         cancelProgressiveRender();
-        printMessagesSeq++;
 
         manualTruncationOverride = true;
         const chatElement = host.getChatElement();
@@ -1397,8 +1384,7 @@ export function createMessageRenderer(host) {
 
     async function printMessages() {
         cancelProgressiveRender();
-        const openSeq = ++printMessagesSeq;
-        const openedChat = chat;
+        const isLoadOutdated = host.watchChatLoads?.() ?? (() => false);
         const openedChatLength = chat.length;
         manualTruncationOverride = false;
         setScrollLock(false);
@@ -1417,19 +1403,19 @@ export function createMessageRenderer(host) {
 
         await redisplayChat({ startIndex, fade: false, pinInitialBottom: true });
 
-        // Opening/reopening a chat should always land on the latest message even
-        // when streaming auto-scroll (`auto_scroll_chat_to_bottom`) is disabled.
-        scrollChatToBottom({ waitForFrame: true, force: true });
+        const canForceInitialScroll = () => (
+            !scrollLock
+            && !isLoadOutdated()
+            && !manualTruncationOverride
+            && chat.length === openedChatLength
+            && host.getChatElement().children('.mes').length > 0
+        );
+        scrollToChatTarget({ waitForFrame: true, force: true });
         host.delay(debounce_timeout.short).then(() => {
-            if (
-                openSeq !== printMessagesSeq
-                || openedChat !== chat
-                || openedChatLength !== chat.length
-                || host.getChatElement().children('.mes').length === 0
-            ) {
+            if (!canForceInitialScroll()) {
                 return;
             }
-            scrollOnMediaLoad({ force: true });
+            settleMediaScroll({ force: true, canForceScroll: canForceInitialScroll });
         });
     }
 
