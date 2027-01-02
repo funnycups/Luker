@@ -11,7 +11,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 
 | Path | Mode | Backing Resource |
 |---|---|---|
-| `/env.json` | RO | Active session pointers (`characterAvatar`, `groupId`, `chatId`, `presetRef`), `main_api`, enabled extensions, storage engine, browser tab status |
+| `/env.json` | RO | Active session pointers (`characterAvatar`, `groupId`, `chatId`, `presetRef`), `main_api`, enabled extensions, storage engine, browser tab status, `bashPython` availability |
 | `/character/catalog.json` | RO | Compact index of all characters (`avatar`, `name`, `tags`, `creator`, `version`, `date_added`) |
 | `/character/current` | Symlink | Points to `/character/by-avatar/<avatar>` when a solo character is open |
 | `/character/by-avatar/<avatar\|new>/card.json` | RW | Full hydrated V2 character card (`name`, `description`, `data.*`, `data.extensions.*`); writing `new/card.json` or a nonexistent `<stem>.png/card.json` creates a character; `mv` renames atomically; `rm -r` deletes via Trash-backed Undo |
@@ -50,7 +50,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 
 ## Mandatory Write-Through Invariants
 
-- **Never truncate `.json` mounts in place**: shell redirection like `jq . f.json > f.json` opens `f.json` at 0 bytes and triggers `EINVAL`. Write intermediate output to `/scratch/tmp.json` then `cp /scratch/tmp.json f.json`, or use `wb_edit` / `wb_write`.
+- **Never truncate `.json` mounts in place**: shell redirection (`jq . f.json > f.json`) and Python `open(f, "w")` open `f.json` at 0 bytes and trigger `EINVAL`. Write intermediate output to `/scratch/tmp.json` then `cp /scratch/tmp.json f.json`, or use `wb_edit` / `wb_write`.
 - **Single-truth paths**: edit primary worldbook on `card.json` (`data.extensions.world`), auxiliary worldbooks on `aux_worlds.json`, character-bound presets on `bound-presets/<name>.json`, and CardApp files under `card-app/`.
 - **Built-in themes are read-only**: copy `/themes/builtin/<name>` to `/themes/user/<new>` before editing colors or CSS, then write `/themes/active.json` to switch.
 - **Preset `prompts` & `prompt_order` coherence**: writing a preset automatically syncs `prompt_order` group `character_id: 100001` for added/removed `prompts[]` entries.

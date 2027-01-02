@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads';
 import { serverDirectory } from '../server-directory.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { isVfsBashPythonAvailable } from './bash-capabilities.js';
 import { computeBashExecutionLimits } from './memory-limits.js';
 import { normalizeVfsPath } from './vfs/path-utils.js';
 
@@ -364,6 +365,7 @@ function runBashInWorker({ vfs, proxy, command, cwd, executionLimits, signal }) 
                 executionLimits,
                 capabilities,
                 initialAllPaths,
+                python: isVfsBashPythonAvailable(),
             });
         } catch (err) {
             settle(reject, err);

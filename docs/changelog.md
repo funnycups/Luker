@@ -40,6 +40,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Adapted global controls, regex highlighting, hover states, and extension panels to light themes, and fixed theme resolution for standalone dialogs and the built-in preset viewer.
 
+### Workbench
+
+- Enabled sandboxed CPython `python3` execution inside virtual filesystem shell sessions across desktop, server, Termux, and Android runtimes with automatic capability reporting to AI Assistant, `luker-cli`, and MCP clients.
+
 </details>
 
 ## v2.11.0-rc.3 (2027-01-01)

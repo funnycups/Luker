@@ -13,6 +13,7 @@ import { getSettings } from '../../settings/service.js';
 import { ConflictError } from '../../storage/errors.js';
 import { getStorageEngine } from '../../storage/index.js';
 import { getTrashEntryStatus, restoreTrashEntry } from '../../trash/service.js';
+import { isVfsBashPythonAvailable } from '../bash-capabilities.js';
 import {
     characterExists,
     createCharacterMount,
@@ -305,6 +306,7 @@ async function buildEnvDoc(ctx) {
         ...(adminAccess ? { storageEngine } : {}),
         isAdmin: adminAccess,
         pageConnected: typeof ctx.pageRpc === 'function',
+        bashPython: isVfsBashPythonAvailable(),
     };
 }
 

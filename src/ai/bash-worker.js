@@ -3,6 +3,8 @@
 import { parentPort } from 'node:worker_threads';
 import { Bash, DefenseInDepthBox } from 'just-bash';
 
+import { isVfsBashPythonAvailable } from './bash-capabilities.js';
+
 if (!parentPort) {
     throw new Error('bash-worker must be launched as a Node worker thread');
 }
@@ -184,17 +186,21 @@ async function runExecRequest(msg) {
         executionLimits,
         capabilities = {},
         initialAllPaths = [],
+        python,
     } = msg;
 
     try {
         const rpcFs = createRpcFileSystem({ execId, capabilities, initialAllPaths });
-        // Intentionally omit `network`, `fetch`, `python`, and `javascript` so
-        // network tools (`curl`, `wget`) and secondary runtimes stay unregistered,
-        // while keeping `defenseInDepth` enabled by default.
+        const enablePython = typeof python === 'boolean' ? python : isVfsBashPythonAvailable();
+        // Intentionally omit `network`, `fetch`, and `javascript` so network tools
+        // (`curl`, `wget`) stay unregistered, while enabling sandboxed CPython WASM
+        // (`python3`) when WebAssembly and the vendor bundle are available and
+        // keeping `defenseInDepth` enabled by default.
         const bash = new Bash({
             fs: rpcFs,
             cwd,
             executionLimits,
+            ...(enablePython ? { python: true } : {}),
         });
 
         const execResult = await bash.exec(command, { cwd });

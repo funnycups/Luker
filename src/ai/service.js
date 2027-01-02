@@ -15,6 +15,7 @@ import { InvalidArgumentError } from '../storage/errors.js';
 import { isStorageInitialized } from '../storage/index.js';
 import { evictStorageUsageCache } from '../users/quota-middleware.js';
 import { getConfigValue } from '../util.js';
+import { isVfsBashPythonAvailable } from './bash-capabilities.js';
 import { executeVfsBash } from './bash-runner.js';
 import {
     editVfsFile,
@@ -882,6 +883,9 @@ export function createAiService({
         return {
             ...begun,
             attachments: toPublicAttachmentManifest(mounted),
+            capabilities: {
+                bashPython: isVfsBashPythonAvailable(),
+            },
         };
     }
 

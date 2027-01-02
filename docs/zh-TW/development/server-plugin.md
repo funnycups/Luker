@@ -386,7 +386,7 @@ export async function init(router, context) {
 - `context.ai`：
   - 凍結的伺服端 AI 虛擬檔案系統（`LukerVfs`）、輪次變更帳本、三路 `diff3` 無損復原與 WebSocket 瀏覽器頁面橋接門面。所有方法首參均接收 `PluginUserOwner` 並遵守 `syncGate` 與 `isReadOnly()` 護欄：
     - 輪次生命週期與復原：`beginTurn(owner, { sessionId?, turnId?, tabId?, source? })`、`listTurns(owner)`（回傳輪次中繼資料、來源、復原狀態與輕量變更摘要）、`getTurnSummary(owner, { turnId })`、`finalizeTurn(owner, { sessionId?, turnId })`（合併本輪淨變更、伺服端持久化快照並回傳行級差異）以及 `revertTurn(owner, { turnId, resourceIds?, tabId? })`（執行三路合併無損復原、更新復原狀態並向瀏覽器廣播即時重新整理）。未傳 `turnId` 的持久化虛擬檔案系統寫入會自動建立並提交單步輪次紀錄。
-    - 沙箱 VFS 指令與檔案操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, spill?, signal? })` 在隔離的 `just-bash` 沙箱中面向掛載的 Luker 虛擬路徑執行指令，`readFile`、`editFile`、`writeFile`、`statFile`、`listDir`、`moveFile`、`mkdir`、`removeFile`、`readBinary` 與 `writeBinary` 覆蓋文字與二進位讀寫及目錄原語，`deleteSession(owner, { sessionId })` 釋放指定會話的臨時 `/scratch` 工作區。
+    - 沙箱 VFS 指令與檔案操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, spill?, signal? })` 在隔離的 `just-bash` 沙箱中面向掛載的 Luker 虛擬路徑執行指令（在支援 WebAssembly 的執行環境中啟用沙箱 CPython `python3`），`readFile`、`editFile`、`writeFile`、`statFile`、`listDir`、`moveFile`、`mkdir`、`removeFile`、`readBinary` 與 `writeBinary` 覆蓋文字與二進位讀寫及目錄原語，`deleteSession(owner, { sessionId })` 釋放指定會話的臨時 `/scratch` 工作區。
     - 瀏覽器即時頁面橋接：`requestPageAction(owner, { sessionId?, tabId?, action, params?, signal? })` 將頁面 RPC 動作（`app_snapshot`、`app_interact`、`app_capture`、`app_evaluate`、`prompt_simulate`、`regex_test` 等）轉發至線上瀏覽器分頁；`getActivePageContext(owner, { tabId? }?)` 回傳分頁目前啟用的角色、群組、聊天與預設指標，無線上分頁時回傳 `null`。
 
 ### TypeScript 與 JSDoc 型別宣告

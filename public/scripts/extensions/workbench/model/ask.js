@@ -237,12 +237,15 @@ function resolveExtraToolMap({ customTools = null, extensionTools = null } = {})
  * and extension-registered tools. Built-in `wb_*` always win; user custom tools
  * override extension tools of the same name.
  *
- * @param {{ acceptsImages?: boolean, customTools?: Array<object>, extensionTools?: Array<object> }} [options]
+ * @param {{ acceptsImages?: boolean, bashPython?: boolean, customTools?: Array<object>, extensionTools?: Array<object> }} [options]
  * @returns {Array<object>}
  */
-export function askTools({ acceptsImages = true, customTools = [], extensionTools = [] } = {}) {
+export function askTools({ acceptsImages = true, bashPython = false, customTools = [], extensionTools = [] } = {}) {
+    const bashCommands = bashPython
+        ? 'rg, grep, jq, python3, yq, sed, awk, ls, du, wc, head, tail, nl, find, diff, cp, mv, rm, mkdir'
+        : 'rg, grep, jq, yq, sed, awk, ls, du, wc, head, tail, nl, find, diff, cp, mv, rm, mkdir';
     const list = [
-        fn('wb_bash', 'Execute a Bash command or pipeline (rg, grep, jq, yq, sed, awk, ls, du, wc, head, tail, nl, find, diff, cp, mv, rm, mkdir) inside the isolated server LukerVfs and /scratch workspace, including binary copies from /attachments/.', {
+        fn('wb_bash', `Execute a Bash command or pipeline (${bashCommands}) inside the isolated server LukerVfs and /scratch workspace, including binary copies from /attachments/.`, {
             command: { type: 'string', description: 'Bash command or pipeline to run.' },
             cwd: { type: 'string', description: 'Optional working directory inside LukerVfs (default "/").' },
         }, ['command']),
@@ -352,7 +355,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- When troubleshooting, inspect volatile evidence first (`/runtime/requests/latest/`, `/runtime/logs/`, `/runtime/prompt/world-info-trace.jsonl`, `/runtime/prompt/last-budget.json`), and check `/runtime/code/{scripts,public,server,user-extensions}/` rather than guessing implementation details.',
     '- Read business data from LukerVfs instead of scraping virtualized chat DOM.',
     '- If `wb_bash` spills long output to `/scratch/tool-outputs/...` or `wb_prompt_simulate` writes `/scratch/simulations/<id>/`, inspect those files with `rg`, `jq`, or `wb_read`.',
-    '- Never truncate a file in place with shell redirection (`jq . f.json > f.json`); write intermediate output to `/scratch/...` first or use `wb_edit` / `wb_write`.',
+    '- Never truncate a file in place with shell redirection (`jq . f.json > f.json`) or Python `open(path, "w")` on `.json` mounts; write intermediate output to `/scratch/...` first and install via `cp`, or use `wb_edit` / `wb_write`.',
     '',
     '## Write Discipline, Confirmation & Verification',
     '- Always mutate persistent data (characters, CardApp files, groups, chats, presets, worldbooks, themes, assets, settings, extensions, state, floor-state, memory-graph, skills, admin config) through LukerVfs (`wb_edit`, `wb_write`, or `wb_bash` writes/`cp`/`mv`/`rm`) so changes validate, live-refresh the UI, and record non-destructive Undo or Trash recovery.',
@@ -388,18 +391,27 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
 
 /**
  * Formats non-directive runtime environment metadata (such as the active UI
- * locale) appended alongside `<available_skills>` so custom system prompt
- * overrides remain respected without injecting conflicting language mandates.
+ * locale and available VFS bash runtimes) appended alongside
+ * `<available_skills>` so custom system prompt overrides remain respected
+ * without injecting conflicting language mandates.
  *
  * @param {string} [uiLocale='']
+ * @param {{ bashPython?: boolean }} [options]
  * @returns {string}
  */
-export function buildWorkbenchRuntimeContextBlock(uiLocale = '') {
+export function buildWorkbenchRuntimeContextBlock(uiLocale = '', { bashPython = false } = {}) {
+    const lines = [];
     const clean = String(uiLocale ?? '').trim();
-    if (!clean) return '';
+    if (clean) {
+        lines.push(`Active UI locale: ${clean}`);
+    }
+    if (bashPython) {
+        lines.push('Server VFS bash includes sandboxed CPython 3.13 (`python3` stdlib) for complex JSON, JSONL, and regex transforms over LukerVfs and `/scratch` (write modified `.json` outputs to `/scratch/...` then `cp` to the persistent target).');
+    }
+    if (lines.length === 0) return '';
     return [
         '<runtime_context>',
-        `Active UI locale: ${clean}`,
+        ...lines,
         '</runtime_context>',
     ].join('\n');
 }
@@ -412,16 +424,16 @@ export function buildWorkbenchRuntimeContextBlock(uiLocale = '') {
  *
  * @param {string} [customOverride='']
  * @param {Array<object>} [visibleSkills=[]]
- * @param {{ uiLocale?: string }} [options]
+ * @param {{ uiLocale?: string, bashPython?: boolean }} [options]
  * @returns {string}
  */
-export function askSystemPrompt(customOverride = '', visibleSkills = [], { uiLocale = '' } = {}) {
+export function askSystemPrompt(customOverride = '', visibleSkills = [], { uiLocale = '', bashPython = false } = {}) {
     const trimmed = String(customOverride ?? '').trim();
     const base = trimmed || DEFAULT_ASK_SYSTEM_PROMPT;
     const blocks = [
         base,
         buildWorkbenchAvailableSkillsBlock(visibleSkills),
-        buildWorkbenchRuntimeContextBlock(uiLocale),
+        buildWorkbenchRuntimeContextBlock(uiLocale, { bashPython }),
     ].filter(Boolean);
     return blocks.join('\n\n');
 }
@@ -1010,7 +1022,7 @@ export async function runAsk({
         customTools: resolvedCustomTools,
         extensionTools: resolvedExtensionTools,
     });
-    const tools = [
+    let tools = [
         ...askTools({ acceptsImages }),
         ...[...extraToolMap.values()].map(entry => entry.schema),
     ];
@@ -1155,6 +1167,20 @@ export async function runAsk({
         attachments: sessionAttachmentManifest,
     }, { context, fetchFn, signal });
     beginSucceeded = true;
+
+    const bashPythonAvailable = beginResp?.capabilities?.bashPython === true;
+    if (bashPythonAvailable) {
+        tools = [
+            ...askTools({ acceptsImages, bashPython: true }),
+            ...[...extraToolMap.values()].map(entry => entry.schema),
+        ];
+        if (messages[0]?.role === 'system') {
+            messages[0] = {
+                role: 'system',
+                content: askSystemPrompt(systemPrompt, visibleSkills, { uiLocale: resolvedUiLocale, bashPython: true }),
+            };
+        }
+    }
 
     const vfsPathByAttachmentPath = new Map();
     if (Array.isArray(beginResp?.attachments)) {

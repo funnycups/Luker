@@ -780,7 +780,7 @@ export async function runCli(argv, io = {}) {
         }
     });
 
-    parser.command('bash [command]', 'Execute a sandboxed Bash pipeline on the server over LukerVfs (reads stdin when command is omitted)', (y) => y
+    parser.command('bash [command]', 'Execute a sandboxed Bash pipeline on the server over LukerVfs, including python3 when env reports bashPython (reads stdin when command is omitted)', (y) => y
         .positional('command', { type: 'string' })
         .option('cwd', { type: 'string', default: '/' }),
     async (args) => {
