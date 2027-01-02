@@ -128,7 +128,7 @@ describe('Data Maid scoped state attachment reference scanning', () => {
         DataMaidService.TOKENS.delete('tok-b');
     });
 
-    testWithResources('keeps chat body-embedded images out of the loose orphan list', async (scope) => {
+    testWithResources('keeps images and attachments of every swipe out of the loose orphan lists', async (scope) => {
         const dir = await scope.directory('data-maid-body-images');
         const dirs = makeUserDirs(dir.path);
         const chatDir = path.join(dirs.chats, 'Ash');
@@ -137,16 +137,39 @@ describe('Data Maid scoped state attachment reference scanning', () => {
         const imageDir = path.join(dirs.userImages, 'Ash');
         fs.mkdirSync(imageDir, { recursive: true });
         const referenced = path.join(imageDir, 'referenced.png');
+        const swipeImage = path.join(imageDir, 'swipe.png');
         const orphan = path.join(imageDir, 'orphan.png');
         fs.writeFileSync(referenced, 'ref');
+        fs.writeFileSync(swipeImage, 'swipe');
         fs.writeFileSync(orphan, 'orphan');
+        for (const name of ['selected.txt', 'swipe.txt', 'swipe-legacy.txt', 'orphan.txt']) {
+            fs.writeFileSync(path.join(dirs.files, name), name);
+        }
 
         const header = { chat_metadata: {} };
-        const message = { name: 'Ash', mes: '<img src="/user/images/Ash/referenced.png" alt="x">' };
-        fs.writeFileSync(path.join(chatDir, 'main.jsonl'), `${JSON.stringify(header)}\n${JSON.stringify(message)}\n`);
+        const selected = { files: [{ url: '/user/files/selected.txt' }] };
+        const messages = [
+            { name: 'Ash', mes: '<img src="/user/images/Ash/referenced.png" alt="x">' },
+            {
+                name: 'Ash',
+                mes: 'third',
+                extra: selected,
+                swipe_id: 2,
+                swipes: ['first', 'second', 'third', 'fourth', 'fifth'],
+                swipe_info: [
+                    { extra: { files: [null, { url: '/user/files/swipe.txt' }], image: 'user/images/Ash/swipe.png' } },
+                    { extra: { file: { url: '/user/files/swipe-legacy.txt' } } },
+                    { extra: selected },
+                    { extra: null },
+                    null,
+                ],
+            },
+            { name: 'Ash', mes: 'damaged', swipe_info: 'not a list' },
+        ];
+        fs.writeFileSync(path.join(chatDir, 'main.jsonl'), [header, ...messages].map(line => JSON.stringify(line)).join('\n'));
 
         const report = await new DataMaidService('default-user', dirs).generateReport();
-        expect(report.images).toContain(orphan);
-        expect(report.images).not.toContain(referenced);
+        expect(report.files).toEqual([path.join(dirs.files, 'orphan.txt')]);
+        expect(report.images).toEqual([orphan]);
     });
 });

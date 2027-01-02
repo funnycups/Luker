@@ -338,8 +338,12 @@ export class DataMaidService {
 
         const processMessages = (messages) => {
             if (!Array.isArray(messages)) return;
-            for (const message of messages) {
-                const extra = message?.extra;
+            // Attachments of a swipe that is not selected are stored only in its swipe_info.
+            const extras = messages.flatMap(message => [
+                message?.extra,
+                ...(Array.isArray(message?.swipe_info) ? message.swipe_info.map(swipe => swipe?.extra) : []),
+            ]);
+            for (const extra of extras) {
                 if (!extra || typeof extra !== 'object') continue;
                 addImageRef(extra.image);
                 addImageRef(extra.video);
