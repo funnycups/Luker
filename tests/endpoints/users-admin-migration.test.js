@@ -176,7 +176,7 @@ describe('POST /storage/migrate against real FsEngine, SqliteEngine, and Migrati
         expect(roundTripSettings.marker).toBe('u0');
     });
 
-    test('partial failure retains source engine, preserves state, releases lock/read-only, and resumes only failed user after repair', async () => {
+    test('partial failure retains source engine, preserves state, releases lock/read-only, and completes on retry after repair', async () => {
         const [a, b, c] = [uniqueHandle('res_a'), uniqueHandle('res_b'), uniqueHandle('res_c')];
         await registerUsers([a, b, c]);
         await seedUserData(a, 'ok_a');
@@ -219,7 +219,12 @@ describe('POST /storage/migrate against real FsEngine, SqliteEngine, and Migrati
         expect(conflictRes.body.error).toBe('migration_in_progress_different_target');
         expect(conflictRes.body.currentTargetMode).toBe('sqlite');
 
-        // Repair user b's settings and resume migration with the same target.
+        // Between attempts the source engine is live: user a keeps saving, user d registers, and user b is repaired.
+        const d = uniqueHandle('res_d');
+        await seedUserData(a, 'after_a');
+        await getWorldInfoRepo().save(a, 'lore_ok_a', { entries: {} });
+        await registerUsers([d]);
+        await seedUserData(d, 'new_d');
         fs.writeFileSync(bSettingsPath, JSON.stringify({ user_name: 'name_repaired_b', marker: 'repaired_b' }), 'utf8');
         const resumeRes = await request(app)
             .post('/storage/migrate')
@@ -231,10 +236,14 @@ describe('POST /storage/migrate against real FsEngine, SqliteEngine, and Migrati
         expect(resumeRes.body.perUser[a].status).toBe('done');
         expect(resumeRes.body.perUser[b].status).toBe('done');
         expect(resumeRes.body.perUser[c].status).toBe('done');
+        expect(resumeRes.body.perUser[d].status).toBe('done');
         expect(getStorageEngine().kind).toBe('sqlite');
-        expect((await getSettingsRepo().get(a)).marker).toBe('ok_a');
+        expect((await getSettingsRepo().get(a)).marker).toBe('after_a');
+        expect((await getWorldInfoRepo().get(a, 'lore_after_a'))?.entries['0'].content).toBe('entry_after_a');
+        expect((await getWorldInfoRepo().get(a, 'lore_ok_a')).entries).toEqual({});
         expect((await getSettingsRepo().get(b)).marker).toBe('repaired_b');
         expect((await getSettingsRepo().get(c)).marker).toBe('ok_c');
+        expect((await getSettingsRepo().get(d)).marker).toBe('new_d');
     });
 
     test('reset requires confirm: true and clears failed migration state', async () => {
