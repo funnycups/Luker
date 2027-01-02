@@ -1,6 +1,11 @@
-import { describe, test, expect, beforeAll } from '@jest/globals';
+import { describe, test, expect, jest, beforeAll } from '@jest/globals';
 
 process.env.SILLYTAVERN_ALLOWKEYSEXPOSURE = 'false';
+
+const fetchMock = jest.fn();
+jest.unstable_mockModule('../../src/net/fetch.js', () => ({
+    default: fetchMock,
+}));
 
 let router;
 let baseUrl;
@@ -50,6 +55,32 @@ describe('POST /api/search/query validation', () => {
     test('requires an API key for deepseek with 400', async () => {
         const res = await query({ provider: 'deepseek', query: 'x' });
         expect(res.status).toBe(400);
+    });
+});
+
+describe('POST /api/search/query with DuckDuckGo', () => {
+    test('returns the exact target of every result link', async () => {
+        const targets = [
+            'https://stackoverflow.com/questions/tagged/c%23',
+            'https://example.com/search?q=R%26D&page=2',
+            'https://example.com/sale?off=50%25',
+            'https://example.com/login?next=https%3A%2F%2Fshop.example%2F%3Fa%3D1%26b%3D2',
+            'https://example.com/a+b?q=c+d',
+            'https://example.com/plain',
+        ];
+        const links = [
+            ...targets.map(target => `//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=abc`),
+            'https://example.com/direct?q=R%26D',
+        ];
+        fetchMock.mockResolvedValueOnce(new Response(links.map((href, i) => `
+            <div class="result results_links_deep web-result">
+                <h2><a class="result__a" href="${href}">Title ${i}</a></h2>
+                <a class="result__snippet" href="${href}">Snippet</a>
+            </div>`).join(''), { headers: { 'content-type': 'text/html' } }));
+
+        const res = await query({ provider: 'ddg', query: 'x' });
+        expect(res.status).toBe(200);
+        expect((await res.json()).results.map(result => result.url)).toEqual([...targets, 'https://example.com/direct?q=R%26D']);
     });
 });
 
