@@ -1348,18 +1348,12 @@ describe('luker-cli and MCP Server end-to-end', () => {
         }
     });
 
-    test.each([
-        ['2.11.0-RC.1', '2.11.0-rc.1'],
-        ['2.11.0-beta10', '2.11.0-beta2'],
-        ['2.11.0-beta.2', '2.11.0-beta.10'],
-    ])('CLI update notices follow SemVer precedence for %s and %s', (lower, higher) => {
-        expect(formatUpdateNotices({ cliVersion: lower, serverVersion: higher })).toHaveLength(1);
-        expect(formatUpdateNotices({ cliVersion: higher, serverVersion: lower })).toEqual([]);
-    });
-
     test('CLI and MCP report outdated CLI versions and stale installed harness skills without polluting stdout', async () => {
         expect(compareSemver('2.10.0', '2.11.0')).toBe(-1);
         expect(compareSemver('2.11.0-rc.1', '2.11.0-rc.2')).toBe(-1);
+        expect(compareSemver('2.11.0-RC.1', '2.11.0-rc.1')).toBe(-1);
+        expect(compareSemver('2.11.0-beta10', '2.11.0-beta2')).toBe(-1);
+        expect(compareSemver('2.11.0-beta.2', '2.11.0-beta.10')).toBe(-1);
         expect(compareSemver('2.11.0-rc.2', '2.11.0')).toBe(-1);
         expect(compareSemver('2.11.0-rc.2', '2.11.0-rc.2.dev.20261230.42.g8d9ac4c')).toBe(-1);
         expect(compareSemver('2.11.0-rc.2.dev.20261230.42.g8d9ac4c', '2.11.0-rc.2.dev.20261230.43.g1234567')).toBe(-1);
@@ -1376,6 +1370,14 @@ describe('luker-cli and MCP Server end-to-end', () => {
             cliVersion: '2.11.0-rc.2.dev.20261230.42.g8d9ac4c',
             serverVersion: '2.11.0-rc.2.dev.20261230.43.g1234567',
         })[0]).toContain('npm i -g @funnycups/luker-cli@dev');
+        for (const [lower, higher] of [
+            ['2.11.0-RC.1', '2.11.0-rc.1'],
+            ['2.11.0-beta10', '2.11.0-beta2'],
+            ['2.11.0-beta.2', '2.11.0-beta.10'],
+        ]) {
+            expect(formatUpdateNotices({ cliVersion: lower, serverVersion: higher })).toHaveLength(1);
+            expect(formatUpdateNotices({ cliVersion: higher, serverVersion: lower })).toEqual([]);
+        }
 
         const srv = await startRealServer({ tmpRoot, enableAccounts: false });
         const configPath = path.join(localTmp, 'update-notice-config.json');
