@@ -3638,6 +3638,7 @@
     "Failed to create ${neutralCharacterName}. See console for details.": "建立 ${neutralCharacterName} 失敗。詳見控制檯。",
     "Failed to create ${0}. See console for details.": "建立 ${0} 失敗。詳見控制檯。",
     "Failed to create character": "建立角色失敗",
+    "Failed to create World Info": "建立世界書失敗",
     "Failed to delete backup, try again later.": "刪除備份失敗，請稍後再試。",
     "Failed to delete character": "刪除角色失敗",
     "Failed to delete recent chat. See console for details.": "刪除最近聊天失敗。詳見控制檯。",

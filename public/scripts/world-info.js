@@ -11223,12 +11223,13 @@ export async function importWorldInfo(file) {
 
     const worldName = file.name.substr(0, file.name.lastIndexOf('.'));
     const sanitizedWorldName = await getSanitizedWorldInfoName(worldName);
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });
-    if (!allowed) {
-        return false;
-    }
 
     try {
+        const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });
+        if (!allowed) {
+            return false;
+        }
+
         const result = await fetch('/api/worldinfo/import', {
             method: 'POST',
             headers: getRequestHeaders({ omitContentType: true }),
@@ -11853,7 +11854,12 @@ export function initWorldInfo() {
         const finalName = await Popup.show.input(t`Create a new World Info`, t`Enter a name for the new file:`, tempName);
 
         if (finalName) {
-            await createNewWorldInfo(finalName, { interactive: true });
+            try {
+                await createNewWorldInfo(finalName, { interactive: true });
+            } catch (error) {
+                console.error('Error creating world info:', error);
+                toastr.error(String(error?.message || error), t`Failed to create World Info`);
+            }
         }
     });
 
