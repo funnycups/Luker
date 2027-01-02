@@ -20,10 +20,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Removed the OpenAI external model toggle and always display models returned by the API at the top of the model list.
 - Restricted legacy reverse-proxy warnings to Proxy Server URL connections and corrected misleading endpoint and proxy-password notices.
 - Fixed API key manager key codes, masked suffixes, state badges, and action buttons losing readability under light themes, and aligned inline code styling with light themes.
+- Decoupled reasoning templates from Chat Completion connection profiles, fixing active reasoning templates being cleared when switching profiles.
 
 ### Platform
 
 - Added prebuilt native core packages for Android Termux on arm64, arm, and x64.
+- Fixed custom reasoning tag auto-parsing when streaming replies begin with whitespace, prior to chat persistence, and across non-last message swipes.
+- Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 
 ### Themes
 
