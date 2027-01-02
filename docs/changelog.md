@@ -32,6 +32,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 - Reduced redundant DOM writes and broad style recalculation when reopening the User Settings and Backgrounds drawers in long chats.
 - Fixed deleting a character together with its bound lorebook failing with a server error when the characters directory contains plain PNG images without character card metadata.
+- Logged native core activation status on server startup with guidance to install missing prebuilt packages or identify unsupported platforms, and included native core runtime status in admin diagnostics exports.
 
 ### Server Plugins
 

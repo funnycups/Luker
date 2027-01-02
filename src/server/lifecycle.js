@@ -4,6 +4,7 @@ import process from 'node:process';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { maybeLaunchBrowser } from '../browser-launch.js';
+import { formatNativeCoreStartupNotice, getNativeBindingStatus } from '../native/binding.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { serverEvents, EVENT_NAMES } from '../server-events.js';
 import { loadPlugins } from '../plugin-loader.js';
@@ -169,6 +170,7 @@ export function createServerLifecycle({
     const startTrashCleanupSchedulerFn = deps.startTrashCleanupScheduler ?? startTrashCleanupScheduler;
     const startRestoreUploadSessionSweeperFn = deps.startRestoreUploadSessionSweeper ?? startRestoreUploadSessionSweeper;
     const getVersionFn = deps.getVersion ?? getVersion;
+    const getNativeBindingStatusFn = deps.getNativeBindingStatus ?? getNativeBindingStatus;
     const runStartupUpdateCheckFn = deps.runStartupUpdateCheck ?? runStartupUpdateCheck;
     const migrateGroupChatsMetadataFormatFn = deps.migrateGroupChatsMetadataFormat ?? migrateGroupChatsMetadataFormat;
     const checkForNewContentFn = deps.checkForNewContent ?? checkForNewContent;
@@ -277,6 +279,12 @@ export function createServerLifecycle({
             console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
         }
         console.log();
+        const nativeCoreNotice = formatNativeCoreStartupNotice(getNativeBindingStatusFn());
+        if (nativeCoreNotice.level === 'info') {
+            console.info(color.green('[Native Core]'), nativeCoreNotice.message);
+        } else {
+            console.warn(color.yellow('[Native Core]'), nativeCoreNotice.message);
+        }
         if (!HAS_WASM) {
             console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). Local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
         }

@@ -10,8 +10,10 @@ import { stageNativePackage } from '../../scripts/stage-native-packages.mjs';
 import {
     EXPECTED_NATIVE_ABI_VERSION,
     detectLinuxLibc,
+    formatNativeCoreStartupNotice,
     resetNativeBindingCache,
     resolveNativeBinding,
+    resolveNativeBindingWithStatus,
     resolvePlatformPackageName,
 } from '../../src/native/binding.js';
 import { resolveSqliteDriver } from '../../src/storage/engines/sqlite-driver.js';
@@ -78,6 +80,68 @@ describe('native-core compiled addon binding and prebuilt staging', () => {
         expect(() => resolveNativeBinding({
             env: { LUKER_NATIVE_ADDON: path.join(os.tmpdir(), 'missing-luker-native.node') },
         })).toThrow(/Failed to load native addon from LUKER_NATIVE_ADDON=/);
+
+        // Structured status + startup notice formatting across enabled, disabled, missing-package, and unsupported-platform.
+        const enabledStatus = resolveNativeBindingWithStatus({
+            env: { LUKER_NATIVE_ADDON: addonPath },
+        });
+        expect(enabledStatus.status).toBe('enabled');
+        expect(enabledStatus.sourceKind).toBe('addon');
+        const enabledNotice = formatNativeCoreStartupNotice(enabledStatus);
+        expect(enabledNotice.level).toBe('info');
+        expect(enabledNotice.message).toContain(`v${binding.version}`);
+        expect(enabledNotice.message).toContain('custom addon');
+        expect(enabledNotice.message).toContain('sqlite');
+
+        const disabledStatus = resolveNativeBindingWithStatus({
+            env: { LUKER_NATIVE_DISABLE: '1', LUKER_NATIVE_ADDON: addonPath },
+        });
+        expect(disabledStatus.status).toBe('disabled');
+        expect(formatNativeCoreStartupNotice(disabledStatus)).toEqual({
+            level: 'warn',
+            message: expect.stringContaining('LUKER_NATIVE_DISABLE=1'),
+        });
+
+        const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-native-status-'));
+        try {
+            fs.writeFileSync(path.join(emptyRoot, 'package.json'), '{"name":"empty-root"}\n');
+
+            const missingPkgStatus = resolveNativeBindingWithStatus({
+                env: {},
+                rootDir: emptyRoot,
+                platform: 'win32',
+                arch: 'x64',
+            });
+            expect(missingPkgStatus).toMatchObject({
+                binding: null,
+                status: 'missing-package',
+                packageName: '@funnycups/luker-native-win32-x64',
+                target: 'win32-x64',
+            });
+            const missingPkgNotice = formatNativeCoreStartupNotice(missingPkgStatus);
+            expect(missingPkgNotice.level).toBe('warn');
+            expect(missingPkgNotice.message).toContain('@funnycups/luker-native-win32-x64');
+            expect(missingPkgNotice.message).toContain('npm i');
+
+            const unsupportedStatus = resolveNativeBindingWithStatus({
+                env: {},
+                rootDir: emptyRoot,
+                platform: 'freebsd',
+                arch: 'x64',
+            });
+            expect(unsupportedStatus).toMatchObject({
+                binding: null,
+                status: 'unsupported-platform',
+                packageName: null,
+                target: 'freebsd-x64',
+            });
+            const unsupportedNotice = formatNativeCoreStartupNotice(unsupportedStatus);
+            expect(unsupportedNotice.level).toBe('warn');
+            expect(unsupportedNotice.message).toContain('freebsd-x64');
+            expect(unsupportedNotice.message).not.toContain('npm i');
+        } finally {
+            fs.rmSync(emptyRoot, { recursive: true, force: true });
+        }
     });
 
     test('discovers local build addon, staged prebuilt platform package, and throws on corrupt staged binary in real Node', () => {
