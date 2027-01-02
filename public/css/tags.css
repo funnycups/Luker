@@ -50,7 +50,7 @@
     box-sizing: border-box;
     color: var(--SmartThemeBodyColor);
     background-color: var(--black30a);
-    border-color: var(--white50a);
+    border-color: color-mix(in srgb, var(--SmartThemeBodyColor) 26%, transparent);
     padding: 0.1rem 0.2rem;
     font-size: calc(var(--mainFontSize) - 5%);
     display: flex;

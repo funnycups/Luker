@@ -35,8 +35,8 @@
     position: absolute;
     padding: 3px;
     z-index: 9998;
-    background-color: var(--black90a);
-    border: 1px solid var(--black90a);
+    background-color: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 10px;
 }
 

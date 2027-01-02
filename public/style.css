@@ -67,6 +67,10 @@
 
     --interactable-outline-color: var(--white100);
     --interactable-outline-color-faint: var(--white20a);
+    --luker-surface-subtle: var(--lt-fill, color-mix(in srgb, var(--SmartThemeBodyColor) 6%, transparent));
+    --luker-surface-hover: var(--lt-fill-2, color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent));
+    --luker-surface-active: var(--lt-accent-soft, color-mix(in srgb, var(--SmartThemeBodyColor) 16%, transparent));
+    --luker-scrollbar-thumb: color-mix(in srgb, var(--SmartThemeBodyColor) 26%, transparent);
 
     --reasoning-body-color: var(--SmartThemeEmColor);
     --reasoning-em-color: color-mix(in srgb, var(--SmartThemeEmColor) 67%, var(--SmartThemeBlurTintColor) 33%);
@@ -3747,7 +3751,7 @@ input[type=search]:focus::-webkit-search-cancel-button {
     right: 0px;
     top: calc(var(--mainFontSize) + 2px);
     font-size: calc(var(--mainFontSize) * 0.6);
-    color: var(--grey7070a);
+    color: var(--SmartThemeEmColor);
 }
 
 .character_name_block .ch_add_placeholder {
@@ -3813,7 +3817,7 @@ input[type=search]:focus::-webkit-search-cancel-button {
 .bogus_folder_select:hover,
 .character_select:hover,
 .avatar-container:hover {
-    background-color: var(--white30a);
+    background-color: var(--luker-surface-hover);
 }
 
 /* BG MENU */
@@ -4299,7 +4303,7 @@ grammarly-extension {
 }
 
 .responses-auth-segmented .responses-auth-tab.active {
-    background: var(--white30a);
+    background: var(--luker-surface-active);
     border-color: var(--SmartThemeBorderColor);
     font-weight: 600;
 }
@@ -4352,7 +4356,7 @@ grammarly-extension {
 
 .menu_button:not(.disabled):not([disabled]):hover,
 .menu_button:not(.disabled):not([disabled]).active {
-    background-color: var(--white30a);
+    background-color: var(--luker-surface-hover);
 }
 
 #dialogue_del_mes .menu_button {
@@ -5280,7 +5284,7 @@ h5 {
 
 .select_chat_block:hover,
 .swipe_picker_block:hover {
-    background-color: var(--white30a);
+    background-color: var(--luker-surface-hover);
 }
 
 .select_chat_block[highlight],
@@ -7550,7 +7554,7 @@ body:not(.movingUI) .drawer-content.maximized {
     .debug-menu-list { min-width: min(220px, calc(100vw - 16px)); }
     .debug-menu-item { white-space: normal; overflow-wrap: anywhere; }
 }
-.debug-menu-item:hover { background-color: var(--white30a); }
+.debug-menu-item:hover { background-color: var(--luker-surface-hover); }
 .debug-menu-item[hidden] { display: none; }
 .debug-menu-toggle::before { content: '\2713'; display: inline-block; width: 1.1em; visibility: hidden; }
 .debug-menu-toggle[aria-checked="true"]::before { visibility: visible; }
@@ -7583,10 +7587,102 @@ body:not(.movingUI) .drawer-content.maximized {
 
 html[data-theme-luminance="light"] {
     --luker-logo-url: url('/img/logo-light.png');
+    --black30a: var(--lt-field, color-mix(in srgb, var(--SmartThemeBodyColor) 6%, var(--SmartThemeBlurTintColor)));
+    --interactable-outline-color: var(--SmartThemeBodyColor);
+    --interactable-outline-color-faint: color-mix(in srgb, var(--SmartThemeBodyColor) 24%, transparent);
 }
 
 :where(html[data-theme-luminance="light"] :not(pre)) > code:where(:not(.hljs)) {
     background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) .mes_reasoning_header {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) .reasoning_edit_textarea,
+:where(html[data-theme-luminance="light"]) .edit_textarea {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) #user_avatar_block .avatar_upload {
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 10%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) .code-actions {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, var(--SmartThemeBlurTintColor));
+    border-color: var(--SmartThemeBorderColor);
+}
+
+:where(html[data-theme-luminance="light"]) .code-action-btn {
+    color: var(--SmartThemeEmColor);
+}
+
+:where(html[data-theme-luminance="light"]) .code-action-btn:hover,
+:where(html[data-theme-luminance="light"]) .code-action-btn:focus-visible,
+:where(html[data-theme-luminance="light"]) .code-wrap-toggle.is-active {
+    background-color: var(--luker-surface-hover);
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) select option {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 16%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) select option:not(:checked) {
+    background-color: var(--SmartThemeBlurTintColor);
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) select option[disabled]:not(:checked) {
+    color: var(--SmartThemeEmColor);
+}
+
+:where(html[data-theme-luminance="light"]) select optgroup {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 6%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeQuoteColor);
+}
+
+:where(html[data-theme-luminance="light"]) .model-card {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, var(--SmartThemeBlurTintColor));
+    border-color: var(--SmartThemeBorderColor);
+    color: var(--SmartThemeBodyColor);
+}
+
+:where(html[data-theme-luminance="light"]) .model-card:hover {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 10%, var(--SmartThemeBlurTintColor));
+}
+
+:where(html[data-theme-luminance="light"]) .regex-brackets {
+    color: #b45309;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-special {
+    color: #0369a1;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-quantifier {
+    color: #7e22ce;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-operator {
+    color: #be185d;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-flags {
+    color: #15803d;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-delimiter {
+    color: #dc2626;
+}
+
+:where(html[data-theme-luminance="light"]) .regex-highlight {
     color: var(--SmartThemeBodyColor);
 }
 

@@ -209,7 +209,7 @@
 }
 
 .group_select:hover {
-    background-color: var(--white30a);
+    background-color: var(--luker-surface-hover);
 }
 
 .group_select.avatar {
