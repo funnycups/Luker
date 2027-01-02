@@ -6,11 +6,15 @@ import path from 'node:path';
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
 import { makeDevice, makeRemote } from '../_lib/devices.js';
 import { until } from '../_lib/until.js';
+import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../../storage/harness/endpoint-harness.js';
+import { getStorageEngine } from '../../../src/storage/index.js';
+import { writeSqlRecordValue } from '../../../src/sync/materialize.js';
 import { recordLastSync, upsertLanBackend, readRegistry } from '../../../src/sync/state.js';
 import { syncService } from '../../../src/sync/sync-service.js';
 import { commitLocalEdit, runSyncCycle } from '../../../src/sync/pipeline/cycle.js';
 import { createConflictPolicy } from '../../../src/sync/pipeline/conflict-policy.js';
-import { readPendingState } from '../../../src/sync/pipeline/pending-status.js';
+import { applyConflictChoices } from '../../../src/sync/pipeline/local-ops.js';
+import { readConflictBlobBytes, readPendingState } from '../../../src/sync/pipeline/pending-status.js';
 import { CONFLICTS_PATH, NOTICES_PATH, serializeEntries } from '../../../src/sync/pipeline/conflict-records.js';
 import { localConflictSidesPath } from '../../../src/sync/pipeline/local-conflict-sides.js';
 import { blobOidOf, readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
@@ -167,7 +171,19 @@ describe('conflict routes across two devices', () => {
         expect(JSON.stringify(response.body)).not.toContain(B.userRoot);
         await until(async () => A.read(entry.path) === 'reviewed selected bytes' && (await status(A)).conflicts.length === 0 && A.idle() && B.idle());
         expect(B.read(entry.path)).toBe('reviewed selected bytes');
-        expect((await status(B)).conflicts).toEqual([expect.objectContaining({ path: entry.path, backends: [broken] })]);
+        expect((await status(B)).conflicts).toEqual([expect.objectContaining({
+            path: entry.path,
+            backends: [broken],
+            current: oid('reviewed selected bytes'),
+            stale: true,
+            currentVersions: { [broken]: oid('reviewed selected bytes') },
+        })]);
+        const [remaining] = (await status(B)).conflicts;
+        expect(await B.call('POST', '/conflicts/resolve', { body: [reviewedChoice(remaining, 'current')] })).toMatchObject({
+            status: 200,
+            body: { ok: true, results: [{ path: entry.path, backends: [broken], committedBackends: [broken], applied: true }] },
+        });
+        expect((await status(B)).conflicts).toEqual([]);
         expect((await readRegistry({ userRoot: B.userRoot })).backends[id].lastSync.error).toBeNull();
         expect((await readRegistry({ userRoot: B.userRoot })).backends[broken].lastSync.at).toBeNull();
     });
@@ -395,6 +411,21 @@ describe('conflict routes across two devices', () => {
         expect((await B.call('GET', `/conflicts/diff?backendId=${id}&path=worlds%2Fw.json&theirs=${world.theirs}`)).status).toBe(400);
         expect((await B.call('GET', valueRoute(world, '999999'))).status).toBe(404);
         expect((await B.call('GET', `/conflicts/value?backendId=${id}&path=worlds%2Fw.json&ours=${world.ours}&theirs=${world.theirs}&nodeId=0&offset=-1`)).status).toBe(400);
+
+        const liveEdited = JSON.stringify({
+            entries: {
+                0: { uid: 1, displayIndex: 0, comment: 'Alpha', content: 'UNSNAPSHOTTED_LIVE_EDIT', key: ['alpha'] },
+            },
+        }, null, 4);
+        B.write('worlds/w.json', liveEdited);
+        const staleWorld = (await status(B)).conflicts.find(item => item.path === 'worlds/w.json');
+        expect(staleWorld).toMatchObject({ current: oid(liveEdited), stale: true, currentVersions: { [id]: oid(liveEdited) } });
+        const liveBlobRes = await B.request(`${B.baseUrl}/api/sync/v1/blob/${id}/${staleWorld.current}`);
+        expect(liveBlobRes.status).toBe(200);
+        expect(Buffer.from(await liveBlobRes.arrayBuffer()).toString('utf8')).toBe(liveEdited);
+        const sinceConflictDiff = await B.call('GET', `/conflicts/diff?backendId=${encodeURIComponent(id)}&path=worlds%2Fw.json&ours=${staleWorld.current}&theirs=${staleWorld.kept}`);
+        expect(sinceConflictDiff.status).toBe(200);
+        expect(sinceConflictDiff.body).toMatchObject({ kind: 'worldbook', identical: false });
     });
 
     test('a one megabyte value stays out of the tree and pages through the value route', async () => {
@@ -426,5 +457,77 @@ describe('conflict routes across two devices', () => {
         expect(value.body.after.chars).toBe(1_000_000);
         expect(value.body.before.text).toHaveLength(4000);
         expect(value.body.after.text).toHaveLength(4000);
+    });
+});
+
+describe.each(ENDPOINT_HARNESSES)('unsnapshotted live conflict state parity on $name', ({ mode }) => {
+    let harness;
+    beforeEach(async () => {
+        harness = await makeEndpointHarness({ mode, mount: () => {} });
+    });
+    afterEach(async () => {
+        await harness?.cleanup();
+    });
+
+    async function writeWorld(doc) {
+        if (mode === 'fs') {
+            const target = path.join(harness.dirs.worlds, 'Bridge.json');
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, JSON.stringify(doc, null, 4));
+            return;
+        }
+        await getStorageEngine().withTransaction(harness.handle, tx => writeSqlRecordValue(tx, harness.handle, { kind: 'world', name: 'Bridge' }, doc));
+    }
+
+    test('readPendingState, readConflictBlobBytes, and applyConflictChoices track live state without prior snapshot', async () => {
+        const engine = getStorageEngine();
+        await writeWorld({ entries: { 0: { uid: 1, content: 'KEPT_INITIAL' } } });
+        const r1 = {
+            userRoot: harness.dirs.root,
+            handle: harness.handle,
+            directories: harness.dirs,
+            backendId: 'r1',
+            categories: ['worlds'],
+            engine,
+        };
+        let keptOid;
+        await commitLocalEdit(r1, async ({ gitdir, files }) => {
+            keptOid = files.get('worlds/Bridge.json').oid;
+            const theirsOid = await git.writeBlob({ fs: atomicFs, gitdir, blob: Buffer.from(JSON.stringify({ entries: { 0: { uid: 1, content: 'THEIRS' } } }, null, 4)) });
+            const records = {
+                'worlds/Bridge.json': {
+                    kept: keptOid,
+                    ours: keptOid,
+                    theirs: theirsOid,
+                    oursDevice: 'A',
+                    theirsDevice: 'B',
+                    mergeParents: [],
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                },
+            };
+            const next = new Map(files);
+            next.set(CONFLICTS_PATH, { oid: await git.writeBlob({ fs: atomicFs, gitdir, blob: serializeEntries(records) }), mode: '100644' });
+            return { files: next, message: 'seed conflict' };
+        });
+
+        const map = new Map([['r1', r1]]);
+        const clean = await readPendingState(map);
+        expect(clean.conflicts[0]).toMatchObject({ current: keptOid, stale: false });
+
+        const liveDoc = { entries: { 0: { uid: 1, content: 'LIVE_EDITED_WITHOUT_SNAPSHOT' } } };
+        await writeWorld(liveDoc);
+        const liveText = JSON.stringify(liveDoc, null, 4);
+        const liveOid = oid(liveText);
+
+        const dirty = await readPendingState(map);
+        expect(dirty.conflicts[0]).toMatchObject({ current: liveOid, stale: true, currentVersions: { r1: liveOid } });
+
+        const { gitDir } = getShadowPaths({ userRoot: harness.dirs.root, peerId: 'r1' });
+        const blobBytes = await readConflictBlobBytes({ ctx: r1, gitdir: gitDir, oid: liveOid, relPath: 'worlds/Bridge.json' });
+        expect(blobBytes.toString('utf8')).toBe(liveText);
+
+        const resolved = await applyConflictChoices(map, [reviewedChoice(dirty.conflicts[0], 'current')]);
+        expect(resolved).toEqual([{ path: 'worlds/Bridge.json', backends: ['r1'], committedBackends: ['r1'], applied: true }]);
+        expect((await readPendingState(map)).conflicts).toEqual([]);
     });
 });
