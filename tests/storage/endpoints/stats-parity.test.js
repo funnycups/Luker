@@ -32,7 +32,7 @@ describe.each(ENDPOINT_HARNESSES)('stats.recreateStats on $name', ({ mode }) => 
 
         const stats = await getStatsRepo().get(harness.handle);
         expect(stats).toBeTruthy();
-        // The per-character key is sanitize('Alice') === 'Alice'.
+        // The per-character key is the name of the chat directory.
         const ent = stats['Alice'];
         expect(ent).toBeDefined();
         expect(ent.user_msg_count).toBe(2); // c1 has 1 user msg + c2 has 1
