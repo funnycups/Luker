@@ -238,23 +238,20 @@ function wrapCdata(value) {
     return `<![CDATA[${safe}]]>`;
 }
 
-function unwrapCdata(value) {
+// CDATA is literal: decoding entities there would change text the sender did not escape.
+function decodeXmlContent(value) {
     const source = String(value ?? '');
-    if (!source.includes('<![CDATA[')) {
-        return source;
-    }
-
     let output = '';
     let index = 0;
 
     while (index < source.length) {
         const cdataStart = source.indexOf('<![CDATA[', index);
         if (cdataStart === -1) {
-            output += source.slice(index);
+            output += decodeXmlText(source.slice(index));
             break;
         }
 
-        output += source.slice(index, cdataStart);
+        output += decodeXmlText(source.slice(index, cdataStart));
         const cdataEnd = source.indexOf(']]>', cdataStart + 9);
         if (cdataEnd === -1) {
             output += source.slice(cdataStart + 9);
@@ -892,7 +889,7 @@ export function getResponseMessageContent(responseData) {
 
 function parseArgsJsonPayload(payload, functionName) {
     const normalizedName = normalizeToolName(functionName);
-    const rawPayload = decodeXmlText(unwrapCdata(payload)).trim();
+    const rawPayload = decodeXmlContent(payload).trim();
     if (!rawPayload) {
         return {};
     }
@@ -1224,7 +1221,7 @@ export function diagnosePlainTextFunctionCallError(responseData, options = null)
         return `Missing <${ARGS_JSON_TAG}> tag inside <${FUNCTION_CALL_TAG}>.`;
     }
 
-    const rawPayload = decodeXmlText(unwrapCdata(argsJsonBlock.inner)).trim();
+    const rawPayload = decodeXmlContent(argsJsonBlock.inner).trim();
     if (!rawPayload) {
         return `<${ARGS_JSON_TAG}> must contain a JSON object.`;
     }
