@@ -136,11 +136,16 @@ function toOutcome(result) {
     const skipped = Number(result?.skippedCount || 0);
     const rejected = Number(result?.rejectedCount || 0);
     const failed = Number(result?.failedCount || 0);
-    const targetable = result?.preflight?.targetableEntries;
-    // Database backups carry their rows in the engine dump instead of files:
-    // the restore moved data even when no file was written, so it is not empty.
+    const converted = cross?.converted && typeof cross.converted === 'object'
+        ? Object.values(cross.converted).reduce((sum, count) => sum + Number(count || 0), 0)
+        : 0;
+    // Same-mode database backups carry their rows in the engine dump instead of
+    // disk files; cross-mode restores report exact converted record counts so
+    // zero files + zero converted records always surfaces as empty.
     const engineDump = Number(result?.preflight?.engineDumpEntries || 0) > 0;
-    const empty = !engineDump && (targetable !== undefined ? Number(targetable) === 0 : restored === 0);
+    const empty = cross
+        ? (restored === 0 && converted === 0)
+        : (!engineDump && restored === 0);
     return {
         restored,
         skipped,

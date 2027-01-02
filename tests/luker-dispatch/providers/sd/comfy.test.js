@@ -71,7 +71,8 @@ const chunkToStr = (c) => Buffer.from(c.data).toString('utf8');
 
 const PROMPT_ID = 'p-test-1';
 
-function buildStandardFetch({ interruptOnPromptId } = {}) {
+function buildStandardFetch({ interruptOnPromptId, finishedOnOpen = false } = {}) {
+    let finished = finishedOnOpen;
     return jest.fn(async (url) => {
         const u = String(url);
         if (u.endsWith('/prompt')) {
@@ -84,6 +85,11 @@ function buildStandardFetch({ interruptOnPromptId } = {}) {
             return new Response('{}', { status: 200 });
         }
         if (u.includes(`/history/${PROMPT_ID}`)) {
+            if (!finished) {
+                // The check on socket open runs while the job is still executing.
+                finished = true;
+                return new Response('{}', { status: 200 });
+            }
             return new Response(JSON.stringify({
                 [PROMPT_ID]: {
                     status: { status_str: 'success' },
@@ -133,6 +139,16 @@ describe('dispatchSdComfy', () => {
             sizeBytes: 4,
             data: payload.data,
         });
+    });
+
+    test('a job that finished before the WebSocket opened still returns its image', async () => {
+        FakeWebSocket.onNew = (ws) => ws.emit('open');
+        const ctx = fakeCtx({ onFetch: buildStandardFetch({ finishedOnOpen: true }) });
+        await dispatchSdComfy(ctx);
+
+        expect(ctx._emitted.map(e => e.kind)).toEqual(['head', 'chunk', 'end']);
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        expect(FakeWebSocket.instances[0].closed).toBe(true);
     });
 
     test('/interrupt fired on abort mid-generation', async () => {
@@ -222,12 +238,13 @@ describe('dispatchSdComfy', () => {
         await dispatchSdComfy(ctx);
 
         // Fire-and-forget /interrupt is not expected here (no abort fired),
-        // so ctx.fetch calls should be: /prompt, /history/<id>, /view.
+        // so ctx.fetch calls should be: /prompt, /history/<id> on socket open
+        // and again after completion, /view.
         const relevantCalls = ctx.fetch.mock.calls.filter(([u]) => {
             const s = String(u);
             return s.endsWith('/prompt') || s.includes('/history/') || s.includes('/view');
         });
-        expect(relevantCalls.length).toBe(3);
+        expect(relevantCalls.length).toBe(4);
         for (const [, init] of relevantCalls) {
             expect(init).toBeDefined();
             expect(init.signal).toBe(ctx.signal);
@@ -292,6 +309,9 @@ describe('dispatchSdComfy', () => {
                 return new Response(JSON.stringify({ prompt_id: PROMPT_ID }), { status: 200 });
             }
             if (s.includes(`/history/${PROMPT_ID}`)) {
+                if (recorded.filter(r => r.url.includes('/history/')).length === 1) {
+                    return new Response('{}', { status: 200 });
+                }
                 return new Response(JSON.stringify({
                     [PROMPT_ID]: {
                         status: { status_str: 'success' },

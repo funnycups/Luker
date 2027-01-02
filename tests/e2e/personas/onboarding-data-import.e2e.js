@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
+import { dismissStartupOnboardingDialogs } from '../_lib/page.js';
 import { openPersonaPanel } from '../_lib/ui-persona-preset.js';
 import { accountWindow, openAccountTab } from '../_lib/account-window.js';
 
@@ -53,6 +54,7 @@ test.beforeAll(async ({ workerResources, browser }, testInfo) => {
         await welcome.locator('.popup-button-ok').click();
         await expect(welcome).toHaveCount(0);
         await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0);
+        await dismissStartupOnboardingDialogs(page, { expectQuickSetup: true });
 
         await openPersonaPanel(page);
         await page.locator('#persona_description').fill(PERSONA_DESCRIPTION);
@@ -119,18 +121,22 @@ test('finishing onboarding preserves imported API connections, secrets and perso
         await expect(welcome.locator('.onboardingImportDataZipButton')).not.toHaveClass(/disabled/);
         expect(readSettings(destination)).toMatchObject(expectedSettings);
 
+        const reloadedAfterImport = page.waitForEvent('load', { timeout: 60_000 });
         await welcome.locator('.popup-button-ok').click();
+        await reloadedAfterImport;
+        await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
         await expect(welcome).toHaveCount(0);
         // The old onboarding continuation saved the fresh browser defaults
         // over the restored settings when the user dismissed the welcome popup.
         await expect.poll(() => readSettings(destination)).toMatchObject(expectedSettings);
         expect(readSecrets(destination)).toEqual(expectedSecrets);
-        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME);
+        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME, { timeout: 15_000 });
         await openPersonaPanel(page);
         await expect(page.locator('#persona_description')).toHaveValue(PERSONA_DESCRIPTION);
 
         await page.reload();
-        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME);
+        await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
+        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME, { timeout: 15_000 });
         expect(readSettings(destination)).toMatchObject(expectedSettings);
     }
 });
@@ -161,9 +167,12 @@ test('onboarding cannot finish while a data import is pending', async ({ resourc
         release.resolve();
         expect((await imported).ok()).toBe(true);
         await expect(welcome.locator('.onboardingImportDataZipButton')).not.toHaveClass(/disabled/);
+        const reloadedAfterImport = page.waitForEvent('load', { timeout: 60_000 });
         await welcome.locator('.popup-button-ok').click();
+        await reloadedAfterImport;
+        await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
         await expect(welcome).toHaveCount(0);
-        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME);
+        await expect(page.locator('#your_name')).toHaveText(PERSONA_NAME, { timeout: 15_000 });
         expect(readSettings(destination)).toMatchObject(expectedSettings);
     } finally {
         release.resolve();
@@ -192,7 +201,8 @@ test('a rejected archive still allows normal onboarding to save the new persona'
             username: 'Fresh desktop',
         });
         await page.reload();
-        await expect(page.locator('#your_name')).toHaveText('Fresh desktop');
+        await page.waitForFunction(() => performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
+        await expect(page.locator('#your_name')).toHaveText('Fresh desktop', { timeout: 15_000 });
         await expect(onboarding(page)).toHaveCount(0);
     }
 });

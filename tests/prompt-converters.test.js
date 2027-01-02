@@ -1,16 +1,5 @@
-import { describe, test, expect, jest, beforeAll } from '@jest/globals';
-
-jest.unstable_mockModule('../src/util.js', () => ({
-    getConfigValue: jest.fn((_key, defaultValue) => defaultValue),
-    tryParse: (str) => { try { return JSON.parse(str); } catch { return undefined; } },
-}));
-
-/** @type {import('../src/prompt-converters.js')} */
-let mod;
-
-beforeAll(async () => {
-    mod = await import('../src/prompt-converters.js');
-});
+import { describe, test, expect } from '@jest/globals';
+import * as mod from '../src/prompt-converters.js';
 
 function makeNames(charName = '', userName = '', groupNames = []) {
     return {
@@ -3242,7 +3231,7 @@ describe('convertClaudeMessages protocol invariants', () => {
         });
     });
 
-    test('normalizes empty, whitespace, and non-object tool_calls arguments to empty object', () => {
+    test('normalizes empty, whitespace, malformed, and non-object tool_calls arguments to empty object', () => {
         const result = mod.convertClaudeMessages([
             { role: 'user', content: 'run tools' },
             {
@@ -3253,13 +3242,15 @@ describe('convertClaudeMessages protocol invariants', () => {
                     { id: 'tc_ws', type: 'function', function: { name: 'noop_ws', arguments: '   ' } },
                     { id: 'tc_arr', type: 'function', function: { name: 'noop_arr', arguments: '[1,2]' } },
                     { id: 'tc_null', type: 'function', function: { name: 'noop_null', arguments: 'null' } },
+                    { id: 'tc_cut', type: 'function', function: { name: 'noop_cut', arguments: '{"sides": 20' } },
+                    { id: 'tc_bad', type: 'function', function: { name: 'noop_bad', arguments: 'not json' } },
                 ],
             },
             { role: 'tool', tool_call_id: 'tc_empty', content: 'ok' },
         ], '', false, true, names);
 
         const assistantMsg = result.messages.find(m => m.role === 'assistant');
-        expect(assistantMsg.content.map(b => b.input)).toEqual([{}, {}, {}, {}]);
+        expect(assistantMsg.content.map(b => b.input)).toEqual([{}, {}, {}, {}, {}, {}]);
     });
 
     test('converts HTTP(S) URLs, data URIs, and string image_url values in both regular messages and tool_result', () => {

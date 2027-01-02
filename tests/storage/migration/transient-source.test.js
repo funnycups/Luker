@@ -237,6 +237,47 @@ describeLocal('materializeTransientSource — fs', () => {
             await transient.cleanup();
         }
     });
+
+    test('normalizes wrapped data/<handle>/ archive paths onto scratchDirs.root and ignores internal or resource-fork trees', async () => {
+        const zipPath = path.join(dataRoot, 'fs-wrapped.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append(JSON.stringify({ user_name: 'wrapped-user', custom: 'W' }), { name: 'data/default-user/settings.json' });
+            arc.append(
+                JSON.stringify({ user_name: 'wrapped-user' }) + '\n' +
+                JSON.stringify({ name: 'User', mes: 'from wrapped archive', is_user: true }),
+                { name: 'data/default-user/chats/Alice/c1.jsonl' },
+            );
+            arc.append(JSON.stringify({ entries: { '0': { content: 'lore' } } }), { name: 'data/default-user/worlds/W1.json' });
+            arc.append('corrupt-appledouble', { name: '__MACOSX/data/default-user/settings.json' });
+            arc.append(JSON.stringify({ user_name: 'stale-internal' }), { name: 'data/_internal/settings.json' });
+            arc.append('{"display_name":"Global"}', { name: 'data/extensions/third-party/GlobalExt/manifest.json' });
+            arc.finalize();
+        });
+
+        const scratchHandle = makeScratchHandle();
+        const transient = await materializeTransientSource(
+            { engineKind: 'fs', handle: 'default-user' },
+            zipPath,
+            { dataRoot, scratchHandle, scratchCreds: null },
+        );
+        try {
+            const settings = new SettingsRepo({ engine: transient.engine });
+            expect((await settings.get(scratchHandle))?.user_name).toBe('wrapped-user');
+            const chats = new ChatRepo({ engine: transient.engine });
+            const chat = await chats.get(scratchHandle, 'Alice', 'c1');
+            expect(chat?.body[0]?.mes).toBe('from wrapped archive');
+            const worlds = new WorldInfoRepo({ engine: transient.engine });
+            expect(await worlds.get(scratchHandle, 'W1')).toBeTruthy();
+            expect(fs.existsSync(path.join(transient.scratchDirs.root, 'extensions', 'third-party'))).toBe(false);
+        } finally {
+            await transient.cleanup();
+        }
+    });
 });
 
 describeLocal('materializeTransientSource — sqlite', () => {

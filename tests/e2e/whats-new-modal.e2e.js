@@ -93,7 +93,7 @@ test('fresh install stays silent; multi-version upgrade displays changelog, rewr
         expect(versionText).not.toContain('v2.6.0');
         expect(versionText).not.toContain('<span v-pre>');
 
-        const docLink = dialog.locator('.wn-body a[href="https://luker.cups.moe/zh-CN/features/workbench"]');
+        const docLink = dialog.locator('.wn-body a[href="https://luker.cups.moe/zh-CN/advanced/workbench/"]');
         expect(await docLink.count()).toBeGreaterThanOrEqual(1);
         await expect(dialog.locator('a.wn-changelog-link')).toHaveAttribute('href', 'https://luker.cups.moe/zh-CN/changelog');
 

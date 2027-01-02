@@ -20,7 +20,6 @@ describe('connection-manager profile display view model', () => {
             proxy: 'None',
             'stop-strings': '[]',
             'start-reply-with': '',
-            'reasoning-template': 'DeepSeek',
             'function-calling-plain-text': 'false',
             'function-calling-plain-text-error-retry': 'true',
             'function-calling-plain-text-error-retry-max-attempts': '3',
@@ -43,7 +42,6 @@ describe('connection-manager profile display view model', () => {
         ]);
 
         expect(vm.details).toEqual([
-            { key: 'reasoning-template', labelKey: 'Reasoning Template', value: 'DeepSeek' },
             {
                 key: 'custom-exclude-body',
                 labelKey: 'Exclude Body Parameters',
@@ -162,6 +160,7 @@ describe('connection-manager profile display view model', () => {
             'api-url': 'http://127.0.0.1:5001',
             model: 'llama-3',
             preset: 'Default',
+            'reasoning-template': 'DeepSeek',
             'instruct-state': 'true',
             instruct: 'Llama 3 Instruct',
             context: 'Llama 3',
@@ -180,6 +179,7 @@ describe('connection-manager profile display view model', () => {
         ]);
 
         expect(vm.details).toEqual([
+            { key: 'reasoning-template', labelKey: 'Reasoning Template', value: 'DeepSeek' },
             { key: 'instruct', labelKey: 'Instruct Template', value: 'Llama 3 Instruct' },
             { key: 'context', labelKey: 'Context Template', value: 'Llama 3' },
             { key: 'tokenizer', labelKey: 'Tokenizer', value: 'Llama 3' },

@@ -392,6 +392,7 @@ test.describe.serial('#31 — WI custom-order drag handle click and reorder', ()
         // Start dragging beacon-2 toward beacon-0, then cancel with Escape.
         const handle2 = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(2);
         const row0 = page.locator('#world_popup_entries_list .world_entry').nth(0);
+        await handle2.scrollIntoViewIfNeeded();
         const box2 = await handle2.boundingBox();
         const box0 = await row0.boundingBox();
         expect(box2 && box0).toBeTruthy();
@@ -405,11 +406,13 @@ test.describe.serial('#31 — WI custom-order drag handle click and reorder', ()
         await expect(page.locator('.world-info-drop-indicator')).toHaveCount(0);
 
         expect(await readEditorComments(page), 'Escape during drag must preserve original order').toEqual(initialOrder);
+        await expect(page.locator('#WorldInfo')).toHaveClass(/\bopenDrawer\b/);
         await expect(page.locator('#world_popup_entries_list')).toBeVisible();
 
         // Drag beacon-1 down past beacon-2's lower half (mid-viewport, away from edge auto-scroll).
         const handle1 = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(1);
         const row2 = page.locator('#world_popup_entries_list .world_entry').nth(2);
+        await handle1.scrollIntoViewIfNeeded();
         const box1 = await handle1.boundingBox();
         const box2Target = await row2.boundingBox();
         expect(box1 && box2Target).toBeTruthy();
@@ -442,6 +445,7 @@ test.describe.serial('#31 — WI custom-order drag handle click and reorder', ()
         // Drag beacon-1 back up above beacon-0's upper half.
         const movedHandle = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(2);
         const firstRow = page.locator('#world_popup_entries_list .world_entry').nth(0);
+        await movedHandle.scrollIntoViewIfNeeded();
         const movedBox = await movedHandle.boundingBox();
         const firstBox = await firstRow.boundingBox();
         expect(movedBox && firstBox).toBeTruthy();

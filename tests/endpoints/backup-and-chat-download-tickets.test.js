@@ -547,11 +547,17 @@ describe('backup and chat export download tickets', () => {
             const enteredGetItem = new Promise((resolve) => { notifyEnteredGetItem = resolve; });
             let releaseGetItem;
             const getItemGate = new Promise((resolve) => { releaseGetItem = resolve; });
+            let notifyGetItemSettled;
+            const getItemSettled = new Promise((resolve) => { notifyGetItemSettled = resolve; });
             const backupServerClosed = new Promise((resolve) => { onNextServerResponseClosed = resolve; });
             const getItemSpy = jest.spyOn(storage, 'getItem').mockImplementation(async (key) => {
                 notifyEnteredGetItem();
                 await getItemGate;
-                return origGetItem(key);
+                try {
+                    return await origGetItem(key);
+                } finally {
+                    notifyGetItemSettled();
+                }
             });
 
             const backupReq = http.get(
@@ -563,6 +569,7 @@ describe('backup and chat export download tickets', () => {
             backupReq.destroy();
             await backupServerClosed;
             releaseGetItem();
+            await getItemSettled;
             await flushAsync(3);
             getItemSpy.mockRestore();
 
@@ -587,11 +594,17 @@ describe('backup and chat export download tickets', () => {
             const enteredChatGet = new Promise((resolve) => { notifyEnteredChatGet = resolve; });
             let releaseChatGet;
             const chatGetGate = new Promise((resolve) => { releaseChatGet = resolve; });
+            let notifyChatGetSettled;
+            const chatGetSettled = new Promise((resolve) => { notifyChatGetSettled = resolve; });
             const chatServerClosed = new Promise((resolve) => { onNextServerResponseClosed = resolve; });
             const chatGetSpy = jest.spyOn(chatRepo, 'get').mockImplementation(async (...args) => {
                 notifyEnteredChatGet();
                 await chatGetGate;
-                return origChatGet(...args);
+                try {
+                    return await origChatGet(...args);
+                } finally {
+                    notifyChatGetSettled();
+                }
             });
 
             const chatReq = http.get(`${baseUrl}${chatTicket.body.downloadUrl}`);
@@ -600,6 +613,7 @@ describe('backup and chat export download tickets', () => {
             chatReq.destroy();
             await chatServerClosed;
             releaseChatGet();
+            await chatGetSettled;
             await flushAsync(3);
             chatGetSpy.mockRestore();
 

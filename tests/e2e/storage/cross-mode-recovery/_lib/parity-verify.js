@@ -238,8 +238,8 @@ function readFsEngine(dataRoot, handle) {
         }
     }
 
-    // named_docs (themes / movingUI / quickreplies / globalStates)
-    const namedDocDirs = { themes: 'themes', movingUI: 'movingUI', quickReplies: 'quickreplies', globalStates: 'states' };
+    // named_docs (themes / movingUI / QuickReplies / globalStates)
+    const namedDocDirs = { themes: 'themes', movingUI: 'movingUI', quickReplies: 'QuickReplies', globalStates: 'states' };
     for (const [bucket, dirName] of Object.entries(namedDocDirs)) {
         const dir = resolve(userRoot, dirName);
         if (!existsSync(dir)) continue;

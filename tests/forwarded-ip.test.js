@@ -185,13 +185,13 @@ describe('host header parsing and whitelist matching', () => {
             localPort: 8000,
         }), whitelistOpts)).toBe('http://[::1]:8000');
 
-        // Untrusted senders cannot spoof X-Forwarded-Host / X-Forwarded-Proto
+        // Untrusted senders cannot spoof X-Forwarded-Host, while plain HTTP honors X-Forwarded-Proto: https
         expect(getRequestBaseUrl(makeReq({
             remoteAddress: STRANGER,
             host: 'luker.example.com:8443',
             forwardedHost: 'evil.example.com',
             forwardedProto: 'https',
-        }), whitelistOpts)).toBe('http://luker.example.com:8443');
+        }), whitelistOpts)).toBe('https://luker.example.com:8443');
 
         // Trusted multi-hop comma-separated headers take the first hop and validate protocol/suffixes
         const suffixWhitelistOpts = {

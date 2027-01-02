@@ -112,7 +112,7 @@
 
 .streaming-display-btn:hover {
     opacity: 1;
-    background-color: rgba(255, 255, 255, 0.1);
+    background-color: var(--luker-surface-hover);
 }
 
 .streaming-display-btn-close:hover {

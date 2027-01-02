@@ -95,6 +95,11 @@ test.describe.serial('visual server config center', () => {
             await whitelistInput.press('Enter');
             await expect(win.locator('[data-cfg-list="whitelistImportDomains"] .dw-cfg-chip', { hasText: 'chub.ai' })).toBeVisible();
 
+            const yamlCommentsBefore = readFileSync(server.configPath, 'utf8')
+                .split('\n')
+                .filter(line => /^\s*#/.test(line));
+            expect(yamlCommentsBefore.length).toBeGreaterThan(0);
+
             const liveSaveResPromise = page.waitForResponse(
                 res => res.url().includes('/api/users/config/structured/save') && res.request().method() === 'POST',
             );
@@ -104,8 +109,9 @@ test.describe.serial('visual server config center', () => {
             await expect(windowToast(page, 'Settings saved and applied immediately.')).toBeVisible();
 
             const yamlAfterWhitelist = readFileSync(server.configPath, 'utf8');
-            expect(yamlAfterWhitelist).toContain('# Allowed hosts for card downloads');
-            expect(yamlAfterWhitelist).toContain('# Allow secret keys exposure via API');
+            for (const commentLine of yamlCommentsBefore) {
+                expect(yamlAfterWhitelist).toContain(commentLine);
+            }
             expect(yamlAfterWhitelist).toMatch(/-\s*chub\.ai\b/);
 
             const liveState = await fetchStructuredConfig(page);

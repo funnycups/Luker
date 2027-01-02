@@ -3215,7 +3215,15 @@ async function onPersonasRestoreInput(e) {
         return;
     }
 
-    const data = await parseJsonFile(file);
+    let data;
+    try {
+        data = await parseJsonFile(file);
+    } catch (error) {
+        console.error('Failed to parse personas backup file:', error);
+        toastr.error(t`Invalid JSON format`, t`Persona Management`);
+        e.target.value = '';
+        return;
+    }
 
     if (!data) {
         toastr.warning(t`Invalid file selected`, t`Persona Management`);

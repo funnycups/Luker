@@ -175,6 +175,14 @@ export async function setSplitSegmentName(dialog, segIdx, name) {
  */
 export async function submitSplitDialog(page, dialog) {
     const dialogElement = page.locator('dialog.popup[open]').last();
+    const splitResponse = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/chats/split' && res.request().method() === 'POST',
+        { timeout: 30_000 },
+    );
     await dialogElement.locator('.popup-button-ok').click();
     await dialog.waitFor({ state: 'detached' });
+    const res = await splitResponse;
+    if (!res.ok()) {
+        throw new Error(`POST /api/chats/split failed with status ${res.status()}`);
+    }
 }

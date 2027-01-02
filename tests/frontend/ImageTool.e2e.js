@@ -15,6 +15,10 @@ test.describe('Image generation as a function tool', () => {
         }
         await page.waitForFunction(() => window.SillyTavern?.getContext().eventSource.autoFireLastArgs.has('app_ready'));
 
+        await page.locator('#extensions-settings-button > .drawer-toggle').click();
+        await page.locator('#sd_container .inline-drawer-toggle').first().click();
+        await expect(page.locator('#sd_function_tool')).toBeAttached({ timeout: 15_000 });
+
         const result = await page.evaluate(async () => {
             const { extensionSettings, ToolManager } = window.SillyTavern.getContext();
             Object.assign(extensionSettings.sd, { source: 'sdcpp', sdcpp_url: 'http://localhost:1234' });

@@ -227,5 +227,5 @@
 .mlens .ml-scrim, .mlens .ml-bottomnav { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-    .mlens, .mlens * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    .mlens, .mlens *, .mlens *::before, .mlens *::after { animation: none !important; transition: none !important; }
 }

@@ -16,7 +16,7 @@ import {
     markOnboarded,
     writeWorldBook,
 } from '../_lib/fixtures.js';
-import { awaitMainUI, closeRightNavDrawer, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
+import { approveCardAppTrustPopup, awaitMainUI, closeRightNavDrawer, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
 import { deleteSelectedCharacter, importCharacterFile } from '../_lib/ui-character.js';
 import {
     editOrchAgentField,
@@ -281,7 +281,7 @@ test.describe('#35 — CardApp setOrchestratorOverride saves the card preset swi
             await dismissAnyPopup(page);
             await closeRightNavDrawer(page);
             await selectCharacterByName(page, NAME);
-            await dismissAnyPopup(page);
+            await approveCardAppTrustPopup(page);
 
             const avatar = await page.evaluate(() => {
                 const ctx = window.Luker.getContext();
@@ -296,7 +296,7 @@ test.describe('#35 — CardApp setOrchestratorOverride saves the card preset swi
             await enableOrchestratorMode(page, 'loop', { closeAfter: false });
             await expect.poll(() => readOrchAgentField(page, 'loop_agent')).toBe(LOOP_PRESETS.reef_watch.system_prompt);
             await editOrchAgentField(page, 'loop_agent', 'Keep the unsent harbor observations in the margin.');
-            const maxRounds = await getOrchRuntimeLimitInput(page, /Loop max rounds|Loop 最大轮数|Loop 最大輪數/i);
+            const maxRounds = await getOrchRuntimeLimitInput(page, /Loop max rounds|Loop 最大轮次|Loop 最大輪次|Loop 最大轮数|Loop 最大輪數/i);
             await maxRounds.fill('11');
             await maxRounds.press('Tab');
             await expect.poll(async () => (await readCardOrchestrator(page, avatar))?.presetLibraries?.loop?.reef_watch?.max_rounds).toBe(11);

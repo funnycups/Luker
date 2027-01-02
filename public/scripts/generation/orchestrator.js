@@ -2037,7 +2037,7 @@ export function createGenerationOrchestrator(host) {
                     rollbackTakeoverPlaceholder: host.rollbackTakeoverPlaceholder,
                     applyPostGenerationText: host.applyPostGenerationText,
                     resolveAssistantTokenCount: host.resolveAssistantTokenCount,
-                    extractMessageById: host.extractMessageById,
+                    finalizeAssistantMessageCore: host.finalizeAssistantMessageCore,
                     redrawMessageBubble: host.redrawMessageBubble,
                     hideSwipeButtons: host.hideSwipeButtons,
                     showSwipeButtons: host.showSwipeButtons,

@@ -260,6 +260,10 @@
     font-family: var(--lw-mono, monospace);
     font-size: 11px;
     color: var(--lw-faint, #676b74);
+    background: transparent;
+    border: 0;
+    padding: 0;
+    line-height: inherit;
     word-break: break-all;
 }
 

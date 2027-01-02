@@ -3015,8 +3015,8 @@
                                     Base URL
                                 </div>
                                 <div class="toggle-description justifyLeft wide100p">
-                                    <span data-i18n="Leave empty to use the official endpoint. Fill with a compatible server URL to route through it. The API key from the section above is used as-is.">
-                                        Leave empty to use the official endpoint. Fill with a compatible server URL to route through it. The API key from the section above is used as-is.
+                                    <span data-i18n="Leave empty to use the official endpoint. Fill with a compatible server URL to route through it. Uses the provider API key field below.">
+                                        Leave empty to use the official endpoint. Fill with a compatible server URL to route through it. Uses the provider API key field below.
                                     </span>
                                 </div>
                                 <div class="wide100p">
@@ -3072,17 +3072,16 @@
                                         </div>
                                         <div class="wide100p">
                                             <input id="openai_reverse_proxy" type="text" class="text_pole" placeholder="https://api.openai.com/v1" />
-                                            <small class="reverse_proxy_warning">
-                                                <span data-i18n="Doesn't work? Try adding">Doesn't work? Try adding</span> <code>/v1</code> <span data-i18n="at the end!">at the end!</span>
-                                                <span data-i18n="completions note prefix"></span><code>/chat/completions</code> <b data-i18n="suffix will be added automatically.">suffix will be added automatically.</b>
+                                            <small class="reverse_proxy_warning" data-i18n="Enter the endpoint root URL. Provider API paths are appended automatically.">
+                                                Enter the endpoint root URL. Provider API paths are appended automatically.
                                             </small>
                                         </div>
                                         <div class="range-block-title justifyLeft" data-i18n="Proxy Password">
                                             Proxy Password
                                         </div>
                                         <div class="toggle-description justifyLeft">
-                                            <span data-i18n="Will be used as a password for the proxy instead of API key.">
-                                                Will be used as a password for the proxy instead of API key.
+                                            <span data-i18n="Used instead of the API key below only when Proxy Server URL is set. Ignored when using Base URL.">
+                                                Used instead of the API key below only when Proxy Server URL is set. Ignored when using Base URL.
                                             </span>
                                             <br>
                                         </div>
@@ -3093,8 +3092,8 @@
                                     </div>
                                 </div>
                                 <div id="reverse_proxy_conflict_warning" class="reverse_proxy_conflict_warning">
-                                    <b data-i18n="Base URL and a legacy Proxy Server URL are both set. The proxy URL takes precedence and Base URL is ignored.">
-                                        Base URL and a legacy Proxy Server URL are both set. The proxy URL takes precedence and Base URL is ignored.
+                                    <b data-i18n="Base URL and a legacy Proxy Server URL are both set. The proxy URL takes precedence, and Base URL and the API key below are ignored.">
+                                        Base URL and a legacy Proxy Server URL are both set. The proxy URL takes precedence, and Base URL and the API key below are ignored.
                                     </b>
                                 </div>
                             </div>
@@ -3102,16 +3101,12 @@
                         <div id="ReverseProxyWarningMessage" data-source="openai,claude,openrouter,ai21,makersuite,vertexai,mistralai,cohere,perplexity,groq,electronhub,chutes,nanogpt,deepseek,aimlapi,xai,pollinations,moonshot,fireworks,zai,siliconflow,workers_ai,minimax">
                             <div class="reverse_proxy_warning">
                                 <b>
-                                    <div data-i18n="Using a proxy that you're not running yourself is a risk to your data privacy.">
-                                        Using a proxy that you're not running yourself is a risk to your data privacy.
+                                    <div data-i18n="Legacy Proxy Server URL is active. Requests use the Proxy Password above instead of the provider API key below.">
+                                        Legacy Proxy Server URL is active. Requests use the Proxy Password above instead of the provider API key below.
                                     </div>
-                                    <div data-i18n="ANY support requests will be REFUSED if you are using a proxy.">
-                                        ANY support requests will be REFUSED if you are using a proxy.
+                                    <div data-i18n="Only use a proxy server you trust, as it can read your requests and responses.">
+                                        Only use a proxy server you trust, as it can read your requests and responses.
                                     </div>
-                                    <hr>
-                                    <i data-i18n="Do not proceed if you do not agree to this!">
-                                        Do not proceed if you do not agree to this!
-                                    </i>
                                 </b>
                             </div>
                         </div>
@@ -3138,11 +3133,6 @@
                                 <input id="api_key_openai" name="api_key_openai" class="text_pole flex1" value="" type="text" autocomplete="off">
                                 <div title="Manage API keys" data-i18n="[title]Manage API keys" class="menu_button fa-solid fa-key fa-fw manage-api-keys" data-key="api_key_openai"></div>
                             </div>
-                            <div id="ReverseProxyWarningMessage2" class="reverse_proxy_warning">
-                                <b data-i18n="Use Proxy password field instead. This input will be ignored.">
-                                    Use "Proxy password" field instead. This input will be ignored.
-                                </b>
-                            </div>
                             <div data-for="api_key_openai" class="neutral_warning" data-i18n="For privacy reasons, your API key will be hidden after you click 'Connect'.">
                                 For privacy reasons, your API key will be hidden after you click 'Connect'.
                             </div>
@@ -3152,6 +3142,8 @@
                                 <datalist id="model_openai_select_fill"></datalist>
                                 <h4 data-i18n="Available Models">Available Models</h4>
                                 <select id="model_openai_select">
+                                    <optgroup id="openai_external_category" label="From API" data-i18n="[label]From API">
+                                    </optgroup>
                                     <optgroup label="GPT-6">
                                         <option value="gpt-6.1-sol">gpt-6.1-sol</option>
                                         <option value="gpt-6.1-terra">gpt-6.1-terra</option>
@@ -3247,8 +3239,6 @@
                                         <option value="babbage-002">babbage-002 (deprecated)</option>
                                         <option value="davinci-002">davinci-002 (deprecated)</option>
                                     </optgroup>
-                                    <optgroup id="openai_external_category" label="External">
-                                    </optgroup>
                                 </select>
                                 <h4><label for="openai_token_limit_parameter" data-i18n="Output token limit parameter">Output token limit parameter</label></h4>
                                 <select id="openai_token_limit_parameter">
@@ -3259,10 +3249,6 @@
                                 <label for="openai_bypass_status_check" class="checkbox_label">
                                     <input id="openai_bypass_status_check" type="checkbox" />
                                     <span data-i18n="Bypass API status check">Bypass API status check</span>
-                                </label>
-                                <label for="openai_show_external_models" class="checkbox_label">
-                                    <input id="openai_show_external_models" type="checkbox" />
-                                    <span data-i18n="Show External models (provided by API)">Show "External" models (provided by API)</span>
                                 </label>
                                 <div id="openai_chatgpt_plan_hint" class="openai-chatgpt-plan-hint flex-container alignitemscenter">
                                     <small data-i18n="Want to use your ChatGPT subscription?">Want to use your ChatGPT subscription?</small>

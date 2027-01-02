@@ -33,6 +33,7 @@ import { PgEngine } from '../engines/postgres-engine.js';
 import { ENGINE_DUMP_ENTRY, ENGINE_META_ENTRY, SCRATCH_HANDLE_PREFIX } from '../engine-backup-entries.js';
 import { USER_DIRECTORY_TEMPLATE } from '../../constants.js';
 import { hasGitMetadataSegment } from '../../util.js';
+import { createScratchUserRootResolver } from './archive-paths.js';
 import { CrossModeScratchConnectionError } from './cross-mode-errors.js';
 import { RestoreDumpInvalidError } from '../errors.js';
 
@@ -153,9 +154,10 @@ async function removeScratchDir(scratchRoot) {
 async function buildFsTransient({ scratchRoot, scratchHandle, zipPath }) {
     const scratchDirs = buildScratchDirs(scratchRoot);
     ensureScratchDirs(scratchDirs);
-    // Extract everything except the engine sentinels (fs source ZIPs don't
-    // carry them anyway, but be defensive against malformed ZIPs).
-    await extractZipTreeToScratch(zipPath, scratchRoot);
+    // Extract canonical user-root entries except engine sentinels so wrapped
+    // archive layouts (e.g. `data/<handle>/...` or `<handle>/...`) normalize
+    // onto `scratchDirs.root` before `FsEngine` reads them.
+    await extractZipTreeToScratch(zipPath, scratchDirs);
 
     const engine = new FsEngine({
         directoriesByHandle: (h) => {
@@ -190,7 +192,7 @@ async function buildFsTransient({ scratchRoot, scratchHandle, zipPath }) {
 async function buildSqliteTransient({ scratchRoot, scratchHandle, zipPath }) {
     const scratchDirs = buildScratchDirs(scratchRoot);
     ensureScratchDirs(scratchDirs);
-    await extractZipTreeToScratch(zipPath, scratchRoot);
+    await extractZipTreeToScratch(zipPath, scratchDirs);
     // The .sqlite file is the engine's home — write it AT scratchRoot
     // (sqlite-engine looks for luker-storage.sqlite under dirs.root).
     const dumpDest = path.join(scratchRoot, 'luker-storage.sqlite');
@@ -239,7 +241,7 @@ async function buildMysqlTransient({ scratchRoot, scratchHandle, zipPath, scratc
     }
     const scratchDirs = buildScratchDirs(scratchRoot);
     ensureScratchDirs(scratchDirs);
-    await extractZipTreeToScratch(zipPath, scratchRoot);
+    await extractZipTreeToScratch(zipPath, scratchDirs);
 
     const engine = new MysqlEngine({
         url: scratchCreds.mysqlUrl,
@@ -298,7 +300,7 @@ async function buildPgTransient({ scratchRoot, scratchHandle, zipPath, scratchCr
     }
     const scratchDirs = buildScratchDirs(scratchRoot);
     ensureScratchDirs(scratchDirs);
-    await extractZipTreeToScratch(zipPath, scratchRoot);
+    await extractZipTreeToScratch(zipPath, scratchDirs);
 
     const engine = new PgEngine({
         url: scratchCreds.postgresUrl,
@@ -352,12 +354,12 @@ async function buildPgTransient({ scratchRoot, scratchHandle, zipPath, scratchCr
 // --------------------------------------------------------------------------
 
 /**
- * Walk the ZIP and extract every entry whose name is NOT one of the engine
- * sentinels (_engine_meta.json, _engine_dump.bin) and NOT manifest.json into
- * `scratchRoot`. Directory entries auto-create. Path-traversal entries
- * (containing `..` or absolute) are rejected.
+ * Walk the ZIP and extract every canonical user-root file entry (excluding
+ * engine sentinels, `manifest.json`, symlinks, `.git` metadata, and global
+ * extension trees) into its normalized path under `scratchDirs.root`.
  */
-function extractZipTreeToScratch(zipPath, scratchRoot) {
+function extractZipTreeToScratch(zipPath, scratchDirs) {
+    const resolveScratchPath = createScratchUserRootResolver(scratchDirs);
     return new Promise((resolve, reject) => {
         yauzl.open(zipPath, { lazyEntries: true, decodeStrings: true }, (openErr, zipfile) => {
             if (openErr) return reject(openErr);
@@ -386,15 +388,11 @@ function extractZipTreeToScratch(zipPath, scratchRoot) {
                         return;
                     }
                     if (name.endsWith('/')) {
-                        // Directory entry — create and move on.
-                        const dir = safeJoin(scratchRoot, name);
-                        if (dir) await fsPromises.mkdir(dir, { recursive: true });
                         zipfile.readEntry();
                         return;
                     }
-                    const target = safeJoin(scratchRoot, name);
+                    const target = resolveScratchPath(name);
                     if (!target) {
-                        // Path traversal attempt — skip.
                         zipfile.readEntry();
                         return;
                     }
@@ -403,6 +401,10 @@ function extractZipTreeToScratch(zipPath, scratchRoot) {
                         if (streamErr) return finish(streamErr);
                         try {
                             await pipeline(readStream, fs.createWriteStream(target, { mode: 0o644 }));
+                            const lastModDate = typeof entry.getLastModDate === 'function' ? entry.getLastModDate() : null;
+                            if (lastModDate instanceof Date && Number.isFinite(lastModDate.getTime())) {
+                                await fsPromises.utimes(target, lastModDate, lastModDate).catch(() => {});
+                            }
                             zipfile.readEntry();
                         } catch (writeErr) {
                             if (!readStream.destroyed) {
@@ -500,19 +502,4 @@ async function extractEngineDumpToFile(zipPath, destPath) {
         closeZip();
         throw err;
     }
-}
-
-/**
- * Resolve `entryName` (relative path with forward slashes) against
- * `scratchRoot`, refusing absolute or traversing paths.
- */
-function safeJoin(scratchRoot, entryName) {
-    if (typeof entryName !== 'string' || entryName.length === 0) return null;
-    if (entryName.startsWith('/') || entryName.includes('\0') || hasGitMetadataSegment(entryName)) return null;
-    const normalized = path.normalize(entryName).replace(/^([./\\])+/, '');
-    if (!normalized || normalized.startsWith('..') || normalized.includes(`..${path.sep}`) || hasGitMetadataSegment(normalized)) return null;
-    const target = path.resolve(scratchRoot, normalized);
-    const root = path.resolve(scratchRoot);
-    if (target !== root && !target.startsWith(root + path.sep)) return null;
-    return target;
 }

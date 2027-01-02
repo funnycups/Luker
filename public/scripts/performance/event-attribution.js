@@ -48,10 +48,13 @@ function pruneOlderThan(items, cutoff) {
  * Creates a Layer-1 EventEmitter attribution tracker that records slow
  * synchronous listeners and keeps a sliding window of tracked business events.
  *
- * @param {{ now?: () => number, onAlert?: (alert: object) => void }} [options]
+ * @param {{ now?: () => number, getAlertEligibleSince?: () => number, onAlert?: (alert: object) => void }} [options]
  */
 export function createEventAttributionTracker(options = {}) {
     const now = typeof options.now === 'function' ? options.now : defaultNow;
+    const getAlertEligibleSince = typeof options.getAlertEligibleSince === 'function'
+        ? options.getAlertEligibleSince
+        : null;
     const onAlert = typeof options.onAlert === 'function' ? options.onAlert : null;
 
     /** @type {Map<string, { event: string, pluginId: string, listenerName: string, source: string, hits: number, peakSyncMs: number, totalSyncMs: number, peakTotalMs: number, lastAt: string }>} */
@@ -131,25 +134,42 @@ export function createEventAttributionTracker(options = {}) {
             aggregateHits.set(aggregateKey, hits);
         }
         pruneOlderThan(hits, currentNow - PERF_THRESHOLDS.EVENT_AGGREGATE_WINDOW_MS);
-        hits.push({ at: currentNow, syncMs: selfSyncMs });
+        const hitStart = currentNow - selfSyncMs;
+        hits.push({ at: currentNow, startAt: hitStart, syncMs: selfSyncMs });
+
+        if (!onAlert) {
+            return;
+        }
+
+        const eligibleSince = getAlertEligibleSince ? getAlertEligibleSince() : 0;
+        const postGraceActive = Number.isFinite(eligibleSince) && currentNow >= eligibleSince;
+        if (postGraceActive && hitStart < eligibleSince) {
+            return;
+        }
 
         let aggregateSyncMs = 0;
+        let eligibleHitCount = 0;
         for (let i = 0; i < hits.length; i += 1) {
-            aggregateSyncMs += hits[i].syncMs;
+            const candidate = hits[i];
+            if (postGraceActive && (candidate.startAt ?? candidate.at) < eligibleSince) {
+                continue;
+            }
+            aggregateSyncMs += candidate.syncMs;
+            eligibleHitCount += 1;
         }
 
         const singleHitTriggered = selfSyncMs >= PERF_THRESHOLDS.EVENT_SYNC_ALERT_MS;
-        const aggregateTriggered = hits.length >= PERF_THRESHOLDS.EVENT_AGGREGATE_MIN_HITS
+        const aggregateTriggered = eligibleHitCount >= PERF_THRESHOLDS.EVENT_AGGREGATE_MIN_HITS
             && aggregateSyncMs >= PERF_THRESHOLDS.EVENT_AGGREGATE_ALERT_MS;
 
-        if ((singleHitTriggered || aggregateTriggered) && onAlert) {
+        if (singleHitTriggered || aggregateTriggered) {
             const label = pluginId || listenerName || source || 'unknown';
             const suspectKey = `${eventName}|${label}`;
             const triggerRule = singleHitTriggered ? 'single_hit' : 'sliding_window';
             const listenerLabel = listenerName || 'anonymous';
             const syncMsRounded = Math.round(selfSyncMs);
             const aggMsRounded = Math.round(aggregateSyncMs);
-            const hitCount = hits.length;
+            const hitCount = eligibleHitCount;
             const windowSec = Math.round(PERF_THRESHOLDS.EVENT_AGGREGATE_WINDOW_MS / 1000);
             const summary = singleHitTriggered
                 ? t`Listener ${listenerLabel} (${label}) blocked event ${eventName} synchronously for ${syncMsRounded} ms`
@@ -165,9 +185,10 @@ export function createEventAttributionTracker(options = {}) {
                 source,
                 syncMs: selfSyncMs,
                 totalMs,
-                hits: hits.length,
+                hits: hitCount,
                 aggregateSyncMs,
                 summary,
+                startAt: hitStart,
                 at: currentNow,
             });
         }

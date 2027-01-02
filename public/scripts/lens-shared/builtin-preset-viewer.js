@@ -43,9 +43,14 @@ function resolveViewerTheme(win = globalThis.window) {
     if (prefs.theme === 'light' || prefs.theme === 'dark') {
         return prefs.theme;
     }
-    const docTheme = win?.document?.documentElement?.dataset?.theme ?? globalThis.document?.documentElement?.dataset?.theme;
+    const rootDataset = win?.document?.documentElement?.dataset ?? globalThis.document?.documentElement?.dataset;
+    const docTheme = rootDataset?.theme;
     if (docTheme === 'light' || docTheme === 'dark') {
         return docTheme;
+    }
+    const rootLum = String(rootDataset?.themeLuminance || '').trim().toLowerCase();
+    if (rootLum === 'light' || rootLum === 'dark') {
+        return rootLum;
     }
     const matchMedia = win?.matchMedia ?? globalThis.matchMedia;
     return matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';

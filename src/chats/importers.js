@@ -64,11 +64,13 @@ function importCAIChat(userName, characterName, jsonData) {
     });
 }
 
-function importKoboldLiteChat(_userName, _characterName, data) {
+function importKoboldLiteChat(defaultUserName, defaultCharacterName, data) {
     const inputToken = '{{[INPUT]}}';
     const outputToken = '{{[OUTPUT]}}';
-    const userName = String(data.savedsettings?.chatname);
-    const characterName = String(data.savedsettings?.chatopponent).split('||$||')[0];
+    const savedUser = String(data.savedsettings?.chatname ?? '');
+    const userName = savedUser.trim() ? savedUser : defaultUserName;
+    const savedCharacter = String(data.savedsettings?.chatopponent ?? '').split('||$||')[0];
+    const characterName = savedCharacter.trim() ? savedCharacter : defaultCharacterName;
 
     function processKoboldMessage(msg) {
         const raw = String(msg ?? '');
@@ -111,12 +113,12 @@ function flattenChubLineData(lineData) {
         return lineData;
     }
 
-    if (lineData.mes && _.isObjectLike(lineData.mes) && lineData.mes.message) {
+    if (_.isObjectLike(lineData.mes) && typeof lineData.mes.message === 'string') {
         lineData.mes = lineData.mes.message;
     }
 
     if (Array.isArray(lineData.swipes)) {
-        lineData.swipes = lineData.swipes.map(swipe => (swipe?.message ? swipe.message : swipe));
+        lineData.swipes = lineData.swipes.map(swipe => (typeof swipe?.message === 'string' ? swipe.message : swipe));
     }
 
     return lineData;
@@ -206,7 +208,7 @@ export function removeInjectFilters(data) {
 }
 
 /**
- * Parses a character JSONL import, validating the header shape and flattening
+ * Parses a character JSONL import, preserving headerless messages and flattening
  * nested Chub `mes` / `swipes` payloads.
  * @param {string} userName
  * @param {string} characterName
@@ -225,12 +227,20 @@ export function parseCharacterJsonlImport(userName, characterName, rawText) {
     }
 
     if (!(parsedHeader.user_name !== undefined
+        || parsedHeader.character_name !== undefined
         || parsedHeader.name !== undefined
         || parsedHeader.chat_metadata !== undefined)) {
         throw new ChatValidationError('invalid_jsonl_format', 400);
     }
 
     const flattened = parsedAll.map(flattenChubLineData);
+    // A legacy header can have a name, but it does not carry a message.
+    if (typeof flattened[0].mes === 'string'
+        && !Object.hasOwn(parsedHeader, 'chat_metadata')
+        && !Object.hasOwn(parsedHeader, 'user_name')
+        && !Object.hasOwn(parsedHeader, 'character_name')) {
+        return { header: createChatHeader({}), body: flattened };
+    }
     return {
         header: flattened[0],
         body: flattened.slice(1),

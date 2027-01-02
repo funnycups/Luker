@@ -8,6 +8,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
 import {
+    approveCardAppTrustPopup,
     awaitMainUI,
     lukerSelectTrigger,
     openExtensionsDrawer,
@@ -130,9 +131,12 @@ export function init(ctx) {
         }),
     ));
 
-    const openArchivist = async () => {
+    const openArchivist = async ({ approveTrust = false } = {}) => {
         await openCharacterList(page);
         await page.locator('#rm_print_characters_block .character_select', { hasText: characterName }).click();
+        if (approveTrust) {
+            await approveCardAppTrustPopup(page);
+        }
         const drawer = page.locator('#rightNavDrawerIcon');
         if (await drawer.evaluate(element => element.classList.contains('openIcon'))) {
             await drawer.click();
@@ -146,7 +150,7 @@ export function init(ctx) {
     await page.locator('#character_import_button').click();
     await (await chooser).setFiles(cardPath);
     await expect(page.locator('#rm_print_characters_block .character_select', { hasText: characterName })).toBeVisible();
-    await openArchivist();
+    await openArchivist({ approveTrust: true });
 
     await page.getByRole('button', { name: 'Save ledger preset', exact: true }).click();
     await expect(page.locator('#ledger-preset-save')).toHaveText(JSON.stringify({ ok: true, name: presetName }));
@@ -236,6 +240,10 @@ test.describe.serial('character field cache and V2 normalization', () => {
 
     test('loads a complete character from source fields and runtime meta', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
+
+        const requests = [];
+        page.on('request', request => requests.push(new URL(request.url())));
+
         await importCharacterFile(page, { filePath: pngPath, expectedName: NAME });
 
         const cdp = await page.context().newCDPSession(page);
@@ -257,9 +265,6 @@ test.describe.serial('character field cache and V2 normalization', () => {
                 fromDiskCache: event.response.fromDiskCache,
             });
         });
-
-        const requests = [];
-        page.on('request', request => requests.push(new URL(request.url())));
 
         const selecting = selectCharacterByName(page, NAME);
         const lorePrompt = page.getByRole('dialog').filter({ hasText: 'This character has an embedded World/Lorebook.' });
@@ -559,7 +564,7 @@ test('loads world books and quick replies through domain resources', async ({ pa
     await expect(page.locator('#qr--set')).toHaveValue(QR_SET);
 
     const savedSet = JSON.parse(readFileSync(
-        join(server.dataRoot, 'default-user', 'quickreplies', `${QR_SET}.json`), 'utf8'));
+        join(server.dataRoot, 'default-user', 'QuickReplies', `${QR_SET}.json`), 'utf8'));
     expect(savedSet.qrList).toHaveLength(1);
 
     const requests = [];
@@ -828,7 +833,7 @@ test.describe.serial('settings field cache and lazy template hydration', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. Character, chat, and preset state GET cache & overlapping-write abort
+// 6. Character, chat, and preset state GET cache & overlapping-write invalidation retry
 // ---------------------------------------------------------------------------
 test('restores character and chat state through cached GET resources', async ({ page, resources }) => {
     const NAME = 'State Reader';
@@ -944,6 +949,7 @@ export async function init(ctx) {
     await importCharacterFile(page, { filePath: pngPath, expectedName: NAME });
     await selectCharacterByName(page, NAME);
     await page.waitForFunction(() => window.Luker.getContext().chat.length > 0);
+    await approveCardAppTrustPopup(page);
 
     const output = page.locator('#resource-state-result');
     await page.getByRole('button', { name: 'Read reader state', exact: true }).click();
@@ -997,7 +1003,14 @@ export async function init(ctx) {
             held.set(`${new URL(event.request.url).pathname}:${new URL(event.request.url).searchParams.get('namespace')}`, event);
         } else {
             cdp.send('Fetch.continueResponse', { requestId: event.requestId })
-                .catch(error => interceptionErrors.push(error.message));
+                .catch(error => {
+                    // Mutations with pre-write and post-write invalidation can abort an
+                    // intermediate `overlap` retry between `Fetch.requestPaused` and `continueResponse`.
+                    if (!event.request.url.includes('namespace=unaffected') && /Invalid InterceptionId/i.test(String(error?.message || error))) {
+                        return;
+                    }
+                    interceptionErrors.push(error.message);
+                });
         }
     };
     cdp.on('Fetch.requestPaused', onPaused);
@@ -1007,6 +1020,8 @@ export async function init(ctx) {
             { urlPattern: '*/api/*/state/get?*namespace=unaffected', requestStage: 'Response' },
         ],
     });
+    const fresh = page.locator('#resource-state-fresh');
+    const pending = page.locator('#resource-state-pending');
     try {
         await page.getByRole('button', { name: 'Start overlapping reads', exact: true }).click();
         await page.getByRole('button', { name: 'Read unaffected state', exact: true }).click();
@@ -1025,27 +1040,23 @@ export async function init(ctx) {
         const mutation = page.locator('#resource-state-mutation');
         await expect(mutation).toContainText('character');
         for (const result of Object.values(JSON.parse(await mutation.textContent()))) expect(result.ok).toBe(true);
+        await expect(pending).toContainText('character');
         await expect(page.locator('#resource-state-unaffected')).toHaveText('reading');
         await page.getByRole('button', { name: 'Read changed state', exact: true }).click();
+        await expect(fresh).toContainText('character');
+        await expect(page.locator('#resource-state-unaffected')).toHaveText('reading');
     } finally {
         await cdp.send('Fetch.disable');
         cdp.off('Fetch.requestPaused', onPaused);
         await cdp.detach();
     }
-    const fresh = page.locator('#resource-state-fresh');
-    await expect(fresh).toContainText('character');
     const changed = {
         character: { ok: true, state: { revision: 'new' } },
         chat: { ok: true, state: null },
         preset: { ok: true, state: null },
     };
     expect(JSON.parse(await fresh.textContent())).toEqual(changed);
-    const pending = page.locator('#resource-state-pending');
-    await expect(pending).toContainText('character');
-    for (const result of Object.values(JSON.parse(await pending.textContent()))) {
-        expect(result.ok).toBe(false);
-        expect(result.hint).toMatch(/abort/i);
-    }
+    expect(JSON.parse(await pending.textContent())).toEqual(changed);
     const unaffected = page.locator('#resource-state-unaffected');
     await expect(unaffected).toContainText('retained');
     expect(JSON.parse(await unaffected.textContent())).toEqual({ ok: true, state: { retained: true } });

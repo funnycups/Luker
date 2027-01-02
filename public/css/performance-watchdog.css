@@ -1,10 +1,32 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 
 .perf-watchdog-popup {
+    --pw-card-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8eaed) 5%, var(--SmartThemeBlurTintColor, #242425));
+    --pw-warn-bg: #463a22;
+    --pw-warn-fg: #ffd580;
+    --pw-warn-border: #8a6d33;
+    --pw-danger-bg: #4b2626;
+    --pw-danger-fg: #ffb3b3;
+    --pw-danger-text: #ffd6d6;
+    --pw-danger-border: #9e4747;
+    --pw-pre-bg: #16181b;
+    --pw-pre-fg: #e6e8ec;
     max-width: min(640px, 94vw);
     width: 100%;
     background-color: var(--SmartThemeBlurTintColor, #242425);
     color: var(--SmartThemeBodyColor, #e8eaed);
+}
+
+html[data-theme-luminance="light"] .perf-watchdog-popup {
+    --pw-warn-bg: #fef3c7;
+    --pw-warn-fg: #92400e;
+    --pw-warn-border: #d97706;
+    --pw-danger-bg: #fee2e2;
+    --pw-danger-fg: #991b1b;
+    --pw-danger-text: #991b1b;
+    --pw-danger-border: #dc2626;
+    --pw-pre-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #1e293b) 6%, var(--SmartThemeBlurTintColor, #ffffff));
+    --pw-pre-fg: var(--SmartThemeBodyColor, #1e293b);
 }
 
 .perf-watchdog-popup.is-sampling .popup-controls {
@@ -41,17 +63,17 @@
     border-radius: 999px;
     font-size: 0.78em;
     font-weight: 600;
-    background-color: #463a22;
-    color: #ffd580;
-    border: 1px solid #8a6d33;
+    background-color: var(--pw-warn-bg);
+    color: var(--pw-warn-fg);
+    border: 1px solid var(--pw-warn-border);
     white-space: nowrap;
 }
 
 .perf-watchdog-dialog__badge--renderer_recovered,
 .perf-watchdog-dialog__badge--memory_pressure {
-    background-color: #4b2626;
-    color: #ffb3b3;
-    border-color: #9e4747;
+    background-color: var(--pw-danger-bg);
+    color: var(--pw-danger-fg);
+    border-color: var(--pw-danger-border);
 }
 
 .perf-watchdog-dialog__summary {
@@ -61,7 +83,7 @@
 }
 
 .perf-watchdog-dialog__clues {
-    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    background-color: var(--pw-card-bg);
     color: var(--SmartThemeBodyColor, #e8eaed);
     border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
     border-radius: 8px;
@@ -106,7 +128,7 @@
 }
 
 .perf-watchdog-dialog__details {
-    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    background-color: var(--pw-card-bg);
     color: var(--SmartThemeBodyColor, #e8eaed);
     border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
     border-radius: 8px;
@@ -124,8 +146,8 @@
     margin: 8px 0 0;
     padding: 10px;
     border-radius: 6px;
-    background-color: #16181b;
-    color: #e6e8ec;
+    background-color: var(--pw-pre-bg);
+    color: var(--pw-pre-fg);
     border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
     font-size: 0.82em;
     line-height: 1.45;
@@ -145,7 +167,7 @@
     flex-wrap: wrap;
     padding: 10px 12px;
     border-radius: 8px;
-    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    background-color: var(--pw-card-bg);
     color: var(--SmartThemeBodyColor, #e8eaed);
     border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
 }
@@ -162,9 +184,9 @@
 .perf-watchdog-dialog__error {
     padding: 8px 12px;
     border-radius: 8px;
-    background-color: #4b2626;
-    color: #ffd6d6;
-    border: 1px solid #9e4747;
+    background-color: var(--pw-danger-bg);
+    color: var(--pw-danger-text);
+    border: 1px solid var(--pw-danger-border);
     overflow-wrap: anywhere;
 }
 

@@ -2,6 +2,9 @@
 
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
     hasHeader,
     isLoopbackUrl,
@@ -14,6 +17,47 @@ import {
 const FETCH_REDIRECT_LIMIT = 20;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const PROXY_AUTH_HINT = ' If this Luker server is behind an authenticating reverse proxy or login gate, pass the required proxy headers via --header / LUKER_HEADERS.';
+
+function isHtmlResponse(contentType, rawText) {
+    if (/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(String(contentType || ''))) {
+        return true;
+    }
+    const trimmed = String(rawText || '').replace(/^\uFEFF/, '').trimStart();
+    return /^(?:<!doctype\s+html\b|<html\b)/i.test(trimmed);
+}
+
+function saveHtmlErrorBody(rawText, { status = 0, errorDumpDir = '' } = {}) {
+    const text = String(rawText || '');
+    if (!text) return null;
+    const bytes = Buffer.byteLength(text, 'utf8');
+    const dir = errorDumpDir ? path.resolve(errorDumpDir) : path.join(os.tmpdir(), 'luker-cli-errors');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `http-${Number.isInteger(status) ? status : 0}-${stamp}-${crypto.randomBytes(4).toString('hex')}.html`;
+    const filePath = path.join(dir, filename);
+    try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(filePath, text, { encoding: 'utf8', mode: 0o600 });
+        try {
+            fs.chmodSync(filePath, 0o600);
+        } catch {
+            // Non-POSIX filesystems may ignore chmod
+        }
+        return { path: filePath, bytes, saveError: null };
+    } catch (err) {
+        return { path: null, bytes, saveError: err?.message || String(err) };
+    }
+}
+
+function formatSavedHtmlNote(saved) {
+    if (!saved) return '';
+    if (saved.path) {
+        return ` (raw HTML saved to ${saved.path}, ${saved.bytes} bytes)`;
+    }
+    if (saved.saveError) {
+        return ` (raw HTML ${saved.bytes} bytes; failed to save to temp dir: ${saved.saveError})`;
+    }
+    return '';
+}
 
 function shellSingleQuote(value) {
     return `'${String(value).replace(/'/g, '\'\\\'\'')}'`;
@@ -80,15 +124,16 @@ export async function resolveAppCaptureImage(client, captureResult, { signal = n
 export class LukerCliHttpError extends Error {
     /**
      * @param {string} message
-     * @param {{ status?: number, code?: string, payload?: any, url?: string }} [meta]
+     * @param {{ status?: number, code?: string, payload?: any, url?: string, rawBodyPath?: string }} [meta]
      */
-    constructor(message, { status = 0, code = '', payload = null, url = '' } = {}) {
+    constructor(message, { status = 0, code = '', payload = null, url = '', rawBodyPath = '' } = {}) {
         super(message);
         this.name = 'LukerCliHttpError';
         this.status = status;
         this.code = code;
         this.payload = payload;
         this.url = url;
+        this.rawBodyPath = rawBodyPath;
     }
 }
 
@@ -147,6 +192,7 @@ function mergeCookieHeader(existingCookie, incomingHeader) {
  *   tabId?: string | null,
  *   fetchFn?: typeof fetch,
  *   onServerVersion?: ((version: string) => void) | null,
+ *   errorDumpDir?: string,
  * }} options
  */
 export function createLukerClient({
@@ -158,6 +204,7 @@ export function createLukerClient({
     tabId = null,
     fetchFn = globalThis.fetch,
     onServerVersion = null,
+    errorDumpDir = '',
 } = {}) {
     const baseUrl = normalizeBaseUrl(url);
     const baseOrigin = new URL(baseUrl).origin;
@@ -346,27 +393,38 @@ export function createLukerClient({
         };
     }
 
-    function buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta = {}) {
+    function captureHtmlErrorBody(contentType, rawText, status) {
+        if (!rawText || !isHtmlResponse(contentType, rawText)) {
+            return null;
+        }
+        return saveHtmlErrorBody(rawText, { status, errorDumpDir });
+    }
+
+    function buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta = {}, savedHtml = null) {
         const gate = detectProxyLoginGate(res, redirectMeta);
         const redirectPart = gate.redirectedUrl ? `, redirected to ${formatSafeRedirectTarget(gate.redirectedUrl)}` : '';
         const ctPart = contentType || 'non-JSON response';
-        const looksLikeProxyGate = gate.matched || gate.isHtml;
+        const looksLikeProxyGate = gate.matched || gate.isHtml || Boolean(savedHtml);
         const hint = looksLikeProxyGate ? PROXY_AUTH_HINT : '';
+        const savedNote = formatSavedHtmlNote(savedHtml);
         return {
             code: looksLikeProxyGate ? 'proxy_auth_required' : 'invalid_json_response',
-            message: `Expected JSON from ${fullUrl} (${contextLabel}), but received ${ctPart} (HTTP ${res.status}${redirectPart}).${hint}`,
+            message: `Expected JSON from ${fullUrl} (${contextLabel}), but received ${ctPart} (HTTP ${res.status}${redirectPart})${savedNote}.${hint}`,
         };
     }
 
-    function assertNotProxyLoginGate(res, fullUrl, contextLabel, redirectMeta = {}) {
+    async function assertNotProxyLoginGate(res, fullUrl, contextLabel, redirectMeta = {}) {
         const gate = detectProxyLoginGate(res, redirectMeta);
         if (!gate.matched) return;
         const contentType = String(res.headers?.get?.('content-type') || '');
-        const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta);
+        const rawText = await res.text().catch(() => '');
+        const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+        const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta, savedHtml);
         throw new LukerCliHttpError(message, {
             status: res.status || 401,
             code,
             url: gate.redirectedUrl ? formatSafeRedirectTarget(gate.redirectedUrl) : fullUrl,
+            rawBodyPath: savedHtml?.path || '',
         });
     }
 
@@ -374,15 +432,19 @@ export function createLukerClient({
         const gate = detectProxyLoginGate(res, redirectMeta);
         const isProxyStatusHtml = (res.status === 401 || res.status === 403) && gate.isHtml;
         if (!gate.matched && !isProxyStatusHtml) return;
-        await res.body?.cancel?.().catch(() => {});
-        const contentType = String(res.headers?.get?.('content-type') || '') || 'non-JSON response';
+        const contentType = String(res.headers?.get?.('content-type') || '');
+        const rawText = await res.text().catch(() => '');
+        const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+        const ctPart = contentType || 'non-JSON response';
         const redirectPart = gate.redirectedUrl ? `, redirected to ${formatSafeRedirectTarget(gate.redirectedUrl)}` : '';
+        const savedNote = formatSavedHtmlNote(savedHtml);
         throw new LukerCliHttpError(
-            `HTTP ${res.status} (${fullUrl}) during ${contextLabel}: blocked by reverse-proxy authentication (${contentType}${redirectPart}).${PROXY_AUTH_HINT}`,
+            `HTTP ${res.status} (${fullUrl}) during ${contextLabel}: blocked by reverse-proxy authentication (${ctPart}${redirectPart})${savedNote}.${PROXY_AUTH_HINT}`,
             {
                 status: res.status,
                 code: 'proxy_auth_required',
                 url: gate.redirectedUrl ? formatSafeRedirectTarget(gate.redirectedUrl) : fullUrl,
+                rawBodyPath: savedHtml?.path || '',
             },
         );
     }
@@ -393,7 +455,8 @@ export function createLukerClient({
         try {
             return JSON.parse(rawText);
         } catch {
-            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta);
+            const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, redirectMeta, savedHtml);
             const targetUrl = redirectMeta.redirected && redirectMeta.finalUrl
                 ? formatSafeRedirectTarget(redirectMeta.finalUrl)
                 : ((res.redirected && res.url) ? formatSafeRedirectTarget(res.url) : fullUrl);
@@ -401,6 +464,7 @@ export function createLukerClient({
                 status: res.status,
                 code,
                 url: targetUrl,
+                rawBodyPath: savedHtml?.path || '',
             });
         }
     }
@@ -440,10 +504,15 @@ export function createLukerClient({
             );
         }
         if (!res.ok) {
+            const contentType = String(res.headers?.get?.('content-type') || '');
             const text = await res.text().catch(() => '');
+            const savedHtml = captureHtmlErrorBody(contentType, text, res.status);
+            const detail = savedHtml
+                ? `received HTML response${formatSavedHtmlNote(savedHtml)}`
+                : (text || res.statusText);
             throw new LukerCliHttpError(
-                `GET /csrf-token failed with HTTP ${res.status}: ${text || res.statusText}`,
-                { status: res.status, code: 'csrf_handshake_failed', url: targetUrl },
+                `GET /csrf-token failed with HTTP ${res.status}: ${detail}`,
+                { status: res.status, code: 'csrf_handshake_failed', url: targetUrl, rawBodyPath: savedHtml?.path || '' },
             );
         }
         const data = await parseJsonResponseOrThrow(res, targetUrl, 'CSRF handshake', { finalUrl, redirected });
@@ -510,6 +579,7 @@ export function createLukerClient({
         const contentType = String(res.headers.get('content-type') || '');
         let payload = null;
         let detail = '';
+        let rawBodyPath = '';
         if (contentType.includes('application/json')) {
             try {
                 payload = await res.json();
@@ -524,7 +594,14 @@ export function createLukerClient({
                     : (msg || errCode || JSON.stringify(payload));
             }
         } else {
-            detail = (await res.text().catch(() => '')).trim();
+            const rawText = await res.text().catch(() => '');
+            const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+            if (savedHtml) {
+                rawBodyPath = savedHtml.path || '';
+                detail = `received HTML response${formatSavedHtmlNote(savedHtml)}`;
+            } else {
+                detail = rawText.trim();
+            }
         }
 
         if (res.status === 403 && !cleanToken && !detail) {
@@ -537,6 +614,7 @@ export function createLukerClient({
             code,
             payload,
             url: fullUrl,
+            rawBodyPath,
         });
     }
 
@@ -555,14 +633,16 @@ export function createLukerClient({
         if (res.status === 204) {
             return { ok: true };
         }
-        assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
+        await assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
         const contentType = String(res.headers.get('content-type') || '');
         if (contentType.includes('application/json')) {
             return await parseJsonResponseOrThrow(res, fullUrl, contextLabel, { finalUrl, redirected });
         }
         if (contentType.includes('text/html')) {
-            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, { finalUrl, redirected });
-            throw new LukerCliHttpError(message, { status: res.status, code, url: fullUrl });
+            const rawText = await res.text().catch(() => '');
+            const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+            const { code, message } = buildProxyHintMessage(res, fullUrl, contextLabel, contentType, { finalUrl, redirected }, savedHtml);
+            throw new LukerCliHttpError(message, { status: res.status, code, url: fullUrl, rawBodyPath: savedHtml?.path || '' });
         }
         return await res.text();
     }
@@ -623,7 +703,7 @@ export function createLukerClient({
         if (!res.ok) {
             await parseErrorAndThrow(res, fullUrl, { contextLabel: `VFS read ${vfsPath}`, finalUrl, redirected });
         }
-        assertNotProxyLoginGate(res, fullUrl, `VFS read ${vfsPath}`, { finalUrl, redirected });
+        await assertNotProxyLoginGate(res, fullUrl, `VFS read ${vfsPath}`, { finalUrl, redirected });
         const arrayBuf = await res.arrayBuffer();
         return {
             path: decodeURIComponent(res.headers.get('x-luker-vfs-path') || vfsPath),
@@ -665,7 +745,7 @@ export function createLukerClient({
         if (!res.ok) {
             await parseErrorAndThrow(res, fullUrl, { contextLabel: `VFS write ${vfsPath}`, finalUrl, redirected });
         }
-        assertNotProxyLoginGate(res, fullUrl, `VFS write ${vfsPath}`, { finalUrl, redirected });
+        await assertNotProxyLoginGate(res, fullUrl, `VFS write ${vfsPath}`, { finalUrl, redirected });
         return await parseJsonResponseOrThrow(res, fullUrl, `VFS write ${vfsPath}`, { finalUrl, redirected });
     }
 
@@ -793,7 +873,7 @@ export function createLukerClient({
         if (!res.ok) {
             await parseErrorAndThrow(res, fullUrl, { contextLabel, finalUrl, redirected });
         }
-        assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
+        await assertNotProxyLoginGate(res, fullUrl, contextLabel, { finalUrl, redirected });
         if (rawResponse) {
             const buf = Buffer.from(await res.arrayBuffer());
             return {
@@ -821,11 +901,18 @@ export function createLukerClient({
         try {
             return JSON.parse(text);
         } catch {
-            const looksHtml = /text\/html/i.test(raw.mime) || /^\s*<!doctype|^\s*<html/i.test(text);
+            const savedHtml = captureHtmlErrorBody(raw.mime, text, 502);
+            const looksHtml = Boolean(savedHtml) || isHtmlResponse(raw.mime, text);
             const hint = looksHtml ? PROXY_AUTH_HINT : '';
+            const savedNote = formatSavedHtmlNote(savedHtml);
             throw new LukerCliHttpError(
-                `Expected JSON from /env.json, but received ${raw.mime || 'non-JSON'}.${hint}`,
-                { status: 502, code: looksHtml ? 'proxy_auth_required' : 'invalid_json_response', url: `${baseUrl}/api/ai/vfs/raw?path=%2Fenv.json` },
+                `Expected JSON from /env.json, but received ${raw.mime || 'non-JSON'}${savedNote}.${hint}`,
+                {
+                    status: 502,
+                    code: looksHtml ? 'proxy_auth_required' : 'invalid_json_response',
+                    url: `${baseUrl}/api/ai/vfs/raw?path=%2Fenv.json`,
+                    rawBodyPath: savedHtml?.path || '',
+                },
             );
         }
     }
@@ -978,16 +1065,21 @@ export function createLukerClient({
         }, { contextLabel: 'OAuth discovery' });
         if (!res.ok) {
             await maybeThrowProxyRejectionError(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
+            const contentType = String(res.headers?.get?.('content-type') || '');
             const text = await res.text().catch(() => '');
+            const savedHtml = captureHtmlErrorBody(contentType, text, res.status);
+            const detail = savedHtml
+                ? `received HTML response${formatSavedHtmlNote(savedHtml)}`
+                : (text || res.statusText);
             const hint = res.status === 404
                 ? ' Check --url and verify the target Luker server supports RFC 8414/8628 device authorization.'
                 : '';
             throw new LukerCliHttpError(
-                `OAuth discovery failed at ${metadataUrl} (HTTP ${res.status}): ${text || res.statusText}.${hint}`,
-                { status: res.status, code: 'oauth_discovery_failed', url: metadataUrl },
+                `OAuth discovery failed at ${metadataUrl} (HTTP ${res.status}): ${detail}.${hint}`,
+                { status: res.status, code: 'oauth_discovery_failed', url: metadataUrl, rawBodyPath: savedHtml?.path || '' },
             );
         }
-        assertNotProxyLoginGate(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
+        await assertNotProxyLoginGate(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
         const meta = await parseJsonResponseOrThrow(res, metadataUrl, 'OAuth discovery', { finalUrl, redirected });
         const deviceAuthorizationEndpoint = assertSameOriginOAuthUrl(
             meta?.device_authorization_endpoint,
@@ -1051,18 +1143,28 @@ export function createLukerClient({
         if (!res.ok) {
             await maybeThrowProxyRejectionError(res, authorizeUrl, 'Device authorization start', { finalUrl, redirected });
         } else {
-            assertNotProxyLoginGate(res, authorizeUrl, 'Device authorization start', { finalUrl, redirected });
+            await assertNotProxyLoginGate(res, authorizeUrl, 'Device authorization start', { finalUrl, redirected });
         }
-        const data = await res.json().catch(() => null);
+        const contentType = String(res.headers.get('content-type') || '');
+        const rawText = await res.text().catch(() => '');
+        let data = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+            data = null;
+        }
         if (!res.ok || !data?.device_code || !data?.user_code) {
+            const savedHtml = data === null ? captureHtmlErrorBody(contentType, rawText, res.status) : null;
             if (res.ok && data === null) {
-                const { code, message } = buildProxyHintMessage(res, authorizeUrl, 'Device authorization start', String(res.headers.get('content-type') || ''), { finalUrl, redirected });
-                throw new LukerCliHttpError(message, { status: res.status, code, url: authorizeUrl });
+                const { code, message } = buildProxyHintMessage(res, authorizeUrl, 'Device authorization start', contentType, { finalUrl, redirected }, savedHtml);
+                throw new LukerCliHttpError(message, { status: res.status, code, url: authorizeUrl, rawBodyPath: savedHtml?.path || '' });
             }
-            const detail = data?.error_description || data?.error || res.statusText || 'Unknown error';
+            const detail = savedHtml
+                ? `received HTML response${formatSavedHtmlNote(savedHtml)}`
+                : (data?.error_description || data?.error || rawText.trim() || res.statusText || 'Unknown error');
             throw new LukerCliHttpError(
                 `Device authorization start failed (HTTP ${res.status}): ${detail}`,
-                { status: res.status, code: data?.error || 'device_auth_start_failed', payload: data, url: authorizeUrl },
+                { status: res.status, code: data?.error || 'device_auth_start_failed', payload: data, url: authorizeUrl, rawBodyPath: savedHtml?.path || '' },
             );
         }
         const verificationUri = assertSameOriginOAuthUrl(data.verification_uri, 'verification_uri', authorizeUrl);
@@ -1116,12 +1218,20 @@ export function createLukerClient({
         if (!res.ok) {
             await maybeThrowProxyRejectionError(res, targetUrl, 'Device token polling', { finalUrl, redirected });
         } else {
-            assertNotProxyLoginGate(res, targetUrl, 'Device token polling', { finalUrl, redirected });
+            await assertNotProxyLoginGate(res, targetUrl, 'Device token polling', { finalUrl, redirected });
         }
-        const data = await res.json().catch(() => null);
+        const contentType = String(res.headers.get('content-type') || '');
+        const rawText = await res.text().catch(() => '');
+        let data = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+            data = null;
+        }
         if (res.ok && data === null) {
-            const { code, message } = buildProxyHintMessage(res, targetUrl, 'Device token polling', String(res.headers.get('content-type') || ''), { finalUrl, redirected });
-            throw new LukerCliHttpError(message, { status: res.status, code, url: targetUrl });
+            const savedHtml = captureHtmlErrorBody(contentType, rawText, res.status);
+            const { code, message } = buildProxyHintMessage(res, targetUrl, 'Device token polling', contentType, { finalUrl, redirected }, savedHtml);
+            throw new LukerCliHttpError(message, { status: res.status, code, url: targetUrl, rawBodyPath: savedHtml?.path || '' });
         }
         if (res.ok && data?.access_token) {
             return { status: 'approved', ...data };
@@ -1143,9 +1253,13 @@ export function createLukerClient({
         if (errCode === 'expired_token') {
             return { status: 'expired', error_description: data?.error_description || 'Device authorization code expired.' };
         }
+        const savedHtml = data === null ? captureHtmlErrorBody(contentType, rawText, res.status) : null;
+        const detail = savedHtml
+            ? `received HTML response${formatSavedHtmlNote(savedHtml)}`
+            : (data?.error_description || data?.error || rawText.trim() || res.statusText);
         throw new LukerCliHttpError(
-            `Device token polling failed (HTTP ${res.status}): ${data?.error_description || data?.error || res.statusText}`,
-            { status: res.status, code: errCode || 'device_auth_poll_failed', payload: data, url: targetUrl },
+            `Device token polling failed (HTTP ${res.status}): ${detail}`,
+            { status: res.status, code: errCode || 'device_auth_poll_failed', payload: data, url: targetUrl, rawBodyPath: savedHtml?.path || '' },
         );
     }
 

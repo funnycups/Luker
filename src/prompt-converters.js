@@ -263,7 +263,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
             if (!trimmed) {
                 return {};
             }
-            parsed = JSON.parse(trimmed);
+            parsed = tryParse(trimmed);
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             return {};

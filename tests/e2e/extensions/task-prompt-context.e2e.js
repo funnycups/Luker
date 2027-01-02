@@ -8,6 +8,7 @@ import { write as writePngCard } from '../../../src/character-card-parser.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
+    approveCardAppTrustPopup,
     awaitMainUI,
     closeExtensionsDrawer,
     closeRightNavDrawer,
@@ -231,6 +232,9 @@ async function importContextCard(page, { application = false, overrides = {} } =
         has: page.locator('.ch_name', { hasText: card.name }),
     }).click();
     await expect(page.locator('#character_name_pole')).toHaveValue(card.name);
+    if (application) {
+        await approveCardAppTrustPopup(page);
+    }
     return card;
 }
 

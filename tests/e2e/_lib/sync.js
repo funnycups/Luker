@@ -22,7 +22,7 @@ import { expect } from '@playwright/test';
 import git from 'isomorphic-git';
 
 import { matchGatedRoute } from '../../../src/sync/in-progress-gate.js';
-import { completeOnboarding } from './page.js';
+import { completeOnboarding, dismissStartupOnboardingDialogs } from './page.js';
 import { accountWindow, answerWindowConfirm, closeAccountWindow, formError, openAccountTab, pageHead, windowConfirm, windowToast } from './account-window.js';
 
 export { accountWindow, pageHead } from './account-window.js';
@@ -36,32 +36,6 @@ export { accountWindow, pageHead } from './account-window.js';
  * personas suite and the sync suite drive the same path. Keep this in
  * sync with that copy if either diverges.
  */
-async function dismissFollowUpOnboarding(page) {
-    const followUpModal = page.locator('dialog.popup.so-dialog, dialog.popup.lw-onb-dialog').first();
-    const shown = await followUpModal.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
-    if (!shown) return;
-    for (let i = 0; i < 4; i += 1) {
-        const coreDialog = page.locator('dialog.popup.so-dialog').first();
-        if (!(await coreDialog.isVisible().catch(() => false))) break;
-        await coreDialog.locator('button.popup-btn.is-ghost').first().click();
-        await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
-    }
-    const quickSetup = page.locator('dialog.popup.lw-onb-dialog').first();
-    if (await quickSetup.isVisible().catch(() => false)) {
-        const onbSaved = page.waitForResponse(
-            response => {
-                const p = new URL(response.url()).pathname;
-                return (p === '/api/settings/patch' || p === '/api/settings/save')
-                    && response.request().method() === 'POST';
-            },
-            { timeout: 10_000 },
-        );
-        await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
-        await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0, { timeout: 10_000 });
-        expect((await onbSaved).ok()).toBe(true);
-    }
-}
-
 export async function loginAs(page, baseURL, { handle, password }) {
     await page.goto(`${baseURL}/login`);
     // Settle on the login form OR auto-redirect to /.
@@ -101,7 +75,7 @@ export async function loginAs(page, baseURL, { handle, password }) {
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
         && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
     await completeOnboarding(page);
-    await dismissFollowUpOnboarding(page);
+    await dismissStartupOnboardingDialogs(page);
 }
 
 /**

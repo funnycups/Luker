@@ -252,9 +252,9 @@ img[data-illustration-id] {
     height: 40px;
     padding: 0;
     border-radius: 999px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    background: rgba(0, 0, 0, 0.45);
-    color: var(--SmartThemeBodyColor, #ffffff);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(0, 0, 0, 0.5);
+    color: #ffffff;
     cursor: pointer;
     transition: opacity 140ms ease, background-color 140ms ease;
 }
@@ -430,7 +430,7 @@ img[data-illustration-id] {
 
 .sd_studio_session:hover,
 .sd_studio_session.active {
-    background-color: var(--white20a);
+    background-color: var(--luker-surface-hover, color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent));
 }
 
 .sd_studio_session_title {
@@ -465,7 +465,7 @@ img[data-illustration-id] {
 .sd_studio_message_user {
     align-self: flex-end;
     max-width: 85%;
-    background-color: var(--white20a);
+    background-color: var(--luker-surface-subtle, color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent));
 }
 
 .sd_studio_message_assistant {

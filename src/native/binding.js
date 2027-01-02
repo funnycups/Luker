@@ -16,6 +16,9 @@ export const NATIVE_PLATFORM_TARGETS = Object.freeze({
     'linux-arm64-musl': '@funnycups/luker-native-linux-arm64-musl',
     'win32-x64': '@funnycups/luker-native-win32-x64',
     'win32-arm64': '@funnycups/luker-native-win32-arm64',
+    'android-arm64': '@funnycups/luker-native-android-arm64',
+    'android-arm': '@funnycups/luker-native-android-arm',
+    'android-x64': '@funnycups/luker-native-android-x64',
 });
 
 const defaultRequire = createRequire(import.meta.url);

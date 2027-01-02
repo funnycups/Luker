@@ -32,11 +32,11 @@
 }
 
 .extensions_info .disabled {
-    color: lightgray;
+    color: var(--SmartThemeEmColor);
 }
 
 .extensions_info .toggle_enable {
-    color: lightgreen;
+    color: #4ade80;
 }
 
 .extensions_info .toggle_disable {
@@ -48,7 +48,15 @@
 }
 
 .extensions_info .extension_disabled {
-    color: lightgray;
+    color: var(--SmartThemeEmColor);
+}
+
+html[data-theme-luminance="light"] .extensions_info .toggle_enable {
+    color: #15803d;
+}
+
+html[data-theme-luminance="light"] .extensions_info .toggle_disable {
+    color: #b91c1c;
 }
 
 .extensions_info .extension_missing {

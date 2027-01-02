@@ -171,6 +171,7 @@ test.describe.serial('Unified AI chat image attachments', () => {
         // Branch from here must copy the attachment so each session owns an independent file.
         const branchBtn = win.locator('.wb-msg-ai').last().getByRole('button', { name: /^(Branch from here|从这里分支|從這裡分支)$/i });
         await branchBtn.click();
+        await expect(win.locator('.wb-fork-note')).toBeVisible({ timeout: 15_000 });
         await expect.poll(() => listAiAttachments().length, { timeout: 15_000 }).toBe(2);
         const filesAfterFork = listAiAttachments();
         const branchFile = filesAfterFork.find(f => f !== origFile);
