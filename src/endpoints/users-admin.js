@@ -116,8 +116,7 @@ import { persistStorageBackendToConfig, resolveStorageDbConfig } from '../storag
 import {
     computeFingerprint,
     createState,
-    shouldResume,
-    pendingHandles,
+    hasConflictingTarget,
     markStart,
     markStage,
     markDone,
@@ -1593,8 +1592,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
     }
 
     const fingerprint = computeFingerprint({ targetMode, mysqlConfig, postgresConfig });
-    const decision = shouldResume(_migrationState, fingerprint);
-    if (decision.kind === 'conflict') {
+    if (hasConflictingTarget(_migrationState, fingerprint)) {
         return response.status(409).send({
             error: 'migration_in_progress_different_target',
             message: 'a different migration target is already in progress; POST /storage/migrate/reset to clear',
@@ -1703,7 +1701,6 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
         });
 
         const startedAt = Date.now();
-        const toRun = pendingHandles(_migrationState);
 
         return await withSortedWriterLocks(handles, async (sortedHandles) => {
             try {
@@ -1722,7 +1719,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
 
                 setReadOnly(true);
                 readOnlyAcquired = true;
-                for (const handle of toRun) {
+                for (const handle of sortedHandles) {
                     markStart(_migrationState, handle, new Date().toISOString());
                     try {
                         const onProgress = (event) => {
