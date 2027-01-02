@@ -1868,7 +1868,15 @@ async function onTagRestoreFileSelect(e) {
         return;
     }
 
-    const data = await parseJsonFile(file);
+    let data;
+    try {
+        data = await parseJsonFile(file);
+    } catch (error) {
+        console.error('Failed to parse tag backup file:', error);
+        toastr.error(t`Invalid JSON format`, 'Tag Restore');
+        e.target.value = '';
+        return;
+    }
 
     if (!data) {
         toastr.warning(t`Empty file data`, 'Tag Restore');

@@ -15,6 +15,12 @@ export async function openWorldInfoDrawer(page) {
         await icon.click();
     }
     await page.locator('#world_popup').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(() => {
+        const drawer = document.getElementById('WorldInfo');
+        if (!drawer || !drawer.classList.contains('openDrawer')) return false;
+        const animations = typeof drawer.getAnimations === 'function' ? drawer.getAnimations() : [];
+        return animations.every((anim) => anim.playState !== 'running');
+    }, undefined, { timeout: 5000 });
 }
 
 /**
@@ -24,10 +30,14 @@ export async function openWorldInfoDrawer(page) {
 export async function selectWorldBook(page, name) {
     await openWorldInfoDrawer(page);
     const sel = page.locator('#world_editor_select');
-    await sel.waitFor({ state: 'visible', timeout: 5000 });
+    await sel.waitFor({ state: 'visible', timeout: 10_000 });
     await sel.selectOption({ label: name });
-    // Wait for entries list to render.
-    await page.waitForTimeout(400);
+    await page.waitForFunction(wanted => {
+        const list = window.$?.('#world_popup_entries_list');
+        return list?.data('worldEntryRenderName') === wanted
+            && document.querySelector('#world_info_pagination .paginationjs') !== null
+            && document.querySelector('#world_editor_select option:checked')?.textContent === wanted;
+    }, name, { timeout: 15_000 });
 }
 
 /**

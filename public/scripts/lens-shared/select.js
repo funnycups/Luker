@@ -1785,6 +1785,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         attributeFilter: [
             'disabled',
             'hidden',
+            'style',
             'class',
             'aria-label',
             'aria-labelledby',

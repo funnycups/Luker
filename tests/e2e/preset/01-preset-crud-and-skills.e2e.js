@@ -232,6 +232,10 @@ test.describe('#34 — preset export → import (real UI)', () => {
             await selectPresetByName(page, TARGET_PRESET);
             await expect.poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 }).toBeCloseTo(SOURCE_VALUES.temperature, 5);
             await expect.poll(async () => Number(await page.locator('#top_p_counter_openai').inputValue()), { timeout: 10_000 }).toBeCloseTo(SOURCE_VALUES.top_p, 5);
+            await expect.poll(
+                () => JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'settings.json'), 'utf8')).oai_settings?.preset_settings_openai,
+                { timeout: 15_000 },
+            ).toBe(TARGET_PRESET);
 
             await server.restart();
             await reloadAndAwait(page, server.baseURL);
@@ -430,6 +434,10 @@ test.describe('#36 — preset with embedded skills round-trips (real UI)', () =>
 
             const targetList = await listSkillsInPresetScope(page, TARGET_PRESET_NAME);
             expect(targetList).toContain(FIXTURE_SKILL_NAME);
+            await expect.poll(
+                () => JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'settings.json'), 'utf8')).oai_settings?.preset_settings_openai,
+                { timeout: 15_000 },
+            ).toBe(TARGET_PRESET_NAME);
 
             await server.restart();
             await reloadAndAwait(page, server.baseURL);

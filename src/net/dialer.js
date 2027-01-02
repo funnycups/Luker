@@ -702,17 +702,19 @@ export async function dialOutbound(url, {
     let forceDirectForUntrusted = bypassGlobalProxy && !explicitProxyUrl;
     /** @type {Array<{ address: string, family: 4 | 6 }>} */
     let untrustedPinnedRecords = [];
+    let untrustedPolicy = null;
+    let untrustedDnsUnresolved = false;
     if (effectiveTrustPolicy === 'untrusted') {
         if (shouldBypassExplicitProxy) {
             if (await shouldBypassExplicitProxy(url.href)) {
                 forceDirectForUntrusted = true;
             }
         } else {
-            const policy = getActivePrivateFilterPolicy('untrusted');
-            if (policy) {
+            untrustedPolicy = getActivePrivateFilterPolicy('untrusted');
+            if (untrustedPolicy) {
                 if (isLoopbackHost(hostname)) {
                     forceDirectForUntrusted = true;
-                } else if (net.isIP(hostname) && !policy.isAddressAllowed(hostname)) {
+                } else if (net.isIP(hostname) && !untrustedPolicy.isAddressAllowed(hostname)) {
                     forceDirectForUntrusted = true;
                 } else if (!net.isIP(hostname)) {
                     let preflightRecords = [];
@@ -723,14 +725,10 @@ export async function dialOutbound(url, {
                         lookupFailed = true;
                     }
                     if (lookupFailed || !Array.isArray(preflightRecords) || preflightRecords.length === 0) {
-                        if (!policy.allowUnresolvedHosts) {
-                            const msg = `Unable to resolve host: ${hostname}. Set privateAddressWhitelist.allowUnresolvedHosts to true to bypass this check.`;
-                            console.error(color.red(PRIVATE_FILTER_LOG_HEADER), msg);
-                            throw new Error(msg);
-                        }
+                        untrustedDnsUnresolved = true;
                     } else {
                         for (const entry of preflightRecords) {
-                            checkPrivatePolicyIp(policy, entry.address, hostname);
+                            checkPrivatePolicyIp(untrustedPolicy, entry.address, hostname);
                         }
                         untrustedPinnedRecords = preflightRecords.map(entry => ({
                             address: entry.address,
@@ -756,6 +754,12 @@ export async function dialOutbound(url, {
         } else if (!bypassGlobalProxy) {
             resolvedProxyUrl = await resolveConcreteProxyForUrl(url.href);
         }
+    }
+
+    if (!resolvedProxyUrl && untrustedDnsUnresolved && untrustedPolicy && !untrustedPolicy.allowUnresolvedHosts) {
+        const msg = `Unable to resolve host: ${hostname}. Set privateAddressWhitelist.allowUnresolvedHosts to true to bypass this check.`;
+        console.error(color.red(PRIVATE_FILTER_LOG_HEADER), msg);
+        throw new Error(msg);
     }
 
     if (signal?.aborted) {

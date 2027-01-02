@@ -354,6 +354,15 @@ export function createMessageEditorController(host) {
         }
         let { mesBlock, bias, mes } = updatedMessage;
         host.clearNativeReplayBlocks(mes);
+        if (mes?.extra && Object.hasOwn(mes.extra, 'luker_pending_client_finalize')) {
+            delete mes.extra.luker_pending_client_finalize;
+        }
+        const activeSwipeExtra = Array.isArray(mes?.swipe_info) && typeof mes?.swipe_id === 'number'
+            ? mes.swipe_info[mes.swipe_id]?.extra
+            : null;
+        if (activeSwipeExtra && Object.hasOwn(activeSwipeExtra, 'luker_pending_client_finalize')) {
+            delete activeSwipeExtra.luker_pending_client_finalize;
+        }
 
         const messageElement = host.getChatElement().children('.mes').filter(`[mesid="${editedMessageId}"]`);
         messageElement.find('.mes_edit_buttons').css('display', 'none').empty();

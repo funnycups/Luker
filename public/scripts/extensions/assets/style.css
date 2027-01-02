@@ -70,7 +70,7 @@
 
 .asset-download-button-text {
     font: bold 20px "Quicksand", san-serif;
-    color: #ffffff;
+    color: var(--SmartThemeBodyColor);
     transition: all var(--animation-duration-2x);
 }
 
@@ -90,7 +90,7 @@
     bottom: 0;
     margin: auto;
     border: 4px solid transparent;
-    border-top-color: #ffffff;
+    border-top-color: currentColor;
     border-radius: 50%;
     animation: asset-download-button-loading-spinner 1s ease infinite;
 }

@@ -219,21 +219,25 @@ export function initVarOpsPanelHandler() {
     eventSource.on(event_types.MORE_MESSAGES_LOADED, refreshAllButtons);
 }
 
-function refreshButtonVisibility(messageId) {
-    if (typeof messageId !== 'number') return;
+function applyButtonVisibility($mes, messageId) {
     const message = chat[messageId];
     if (!message) return;
     const hasOps = Array.isArray(message?.extra?.var_ops) && message.extra.var_ops.length > 0;
-    const $btn = $(`.mes[mesid="${messageId}"] .mes_var_ops`);
-    $btn.toggle(hasOps);
+    $mes.find('.mes_var_ops').toggle(hasOps);
+}
+
+function refreshButtonVisibility(messageId) {
+    if (typeof messageId !== 'number') return;
+    applyButtonVisibility($(`.mes[mesid="${messageId}"]`), messageId);
 }
 
 function refreshAllButtons() {
     $('.mes').each(function () {
-        const idStr = $(this).attr('mesid');
+        const $mes = $(this);
+        const idStr = $mes.attr('mesid');
         if (!idStr) return;
         const id = parseInt(idStr, 10);
         if (Number.isNaN(id)) return;
-        refreshButtonVisibility(id);
+        applyButtonVisibility($mes, id);
     });
 }

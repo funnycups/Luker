@@ -9,7 +9,7 @@
     padding: 0 0.75em;
     border: 2px solid var(--SmartThemeBorderColor);
     border-radius: 15px;
-    background-color: var(--white20a);
+    background-color: var(--luker-surface-subtle);
 }
 
 .mes_file_container {
@@ -19,7 +19,7 @@
     align-items: center;
     width: fit-content;
     max-width: 100%;
-    background-color: var(--white20a);
+    background-color: var(--luker-surface-subtle);
     border: 2px solid var(--SmartThemeBorderColor);
     padding: 0.5em 1em;
     border-radius: 15px;
@@ -99,7 +99,7 @@
     width: fit-content;
     min-width: min(350px, 100%);
     max-width: 100%;
-    background-color: var(--white20a);
+    background-color: var(--luker-surface-subtle);
     border: 2px solid var(--SmartThemeBorderColor);
     padding: 0.5em 1em;
     border-radius: 15px;

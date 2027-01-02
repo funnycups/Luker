@@ -27,6 +27,7 @@ import {
 } from './data-location.js';
 import { createHttpAuthController, HttpAuthStore } from './http-auth.js';
 import { detectInstallFlavour } from './install-flavour.js';
+import { createJsPromptController, resolveJsPromptOriginText } from './js-prompt.js';
 import {
     isAllowedSessionPermission,
     resolvePermissionRequestUrl,
@@ -584,6 +585,13 @@ function openInSystemBrowser(rawUrl) {
     shell.openExternal(rawUrl);
 }
 
+function childWindowWebPreferences() {
+    return {
+        preload: path.join(import.meta.dirname, 'preload.js'),
+        nodeIntegrationInSubFrames: true,
+    };
+}
+
 // A popup sized by the page opens inside the space the app window occupies.
 // `features` is Chromium's `window.open` feature list: a comma-separated set of
 // `name=value` pairs, where only the two dimensions matter here.
@@ -602,6 +610,7 @@ function popupWindowOptions(win, features) {
         width: Math.min(requested.get('width') ?? 800, bounds.width),
         height: Math.min(requested.get('height') ?? 640, bounds.height),
         autoHideMenuBar: true,
+        webPreferences: childWindowWebPreferences(),
     };
 }
 
@@ -633,10 +642,20 @@ function routeExternalNavigation(win) {
         // window-open request; the system browser only receives a URL, so
         // handing it over would drop the body and break the session.
         if (details.postBody) {
-            return { action: 'allow' };
+            return {
+                action: 'allow',
+                overrideBrowserWindowOptions: {
+                    webPreferences: childWindowWebPreferences(),
+                },
+            };
         }
         if (!shouldOpenInSystemBrowser(details.url)) {
-            return { action: 'allow' };
+            return {
+                action: 'allow',
+                overrideBrowserWindowOptions: {
+                    webPreferences: childWindowWebPreferences(),
+                },
+            };
         }
         openInSystemBrowser(details.url);
         return { action: 'deny' };
@@ -668,6 +687,9 @@ const SHELL_STRINGS = {
         httpAuthPassword: 'Password',
         httpAuthLogin: 'Sign In',
         httpAuthCancel: 'Cancel',
+        jsPromptTitle: 'Input',
+        jsPromptOrigin: '%s says',
+        jsPromptOk: 'OK',
         locationErrorTitle: "Luker can't open its data folder",
         locationPointerError: 'Luker could not read its data location record.',
         locationTargetMissing: 'The data folder does not exist: %s',
@@ -732,6 +754,9 @@ const SHELL_STRINGS = {
         httpAuthPassword: '密码',
         httpAuthLogin: '登录',
         httpAuthCancel: '取消',
+        jsPromptTitle: '输入',
+        jsPromptOrigin: '%s 显示',
+        jsPromptOk: '确定',
         locationErrorTitle: 'Luker 无法打开数据目录',
         locationPointerError: 'Luker 无法读取数据位置记录。',
         locationTargetMissing: '数据目录不存在：%s',
@@ -796,6 +821,9 @@ const SHELL_STRINGS = {
         httpAuthPassword: '密碼',
         httpAuthLogin: '登入',
         httpAuthCancel: '取消',
+        jsPromptTitle: '輸入',
+        jsPromptOrigin: '%s 顯示',
+        jsPromptOk: '確定',
         locationErrorTitle: 'Luker 無法開啟資料目錄',
         locationPointerError: 'Luker 無法讀取資料位置記錄。',
         locationTargetMissing: '資料目錄不存在：%s',
@@ -1699,6 +1727,135 @@ function showHttpAuthDialog({ parent, host, port, realm, prefill }, strings) {
     });
 }
 
+function showJsPromptDialog({ parent, sender, message, defaultValue, frameOrigin }, strings, registerAbort) {
+    return new Promise((resolve) => {
+        const validParent = parent && !parent.isDestroyed() ? parent : undefined;
+        if (validParent && (!validParent.isVisible() || validParent.isMinimized())) {
+            showMainWindow(validParent);
+        }
+        const promptWindow = new BrowserWindow({
+            parent: validParent,
+            modal: Boolean(validParent),
+            show: false,
+            resizable: false,
+            minimizable: false,
+            maximizable: false,
+            autoHideMenuBar: true,
+            width: 420,
+            height: 230,
+            title: strings.jsPromptTitle,
+            webPreferences: {
+                preload: path.join(import.meta.dirname, 'js-prompt-preload.js'),
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+            },
+        });
+        let settled = false;
+        const finish = (value) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            ipcMain.removeListener('luker:js-prompt:submit', onSubmit);
+            ipcMain.removeListener('luker:js-prompt:cancel', onCancel);
+            if (validParent) {
+                validParent.off('closed', onCancelTargetGone);
+            }
+            if (sender) {
+                sender.off('destroyed', onCancelTargetGone);
+                sender.off('render-process-gone', onCancelTargetGone);
+            }
+            const closePromptWindow = () => {
+                if (!promptWindow.isDestroyed()) {
+                    promptWindow.destroy();
+                }
+            };
+            if (quitting) {
+                closePromptWindow();
+            } else {
+                setImmediate(closePromptWindow);
+            }
+            resolve(value);
+        };
+        const onCancelTargetGone = () => finish(null);
+        const onSubmit = (event, payload) => {
+            if (event.sender !== promptWindow.webContents) {
+                return;
+            }
+            finish(String(payload?.value ?? ''));
+        };
+        const onCancel = (event) => {
+            if (event.sender !== promptWindow.webContents) {
+                return;
+            }
+            finish(null);
+        };
+        registerAbort(() => finish(null));
+        ipcMain.on('luker:js-prompt:submit', onSubmit);
+        ipcMain.on('luker:js-prompt:cancel', onCancel);
+        if (validParent) {
+            validParent.once('closed', onCancelTargetGone);
+        }
+        if (sender) {
+            sender.once('destroyed', onCancelTargetGone);
+            sender.once('render-process-gone', onCancelTargetGone);
+        }
+        promptWindow.on('closed', onCancelTargetGone);
+        promptWindow.webContents.on('did-finish-load', () => {
+            if (settled || promptWindow.isDestroyed()) {
+                return;
+            }
+            promptWindow.show();
+            promptWindow.focus();
+            promptWindow.webContents.send('luker:js-prompt:context', {
+                message,
+                defaultValue,
+                originText: resolveJsPromptOriginText(frameOrigin, backendOrigin, strings.jsPromptOrigin),
+                strings: {
+                    title: strings.jsPromptTitle,
+                    ok: strings.jsPromptOk,
+                    cancel: strings.cancel,
+                },
+            });
+        });
+        promptWindow.loadFile('js-prompt.html').catch((error) => {
+            console.error('Failed to open the JavaScript prompt dialog:', error);
+            finish(null);
+        });
+    });
+}
+
+const jsPrompt = createJsPromptController({
+    prompt: (request, registerAbort) => showJsPromptDialog(
+        request,
+        pickShellStrings(app.getLocale()),
+        registerAbort,
+    ),
+});
+
+ipcMain.on('luker:js-prompt', (event, payload) => {
+    if (quitting || !event.sender || event.sender.isDestroyed()) {
+        event.returnValue = null;
+        return;
+    }
+    const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const frame = event.senderFrame;
+    const frameOrigin = frame && !frame.isDestroyed() ? frame.origin : '';
+    jsPrompt.handle(
+        {
+            message: payload?.message,
+            defaultValue: payload?.defaultValue,
+            frameOrigin,
+            parent: owner,
+            sender: event.sender,
+        },
+        (value) => {
+            event.returnValue = value;
+        },
+    );
+});
+
 app.on('second-instance', () => {
     if (mainWindow) {
         showMainWindow(mainWindow);
@@ -1735,6 +1892,10 @@ if (hasSingleInstanceLock) {
             height: 768,
             webPreferences: {
                 preload: path.join(import.meta.dirname, 'preload.js'),
+                // Run preload.js in isolated subframe contexts too so synchronous
+                // `window.prompt()` works inside `srcdoc` and `blob:` iframes
+                // while `LukerDesktop` remains gated to `process.isMainFrame`.
+                nodeIntegrationInSubFrames: true,
                 // A hidden window is throttled by default, which would slow the
                 // renderer's timers and animations down while the app runs hidden.
                 // Leaving the page unthrottled matches what hiding does on macOS on
@@ -2031,6 +2192,7 @@ app.on('before-quit', () => {
     // Lets the window's close handler through, so a real quit destroys the
     // window and the process can exit.
     quitting = true;
+    jsPrompt.cancelAll();
     backendStarting = false;
     if (nativeHealth) {
         nativeHealth.dispose();

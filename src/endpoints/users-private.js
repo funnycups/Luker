@@ -48,7 +48,13 @@ import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js'
 import { deleteRecentChatIndexForHandle, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
-import { buildLanUrlCandidateDetails, color, Cache, generateTimestamp, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { buildLanUrlCandidateDetails, color, Cache, generateTimestamp, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, trimTrailingSlash } from '../util.js';
+import {
+    buildRestoreDirectoryAliases,
+    normalizeRestoreArchiveEntryPath,
+    resolveAllowedRestorePath,
+    toPosixRelativePath,
+} from '../storage/migration/archive-paths.js';
 import { createDownloadTicketStore } from '../download-tickets.js';
 import {
     GIT_METADATA_TEXT_MAX_BYTES,
@@ -462,161 +468,6 @@ async function downloadLanMigrationArchive(sourceUrl, destinationPath, pinnedAdd
             await fsPromises.rm(destinationPath, { force: true }).catch(() => {});
         }
     }
-}
-
-function normalizeRestoreArchiveEntryPath(entryName) {
-    const normalized = normalizeZipEntryPath(entryName);
-    if (normalized) {
-        return normalized;
-    }
-
-    if (typeof entryName !== 'string') {
-        return null;
-    }
-
-    const raw = entryName.replace(/\\/g, '/').trim();
-    if (!raw) {
-        return null;
-    }
-
-    const posixNormalized = path.posix.normalize(raw).replace(/^\/+/, '');
-    const looksLikeLegacyGlobalExtensionsPath =
-        posixNormalized.includes('public/scripts/extensions/third-party/') ||
-        posixNormalized.includes('scripts/extensions/third-party/') ||
-        posixNormalized.includes('extensions/third-party/') ||
-        posixNormalized.includes('third-party/');
-
-    if (!looksLikeLegacyGlobalExtensionsPath) {
-        return null;
-    }
-
-    const stripped = posixNormalized.replace(/^(\.\.\/)+/, '');
-    return normalizeZipEntryPath(stripped);
-}
-
-function toPosixRelativePath(basePath, targetPath) {
-    const relative = path.relative(path.resolve(basePath), path.resolve(targetPath));
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-        return '';
-    }
-    return path.posix.normalize(relative.split(path.sep).join('/'));
-}
-
-function buildRestoreDirectoryAliases(rootPath, allowedDirectories, filteredDirectories = []) {
-    const aliases = [];
-    const globalExtensionsPath = path.resolve(PUBLIC_DIRECTORIES.globalExtensions);
-
-    const addDirectoryAliases = (directory, match = null) => {
-        const resolvedDirectory = path.resolve(directory);
-        const fromRoot = toPosixRelativePath(rootPath, resolvedDirectory);
-        if (fromRoot) {
-            aliases.push({ prefix: fromRoot, directory: resolvedDirectory, match });
-        }
-
-        const fromCwd = toPosixRelativePath(process.cwd(), resolvedDirectory);
-        if (fromCwd) {
-            aliases.push({ prefix: fromCwd, directory: resolvedDirectory, match });
-        }
-
-        if (!match && resolvedDirectory === globalExtensionsPath) {
-            aliases.push({ prefix: 'public/scripts/extensions/third-party', directory: resolvedDirectory, match: null });
-            aliases.push({ prefix: 'scripts/extensions/third-party', directory: resolvedDirectory, match: null });
-            aliases.push({ prefix: 'extensions/third-party', directory: resolvedDirectory, match: null });
-            aliases.push({ prefix: 'third-party', directory: resolvedDirectory, match: null });
-        }
-    };
-
-    for (const directory of allowedDirectories) {
-        addDirectoryAliases(directory, null);
-    }
-
-    for (const { directory, match } of filteredDirectories) {
-        addDirectoryAliases(directory, match);
-    }
-
-    const deduplicated = new Map();
-    for (const alias of aliases) {
-        if (!alias.prefix) {
-            continue;
-        }
-
-        const key = `${alias.directory}::${alias.prefix}`;
-        if (!deduplicated.has(key)) {
-            deduplicated.set(key, alias);
-        }
-    }
-
-    return [...deduplicated.values()];
-}
-
-function resolveAllowedRestorePath(normalizedEntryPath, rootPath, allowedFiles, allowedDirectories, directoryAliases = [], filteredDirectories = []) {
-    const parts = normalizedEntryPath.split('/').filter(Boolean);
-    const candidates = [];
-
-    for (let index = 0; index < parts.length; index++) {
-        const candidate = parts.slice(index).join('/');
-        if (candidate) {
-            candidates.push({ candidate, removed: parts.slice(0, index) });
-        }
-    }
-
-    for (const { candidate, removed } of candidates) {
-        if (!candidate || candidate === 'manifest.json') {
-            continue;
-        }
-
-        // Never reinterpret a source-tree path as a user-data path. Cutting a
-        // `scripts/` segment out of `public/scripts/extensions/<name>/...` would
-        // otherwise land the built-in extension inside the user's extensions
-        // directory, where discover() reports it as a local third-party
-        // extension whose relative imports 404.
-        if (removed.includes('scripts')) {
-            continue;
-        }
-
-        const resolved = path.resolve(path.join(rootPath, candidate));
-
-        if (allowedFiles.has(resolved)) {
-            return resolved;
-        }
-
-        for (const directory of allowedDirectories) {
-            if (resolved.startsWith(directory + path.sep)) {
-                return resolved;
-            }
-        }
-
-        for (const { directory, match } of filteredDirectories) {
-            if (resolved.startsWith(directory + path.sep)) {
-                const relPosix = toPosixRelativePath(directory, resolved);
-                if (relPosix && match(relPosix)) {
-                    return resolved;
-                }
-            }
-        }
-
-        for (const alias of directoryAliases) {
-            if (!candidate.startsWith(`${alias.prefix}/`)) {
-                continue;
-            }
-
-            const suffix = candidate.slice(alias.prefix.length + 1);
-            if (!suffix) {
-                continue;
-            }
-
-            if (typeof alias.match === 'function' && !alias.match(suffix)) {
-                continue;
-            }
-
-            const mappedPath = path.resolve(path.join(alias.directory, suffix));
-            if (mappedPath.startsWith(alias.directory + path.sep)) {
-                return mappedPath;
-            }
-        }
-    }
-
-    return '';
 }
 
 function addRestoreReportSample(report, entry, reason) {
@@ -1124,6 +975,8 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         console.info(`[user-backup] Cross-mode restore done: source=${effectiveMeta.engineKind} dest=${currentEngine.kind} entries=${crossResult.restoredCount} failed=${crossResult.failedCount} total=${totalMs}ms`);
         return {
             ...crossResult,
+            skippedCount: analysis.report.skippedEntries,
+            rejectedCount: analysis.report.rejectedEntries,
             preflight: analysis.report,
         };
     }

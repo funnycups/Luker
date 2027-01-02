@@ -300,6 +300,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         }
     }
 
+    let lastModeMenuKey = '';
     function renderModeMenu() {
         const state = store.get();
         const open = Boolean(state.modeMenu && snapshot);
@@ -309,9 +310,16 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         if (!open) {
             modeMenuEl.hidden = true;
             clear(modeMenuEl);
+            lastModeMenuKey = '';
             return;
         }
         const mode = snapshot.mode || 'spec';
+        const menuKey = `${mode}|${MODE_IDS.map(id => `${id}:${modeInfo(id).label}`).join(',')}`;
+        if (menuKey === lastModeMenuKey && !modeMenuEl.hidden && modeMenuEl.childElementCount > 0) {
+            positionModeMenu();
+            return;
+        }
+        lastModeMenuKey = menuKey;
         put(clear(modeMenuEl), MODE_IDS.map(id => h('button', {
             type: 'button',
             role: 'menuitemradio',
@@ -732,15 +740,15 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         else if (store.get().modeMenu) positionModeMenu();
     };
     compactMql?.addEventListener?.('change', syncCompact);
-    const onResize = debounce(syncCompact, 120);
     const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-        syncWidthTier();
-        onResize();
+        syncCompact();
     }) : null;
     resizeObserver?.observe(root);
 
     const onRootClick = (event) => {
-        if (store.get().modeMenu && !event.target.closest?.('.ol-modepick, .ol-menu')) store.set({ modeMenu: false });
+        if (store.get().modeMenu && event.target instanceof Node && root.contains(event.target) && !event.target.closest?.('.ol-modepick, .ol-menu')) {
+            store.set({ modeMenu: false });
+        }
     };
     root.addEventListener('click', onRootClick);
 
@@ -793,7 +801,6 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         cancelAnimationFrame(loadingFrame);
         clearTimeout(toastTimer);
         scheduleReload.cancel();
-        onResize.cancel?.();
         resizeObserver?.disconnect();
         if (ticker !== null) {
             clearInterval(ticker);

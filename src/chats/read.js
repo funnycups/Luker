@@ -126,7 +126,7 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
             throw new ChatValidationError('invalid_target', 400);
         }
         const group = await getGroupRepo().get(handle, safeGroupId);
-        const groupChatIds = new Set(Array.isArray(group?.chats) ? group.chats.map(String) : []);
+        const groupChatIds = new Set(Array.isArray(group?.chats) ? group.chats.map(stripJsonlExt).filter(Boolean) : []);
         if (groupChatIds.size > 0) {
             const allGroupChats = await repo.listAllGroupChats(handle, { orderBy: 'updatedAt' });
             candidates = allGroupChats

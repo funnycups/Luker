@@ -145,6 +145,13 @@
 .lw-surface *, .lw-surface *::before, .lw-surface *::after { box-sizing: border-box; text-shadow: none; }
 .lw-surface [hidden] { display: none !important; }
 .lw-surface button, .lw-surface input, .lw-surface select, .lw-surface textarea { font: inherit; color: inherit; margin: 0; box-shadow: none; }
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) :where(code) {
+    background-color: transparent;
+    border: 0;
+    color: inherit;
+    line-height: inherit;
+    padding: 0;
+}
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) :is(
     input:not([type]),
     input[type="text"],

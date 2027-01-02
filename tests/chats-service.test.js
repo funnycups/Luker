@@ -854,18 +854,18 @@ describe.each([
         expect(await getChat(owner, { charDir: 'Alice', name: 'c1' })).toBeNull();
         expect(await getChatState(owner, { charDir: 'Alice', name: 'c1' }, 'notes')).toBeNull();
 
-        // Import character & group chats
+        // Import character & group chats (including a leading UTF-8 BOM on JSON upload)
         const charImported = await importCharacterChats(owner, {
             charDir: 'Alice',
             characterName: 'Alice',
             userName: 'User',
             format: 'json',
-            rawData: JSON.stringify({ data_visible: [['imported q', 'imported a']] }),
+            rawData: `\uFEFF${JSON.stringify({ data_visible: [['imported q', 'imported \uFEFFa']] })}`,
         });
         expect(charImported.fileNames).toHaveLength(1);
         const importedName = path.parse(charImported.fileNames[0]).name;
         const importedDoc = await getChat(owner, { charDir: 'Alice', name: importedName });
-        expect(importedDoc.body.map(m => m.mes)).toEqual(['imported q', 'imported a']);
+        expect(importedDoc.body.map(m => m.mes)).toEqual(['imported q', 'imported \uFEFFa']);
 
         const groupImported = await importGroupChat(owner, {
             rawData: [
@@ -997,6 +997,18 @@ describe.each([
         expect(wrongIntegrityMetaErr.expectedIntegrity).toBe('wrong-meta-integrity');
         expect(wrongIntegrityMetaErr.currentIntegrity).toBe(afterMetaRace.integrity);
         expect((await getChat(owner, metaTarget)).header.chat_metadata.staleKey).toBeUndefined();
+    });
+
+    test('scoped search matches group chat filenames as well as bare IDs', async () => {
+        await getGroupRepo().save(handle, 'club', { id: 'club', chats: ['story.JSONL', 'story.jsonl'] });
+        for (const id of ['story', 'other']) {
+            await saveChat(owner, { isGroup: true, groupId: id }, {
+                chatData: [{ chat_metadata: {} }, makeMessage('Bot', 'at the harbor')],
+            });
+        }
+
+        const hits = await searchChats(owner, { groupId: 'club', query: 'harbor' });
+        expect(hits.map(hit => hit.file_name)).toEqual(['story.jsonl']);
     });
 
     test('searchChats rejects traversal and unsafe charDir values without reading outside chats/', async () => {

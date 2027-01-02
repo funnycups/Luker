@@ -571,12 +571,12 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
 
     // The idle delay counts from the last dirty mark, also when a saved
     // schedule re-arms a pending timer.
-    function armIdle(userRoot) {
+    function armIdle(userRoot, currentNow = now()) {
         const owner = owners.get(userRoot);
         const schedule = schedules.get(userRoot);
         if (!owner || !schedule) return;
         const generation = generationOf(userRoot);
-        const delay = Math.max(0, schedule.idleSeconds * MS_PER_SECOND - (now() - lastDirtyAt.get(userRoot)));
+        const delay = Math.max(0, schedule.idleSeconds * MS_PER_SECOND - (currentNow - lastDirtyAt.get(userRoot)));
         if (idleTimers.has(userRoot)) timers.clearTimeout(idleTimers.get(userRoot));
         idleTimers.set(userRoot, timers.setTimeout(() => {
             idleTimers.delete(userRoot);
@@ -601,8 +601,9 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             return;
         }
         if (stopped) return;
-        lastDirtyAt.set(userRoot, now());
-        armIdle(userRoot);
+        const dirtyAt = now();
+        lastDirtyAt.set(userRoot, dirtyAt);
+        armIdle(userRoot, dirtyAt);
     }
 
     function clearOwnerTimers(root) {

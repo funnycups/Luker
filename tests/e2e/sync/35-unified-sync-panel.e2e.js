@@ -1,4 +1,5 @@
 import { test, expect } from '../../harness/playwright.js';
+import { currentScopeForResources } from '../../harness/storage-scope.js';
 import { resolveWarmupBundlesDir, startServer } from '../../harness/server.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -32,15 +33,15 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 });
 
 test.afterEach(async () => {
-    servers = [];
     await settleCleanup([
         ...contexts.splice(0).map(context => () => context.close()),
         ...proxies.splice(0).map(proxy => () => proxy.close()),
+        ...servers.splice(0).map(server => () => server.stop()),
     ], 'Unified sync panel afterEach cleanup failed');
 });
 
 async function device(browser, name, extraEnv = {}) {
-    const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `unified-${name}-${randomBytes(4).toString('hex')}`, extraEnv });
+    const server = await startServer({ scope: currentScopeForResources(), batchKey: 'sync', scenarioId: `unified-${name}-${randomBytes(4).toString('hex')}`, extraEnv });
     servers.push(server);
     if (process.env.LUKER_TASK11_ACTUAL_JITLESS === '1') {
         // Packaged deployments supply these genuine frontend bundle outputs. Build

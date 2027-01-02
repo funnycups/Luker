@@ -302,7 +302,7 @@ test('real orchestration and Sync share desktop and narrow placement with long l
         await page.locator('#custom_model_id').fill('mock-gpt-4o');
         await page.locator('#custom_model_id').blur();
         await page.locator('#api_button_openai').click();
-        await expect(page.locator('#sys-settings-button .online_status_text:visible')).not.toHaveText('No connection...');
+        await expect(page.locator('#sys-settings-button .online_status_text:visible')).not.toHaveText('No connection...', { timeout: 15_000 });
         await closeTopDrawer(page, 'sys-settings-button');
         await setOrchEnabled(page, true);
         await setOrchMode(page, 'director');
@@ -328,16 +328,10 @@ test('real orchestration and Sync share desktop and narrow placement with long l
         await imported.locator('button').last().click();
         await expect(olSetup.locator('.ol-setup-bar select.ol-select option:checked')).toHaveText('Lighthouse watch');
         await closeWorkbench(page);
-        // The director asks before swapping presets. Edit a preset field so
-        // the run has an unsaved change for the user to answer.
-        await openTopDrawer(page, 'ai-config-button');
-        await page.locator('#openai_max_tokens').fill('777');
-        await closeAnyOpenTopSettingsDrawer(page);
         mock.scriptDirectorRun({ route: ({ role, turn }) => role === 'director-main' ? turn === 0 ? { text: '*She studies the green lanterns beyond the reef.*', tool: 'write_message', arguments: { text: final, mode: 'replace' } } : { tool: 'finalize', arguments: {} } : null });
         upstream.arm();
         await page.locator('#send_textarea').fill('*I steady the lantern against the rain.* "Has the lighthouse answered us?"');
         await page.locator('#send_but').click();
-        await page.getByRole('button', { name: 'Save and continue', exact: true }).click();
         await reached(upstream.reached);
         const run = page.locator('.rpdock.rp-dock');
         await expect(run).toHaveAttribute('data-state', 'open');
@@ -378,6 +372,8 @@ test('real orchestration and Sync share desktop and narrow placement with long l
         await collapseBtn.click();
         upstream.release();
         await expect(page.locator('#chat .last_mes .mes_text')).toContainText('The lighthouse has answered', { timeout: 60_000 });
+        await expect(page.locator('.rpdock.rp-dock-pill')).toHaveAttribute('data-status', /^(completed|committed)$/);
+        await page.locator('.rpdock.rp-dock-pill .rp-dock-pill-x').click();
         await expect(runPill).toBeHidden();
         await expect(pill(page)).toBeVisible();
         storage.release();

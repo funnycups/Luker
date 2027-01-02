@@ -631,6 +631,14 @@ export async function syncSavedCharacterBoundPreset({ name, previousBody, body }
     applyPresetBodyChangesToSettings(previousBody, body);
     syncOpenAIPresetControlsFromSettings();
     await syncOpenAIPresetUiAfterApply();
+    const activeEntry = snapshot.ghostValue
+        ? characterBoundPresetState.runtimeOptions.get(snapshot.ghostValue)
+        : null;
+    if (activeEntry) {
+        activeEntry.appliedBody = cloneAsJsonWire(
+            stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(oai_settings, { includeConnectionFields: false })),
+        );
+    }
     saveSettingsDebounced(0, { directSave: true });
     await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);
     await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: targetName });
@@ -1102,7 +1110,6 @@ const default_settings = {
     base_urls_by_source: {},
     chat_completion_source: chat_completion_sources.CUSTOM,
     max_context_unlocked: false,
-    show_external_models: false,
     chat_completion_custom_models: [],
     proxy_password: '',
     assistant_prefill: '',
@@ -3181,6 +3188,28 @@ function reconcileModelSelection(selectSelector, modelList, savedModelId) {
  *
  * @param {{ selectSelector: string, datalistSelector: string, modelList?: Array<{id?: string}>, savedModelId?: string }} params
  */
+function isNativeOptionHidden(option) {
+    if (!(option instanceof HTMLOptionElement)) {
+        return true;
+    }
+    if (option.hidden || option.style?.display === 'none') {
+        return true;
+    }
+    const parent = option.parentElement;
+    if (parent?.tagName === 'OPTGROUP' && (parent.hidden || parent.style?.display === 'none')) {
+        return true;
+    }
+    return false;
+}
+
+function hasVisibleSelectOption(selectEl, value) {
+    if (!(selectEl instanceof HTMLSelectElement) || !value) {
+        return false;
+    }
+    const target = String(value);
+    return Array.from(selectEl.options).some((opt) => opt.value === target && !isNativeOptionHidden(opt));
+}
+
 function syncSourceModelInputs({ selectSelector, datalistSelector, modelList = [], savedModelId = '' }) {
     const $select = $(selectSelector);
     const $datalist = $(datalistSelector);
@@ -3238,7 +3267,7 @@ function syncSourceModelInputs({ selectSelector, datalistSelector, modelList = [
     // Set selectedIndex = -1 directly to actually show "nothing selected".
     const savedId = String(savedModelId || '');
     const selectEl = $select.get(0);
-    if (savedId && $select.find(`option[value="${CSS.escape(savedId)}"]`).length > 0) {
+    if (savedId && hasVisibleSelectOption(selectEl, savedId)) {
         $select.val(savedId);
     } else if (selectEl) {
         selectEl.selectedIndex = -1;
@@ -3305,13 +3334,15 @@ function saveModelList(data) {
                     text: model.id,
                 }));
         });
-        if (oai_settings.show_external_models) {
-            syncSourceModelInputs({
-                selectSelector: '#model_openai_select',
-                datalistSelector: '#model_openai_select_fill',
-                modelList: model_list,
-                savedModelId: oai_settings.openai_model,
-            });
+        syncSourceModelInputs({
+            selectSelector: '#model_openai_select',
+            datalistSelector: '#model_openai_select_fill',
+            modelList: model_list,
+            savedModelId: oai_settings.openai_model,
+        });
+        if (!oai_settings.openai_model && model_list.length > 0) {
+            oai_settings.openai_model = model_list[0].id;
+            $('#openai_model_id').val(oai_settings.openai_model).trigger('input');
         }
     }
 
@@ -6902,8 +6933,6 @@ function loadOpenAISettings(data, settings) {
     characterBoundPresetState.runtimeOptions.clear();
     characterBoundPresetState.active = false;
     updateCharacterBoundPresetBadge(false);
-    $('#openai_external_category').toggle(oai_settings.show_external_models);
-    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
     updateReverseProxyConflictWarning();
     if (String(oai_settings.reverse_proxy || '').trim() !== '') {
         const legacyProxyDrawer = document.getElementById('legacy_proxy_presets_drawer');
@@ -7219,9 +7248,13 @@ function upsertCharacterBoundRuntimeOptions(character, presets, { preferredSelec
         const cached = previousBodies.get(value);
         const body = cached?.body && typeof cached.body === 'object' ? cached.body : {};
         const nextBody = stripOpenAIConnectionFieldsFromPreset(structuredClone(p.preset));
-        if (value === previousSelectedValue && cached?.body && !lodash.isEqual(cached.body, nextBody)) {
+        const slotBodyChanged = Boolean(cached?.body && !lodash.isEqual(cached.body, nextBody));
+        if (value === previousSelectedValue && slotBodyChanged) {
             selectedBodyChanged = true;
         }
+        const preservedAppliedBody = (!slotBodyChanged && cached?.appliedBody && typeof cached.appliedBody === 'object')
+            ? cached.appliedBody
+            : null;
         for (const key of Object.keys(body)) delete body[key];
         Object.assign(body, nextBody);
         const opt = document.createElement('option');
@@ -7232,7 +7265,11 @@ function upsertCharacterBoundRuntimeOptions(character, presets, { preferredSelec
             opt.selected = true;
         }
         optgroup.appendChild(opt);
-        characterBoundPresetState.runtimeOptions.set(value, { name, body });
+        characterBoundPresetState.runtimeOptions.set(value, {
+            name,
+            body,
+            ...(preservedAppliedBody ? { appliedBody: preservedAppliedBody } : {}),
+        });
     }
     if (optgroup.children.length === 0) {
         return { prepared: false, selectedValue: '', selectedRestored: false, selectedBodyChanged: false };
@@ -7475,10 +7512,13 @@ export function captureCharacterBoundSettingsSave(settings, owner = null) {
     const { character, id, name, slot } = resolved;
     const cached = characterBoundPresetState.runtimeOptions.get(ghost.ghostValue);
     if (!cached?.body) return null;
+    const nextBody = cloneAsJsonWire(stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(settings, { includeConnectionFields: false })));
+    const unchangedFromApplied = Boolean(cached.appliedBody && lodash.isEqual(nextBody, cached.appliedBody));
     return {
         character, id, name, ghostValue: ghost.ghostValue, cached, cacheIdentity: cardCacheLineage.capture(cached.body), bodyIdentity: cardBodyLineage.capture(slot.preset),
         before: cloneAsJsonWire(slot.preset),
-        body: cloneAsJsonWire(stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(settings, { includeConnectionFields: false }))),
+        body: nextBody,
+        unchangedFromApplied,
         owner: owner ? { source: structuredClone(owner.source) } : null,
     };
 }
@@ -7493,6 +7533,7 @@ export function refreshCharacterBoundPresetCache(target, body) {
         const live = cached.body;
         for (const key of Object.keys(live)) delete live[key];
         Object.assign(live, next);
+        cached.appliedBody = cloneAsJsonWire(body);
         cardCacheLineage.acknowledge(live, target.cacheIdentity);
     }
 }
@@ -7540,7 +7581,7 @@ export async function persistCapturedCharacterBoundSettings(target, { path, valu
 async function syncCharacterBoundPresetFromSettings(outcome = null) {
     if (outcome && Object.hasOwn(outcome, 'cardPresetSave')) {
         const captured = outcome.cardPresetSave;
-        if (captured && !captured.owner) {
+        if (captured && !captured.owner && !captured.unchangedFromApplied) {
             try { await persistCapturedCharacterBoundSettings(captured); } catch (error) { console.error('Failed to sync character-bound chat completion preset from settings', error); }
         }
         return;
@@ -8401,8 +8442,16 @@ async function onLogitBiasPresetImportFileChange(e) {
     }
 
     const name = file.name.replace(/\.[^/.]+$/, '');
-    const importedFile = await parseJsonFile(file);
-    e.target.value = '';
+    let importedFile;
+    try {
+        importedFile = await parseJsonFile(file);
+    } catch (error) {
+        console.error('Failed to parse logit bias preset file:', error);
+        toastr.error(t`Invalid JSON format`);
+        return;
+    } finally {
+        e.target.value = '';
+    }
 
     if (name in oai_settings.bias_presets) {
         toastr.error(t`Preset name should be unique.`);
@@ -8731,7 +8780,21 @@ function normalizePromptsForUnsavedCheck(prompts) {
         return [];
     }
 
-    return prompts
+    const defaultPrompts = Array.isArray(chatCompletionDefaultPrompts?.prompts)
+        ? chatCompletionDefaultPrompts.prompts
+        : [];
+    const effectivePrompts = prompts.length === 0
+        ? defaultPrompts
+        : [
+            ...prompts,
+            ...defaultPrompts.filter(defaultPrompt =>
+                typeof defaultPrompt?.identifier === 'string'
+                && defaultPrompt.identifier.length > 0
+                && !prompts.some(prompt => prompt?.identifier === defaultPrompt.identifier),
+            ),
+        ];
+
+    return effectivePrompts
         .map((prompt, index) => normalizePromptEntryForUnsavedCheck(prompt, index))
         .filter(prompt => prompt.identifier.length > 0)
         .sort((a, b) => {
@@ -9143,6 +9206,14 @@ function onSettingsPresetChange(event) {
                 }
 
                 await syncOpenAIPresetUiAfterApply();
+                if (requestedUsingCharacterBound) {
+                    const activeEntry = characterBoundPresetState.runtimeOptions.get(committedSelectValue);
+                    if (activeEntry) {
+                        activeEntry.appliedBody = cloneAsJsonWire(
+                            stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(oai_settings, { includeConnectionFields: false })),
+                        );
+                    }
+                }
                 saveSettingsDebounced(0, { directSave: true });
                 await eventSource.emit(event_types.OAI_PRESET_CHANGED_AFTER);
                 await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'openai', name: requestedPresetName });
@@ -9629,8 +9700,6 @@ async function onModelChange(_event, data) {
         oai_settings.openai_max_context = Math.min(oai_settings.openai_max_context, Number($('#openai_max_context').attr('max')));
         $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
 
-        $('#openai_reverse_proxy').attr('placeholder', 'https://api.anthropic.com/v1');
-
         oai_settings.temp_openai = Math.min(claude_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', claude_max_temp).val(oai_settings.temp_openai).trigger('input');
     }
@@ -9639,8 +9708,6 @@ async function onModelChange(_event, data) {
         $('#openai_max_context').attr('max', getCapabilityMaxContext(oai_settings.chat_completion_source, value, oai_settings.max_context_unlocked, max_128k));
         oai_settings.openai_max_context = Math.min(oai_settings.openai_max_context, Number($('#openai_max_context').attr('max')));
         $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
-
-        $('#openai_reverse_proxy').attr('placeholder', 'https://api.openai.com/v1');
 
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
@@ -9887,18 +9954,51 @@ async function onNewPresetClick() {
 }
 
 /**
- * Warns when Base URL and the legacy reverse proxy URL are both set, because
- * URL resolution prefers `reverse_proxy` and silently ignores `base_url`.
+ * Syncs visibility of legacy reverse-proxy warnings and Base URL conflict warnings.
+ * Legacy proxy warnings only apply when `reverse_proxy` is set; `base_url` uses
+ * the provider's regular API key and ignores `proxy_password`.
  */
 export function updateReverseProxyConflictWarning() {
     const hasProxy = String(oai_settings.reverse_proxy || '').trim() !== '';
     const hasBaseUrl = String(oai_settings.base_url || '').trim() !== '';
+    $('.reverse_proxy_warning').toggle(hasProxy);
     $('#reverse_proxy_conflict_warning').toggle(hasProxy && hasBaseUrl);
+}
+
+const ENDPOINT_URL_PLACEHOLDERS = Object.freeze({
+    [chat_completion_sources.OPENAI]: 'https://api.openai.com/v1',
+    [chat_completion_sources.CLAUDE]: 'https://api.anthropic.com/v1',
+    [chat_completion_sources.OPENROUTER]: 'https://openrouter.ai/api/v1',
+    [chat_completion_sources.AI21]: 'https://api.ai21.com/studio/v1',
+    [chat_completion_sources.MAKERSUITE]: 'https://generativelanguage.googleapis.com',
+    [chat_completion_sources.VERTEXAI]: 'https://aiplatform.googleapis.com',
+    [chat_completion_sources.MISTRALAI]: 'https://api.mistral.ai/v1',
+    [chat_completion_sources.COHERE]: 'https://api.cohere.ai/v2',
+    [chat_completion_sources.PERPLEXITY]: 'https://api.perplexity.ai',
+    [chat_completion_sources.GROQ]: 'https://api.groq.com/openai/v1',
+    [chat_completion_sources.ELECTRONHUB]: 'https://api.electronhub.ai/v1',
+    [chat_completion_sources.CHUTES]: 'https://llm.chutes.ai/v1',
+    [chat_completion_sources.NANOGPT]: 'https://nano-gpt.com/api/v1',
+    [chat_completion_sources.DEEPSEEK]: 'https://api.deepseek.com',
+    [chat_completion_sources.AIMLAPI]: 'https://api.aimlapi.com/v1',
+    [chat_completion_sources.XAI]: 'https://api.x.ai/v1',
+    [chat_completion_sources.POLLINATIONS]: 'https://gen.pollinations.ai/v1',
+    [chat_completion_sources.MOONSHOT]: 'https://api.moonshot.ai/v1',
+    [chat_completion_sources.FIREWORKS]: 'https://api.fireworks.ai/inference/v1',
+    [chat_completion_sources.ZAI]: 'https://api.z.ai/api/paas/v4',
+    [chat_completion_sources.SILICONFLOW]: 'https://api.siliconflow.com/v1',
+    [chat_completion_sources.WORKERS_AI]: 'https://api.cloudflare.com/client/v4/accounts',
+    [chat_completion_sources.MINIMAX]: 'https://api.minimax.io/v1',
+});
+
+function updateEndpointUrlPlaceholders(source = oai_settings.chat_completion_source) {
+    const placeholder = ENDPOINT_URL_PLACEHOLDERS[source] || 'https://api.openai.com/v1';
+    $('#openai_base_url').attr('placeholder', placeholder);
+    $('#openai_reverse_proxy').attr('placeholder', placeholder);
 }
 
 function onReverseProxyInput() {
     oai_settings.reverse_proxy = String($(this).val());
-    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
     updateReverseProxyConflictWarning();
     updateFeatureSupportFlags();
     saveSettingsDebounced();
@@ -10102,6 +10202,7 @@ function toggleChatCompletionForms() {
     applyCustomProviderControls();
     setToolReasoningControls();
     updateKimiPartialNameVisibility();
+    updateEndpointUrlPlaceholders();
     renderAdditionalParametersSummary();
 }
 
@@ -10656,6 +10757,7 @@ $('#delete_proxy').on('click', async function () {
         $('#openai_reverse_proxy').val(selected_proxy.url);
         oai_settings.proxy_password = selected_proxy.password;
         $('#openai_proxy_access_key').val(selected_proxy.password);
+        updateReverseProxyConflictWarning();
 
         saveSettingsDebounced();
         $('#openai_proxy_preset').val(selected_proxy.name);
@@ -11974,7 +12076,6 @@ export function initOpenAI() {
             const restoredBaseUrl = String(slotMap[nextSource] || '').trim();
             oai_settings.base_url = restoredBaseUrl;
             $('#openai_base_url').val(restoredBaseUrl);
-            $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
             updateReverseProxyConflictWarning();
         }
         toggleChatCompletionForms();
@@ -12030,12 +12131,6 @@ export function initOpenAI() {
         saveSettingsDebounced();
     });
 
-    $('#openai_show_external_models').on('input', function () {
-        oai_settings.show_external_models = !!$(this).prop('checked');
-        $('#openai_external_category').toggle(oai_settings.show_external_models);
-        saveSettingsDebounced();
-    });
-
     $('#openai_proxy_access_key').on('input', function () {
         oai_settings.proxy_password = String($(this).val());
         saveSettingsDebounced();
@@ -12044,7 +12139,6 @@ export function initOpenAI() {
     $('#openai_base_url').on('input', function () {
         oai_settings.base_url = String($(this).val()).trim();
         syncBaseUrlSlotForSource(oai_settings.chat_completion_source, oai_settings.base_url);
-        $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
         updateReverseProxyConflictWarning();
         updateFeatureSupportFlags();
         saveSettingsDebounced();
@@ -12467,7 +12561,7 @@ export function initOpenAI() {
             }
             const $picker = $(select);
             const pickerEl = $picker.get(0);
-            if (value && $picker.find(`option[value="${CSS.escape(value)}"]`).length > 0) {
+            if (value && hasVisibleSelectOption(pickerEl, value)) {
                 $picker.val(value);
             } else if (pickerEl) {
                 // .val('') is a no-op on a <select> without an empty option — it

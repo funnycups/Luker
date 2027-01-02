@@ -38,7 +38,10 @@ describe('resolvePlatformPackageName', () => {
         expect(resolvePlatformPackageName({ platform: 'win32', arch: 'x64' })).toBe('@funnycups/luker-native-win32-x64');
         expect(resolvePlatformPackageName({ platform: 'win32', arch: 'arm64' })).toBe('@funnycups/luker-native-win32-arm64');
         expect(resolvePlatformPackageName({ platform: 'freebsd', arch: 'x64' })).toBeNull();
-        expect(resolvePlatformPackageName({ platform: 'android', arch: 'arm64' })).toBeNull();
+        expect(resolvePlatformPackageName({ platform: 'android', arch: 'arm64' })).toBe('@funnycups/luker-native-android-arm64');
+        expect(resolvePlatformPackageName({ platform: 'android', arch: 'arm' })).toBe('@funnycups/luker-native-android-arm');
+        expect(resolvePlatformPackageName({ platform: 'android', arch: 'x64' })).toBe('@funnycups/luker-native-android-x64');
+        expect(resolvePlatformPackageName({ platform: 'android', arch: 'ia32' })).toBeNull();
     });
 });
 

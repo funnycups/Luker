@@ -8,6 +8,7 @@ import { startRustfsContainer } from './s3-container.js';
 import { settleCleanup } from './container-lifecycle.js';
 import { startS3Proxy } from './s3-proxy.js';
 import { resolveWarmupBundlesDir, startServer } from '../../harness/server.js';
+import { dismissStartupOnboardingDialogs } from './page.js';
 import { backendCard, openLanSyncPanel, setSyncSchedule, userRootOf } from './sync.js';
 import { createWorldBook, selectWorldBook } from './ui-worldinfo.js';
 
@@ -28,9 +29,15 @@ export async function awaitS3Page(page) {
 }
 
 export async function reloadS3Page(page) {
+    const whatsNew = page.waitForResponse(
+        response => new URL(response.url()).pathname === '/api/users/whats-new',
+        { timeout: 30_000 },
+    ).catch(() => null);
     await page.reload();
     await awaitS3Page(page);
+    await whatsNew;
     await expect(page.locator('dialog.popup[open] .onboarding')).toHaveCount(0);
+    await dismissStartupOnboardingDialogs(page, { expectQuickSetup: false });
 }
 
 export async function onboardS3Page(page, baseURL) {
@@ -42,34 +49,7 @@ export async function onboardS3Page(page, baseURL) {
     await welcome.locator('.popup-button-ok').click();
     await expect(welcome).toHaveCount(0);
     expect((await saved).ok()).toBe(true);
-
-    // Dismiss follow-up startup onboarding dialogs (core settings-onboarding prompts + Workbench quick-setup)
-    // so subsequent clicks in the main UI are not blocked by native onboarding dialogs.
-    const followUpModal = page.locator('dialog.popup.so-dialog, dialog.popup.lw-onb-dialog').first();
-    const shown = await followUpModal.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
-    if (shown) {
-        for (let i = 0; i < 4; i += 1) {
-            const coreDialog = page.locator('dialog.popup.so-dialog').first();
-            if (!(await coreDialog.isVisible().catch(() => false))) break;
-            const laterBtn = coreDialog.locator('button.popup-btn.is-ghost').first();
-            await laterBtn.click();
-            await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
-        }
-        const quickSetup = page.locator('dialog.popup.lw-onb-dialog').first();
-        if (await quickSetup.isVisible().catch(() => false)) {
-            const onbSaved = page.waitForResponse(
-                response => {
-                    const p = new URL(response.url()).pathname;
-                    return (p === '/api/settings/patch' || p === '/api/settings/save')
-                        && response.request().method() === 'POST';
-                },
-                { timeout: 10_000 },
-            );
-            await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
-            await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0, { timeout: 10_000 });
-            expect((await onbSaved).ok()).toBe(true);
-        }
-    }
+    await dismissStartupOnboardingDialogs(page, { expectQuickSetup: true });
 }
 
 export async function createReadyWorldBook(page, name) {
@@ -87,11 +67,13 @@ async function awaitWorldEditor(page, name) {
     // and binding the new editor. Read its existing render state, never mutate it.
     await page.waitForFunction(wanted => {
         const list = window.$('#world_popup_entries_list');
+        const toolbar = document.getElementById('world_entry_bulk_toolbar');
         return list.data('worldEntryRenderName') === wanted
+            && document.querySelector('#world_popup_entries_list #WIEntryHeaderTitlesPC') !== null
             && document.querySelector('#world_info_pagination .paginationjs') !== null
             && document.querySelector('#world_editor_select option:checked')?.textContent === wanted
-            && window.$._data(document.querySelector('#world_popup_new'), 'events')?.click?.some(entry => String(entry.handler).includes('createWorldInfoEntry'))
-            && window.$._data(document.querySelector('#world_popup_name_button'), 'events')?.click?.some(entry => String(entry.handler).includes('renameWorldInfo'));
+            && toolbar !== null
+            && !toolbar.classList.contains('displayNone');
     }, name, { timeout: 30_000 });
 }
 

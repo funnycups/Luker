@@ -10360,47 +10360,37 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 }
 
 /**
- * Only leaves entries with the highest key matching score in each group.
- * @param {Record<string, WIScanEntry[]>} groups The groups to filter
+ * Only leaves entries with the highest key matching score in the group.
+ * @param {string} key The group name
+ * @param {WIScanEntry[]} group The group entries to filter
  * @param {WorldInfoBuffer} buffer The buffer to use for scoring
  * @param {(entry: WIScanEntry) => void} removeEntry The function to remove an entry
  * @param {number} scanState The current scan state
- * @param {Map<string, boolean>} hasStickyMap The sticky entries map
  */
-function filterGroupsByScoring(groups, buffer, removeEntry, scanState, hasStickyMap) {
-    for (const [key, group] of Object.entries(groups)) {
-        // Group scoring is disabled both globally and for the group entries
-        if (!world_info_use_group_scoring && !group.some(x => x.useGroupScoring)) {
-            console.debug(`[WI] Skipping group scoring for group '${key}'`);
+function filterGroupByScoring(key, group, buffer, removeEntry, scanState) {
+    // Group scoring is disabled both globally and for the group entries
+    if (!world_info_use_group_scoring && !group.some(x => x.useGroupScoring)) {
+        console.debug(`[WI] Skipping group scoring for group '${key}'`);
+        return;
+    }
+
+    const scores = group.map(entry => buffer.getScore(entry, scanState));
+    const maxScore = Math.max(...scores);
+    console.debug(`[WI] Group '${key}' max score:`, maxScore);
+    //console.table(group.map((entry, i) => ({ uid: entry.uid, key: JSON.stringify(entry.key), score: scores[i] })));
+
+    for (let i = 0; i < group.length; i++) {
+        const isScored = group[i].useGroupScoring ?? world_info_use_group_scoring;
+
+        if (!isScored) {
             continue;
         }
 
-        // If the group has any sticky entries, the rest are already removed by the timed effects filter
-        const hasAnySticky = hasStickyMap.get(key);
-        if (hasAnySticky) {
-            console.debug(`[WI] Skipping group scoring check, group '${key}' has sticky entries`);
-            continue;
-        }
-
-        const scores = group.map(entry => buffer.getScore(entry, scanState));
-        const maxScore = Math.max(...scores);
-        console.debug(`[WI] Group '${key}' max score:`, maxScore);
-        //console.table(group.map((entry, i) => ({ uid: entry.uid, key: JSON.stringify(entry.key), score: scores[i] })));
-
-        for (let i = 0; i < group.length; i++) {
-            const isScored = group[i].useGroupScoring ?? world_info_use_group_scoring;
-
-            if (!isScored) {
-                continue;
-            }
-
-            if (scores[i] < maxScore) {
-                console.debug(`[WI] Entry ${group[i].uid}`, `removed as score loser from inclusion group '${key}'`, group[i]);
-                removeEntry(group[i]);
-                group.splice(i, 1);
-                scores.splice(i, 1);
-                i--;
-            }
+        if (scores[i] < maxScore) {
+            console.debug(`[WI] Entry ${group[i].uid}`, `removed as score loser from inclusion group '${key}'`, group[i]);
+            removeEntry(group[i]);
+            scores.splice(i, 1);
+            i--;
         }
     }
 }
@@ -10422,7 +10412,7 @@ function filterGroupsByTimedEffects(groups, timedEffects, removeEntry) {
         // If the group has any sticky entries, leave only the sticky entries
         const stickyEntries = group.filter(x => timedEffects.isEffectActive('sticky', x));
         if (stickyEntries.length) {
-            for (const entry of group) {
+            for (const entry of [...group]) {
                 if (stickyEntries.includes(entry)) {
                     continue;
                 }
@@ -10466,8 +10456,9 @@ function filterGroupsByTimedEffects(groups, timedEffects, removeEntry) {
 function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanState, timedEffects) {
     console.debug('[WI] --- INCLUSION GROUP CHECKS ---');
 
+    const splitGroups = (group) => [...new Set(splitCsv(group))];
     const grouped = newEntries.filter(x => x.group).reduce((acc, item) => {
-        item.group.split(/,\s*/).filter(x => x).forEach(group => {
+        splitGroups(item.group).forEach(group => {
             if (!acc[group]) {
                 acc[group] = [];
             }
@@ -10481,9 +10472,15 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
         return;
     }
 
-    const removeEntry = (entry) => newEntries.splice(newEntries.indexOf(entry), 1);
+    // An entry that is removed from one of its groups must not win a later one.
+    const removeEntry = (entry) => {
+        for (const list of [newEntries, ...Object.values(grouped)]) {
+            const index = list.indexOf(entry);
+            if (index !== -1) list.splice(index, 1);
+        }
+    };
     function removeAllBut(group, chosen, logging = true) {
-        for (const entry of group) {
+        for (const entry of [...group]) {
             if (entry === chosen) {
                 continue;
             }
@@ -10494,7 +10491,16 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
     }
 
     const hasStickyMap = filterGroupsByTimedEffects(grouped, timedEffects, removeEntry);
-    filterGroupsByScoring(grouped, buffer, removeEntry, scanState, hasStickyMap);
+
+    // Groups that were already activated have no free place. Clear them first, so their entries do not win other groups.
+    const activatedGroups = new Set(Array.from(allActivatedEntries.values()).flatMap(x => splitGroups(x.group)));
+    for (const [key, group] of Object.entries(grouped)) {
+        if (activatedGroups.has(key) && !hasStickyMap.get(key)) {
+            console.debug(`[WI] Skipping inclusion group check, group '${key}' was already activated`);
+            // We need to forcefully deactivate all other entries in the group
+            removeAllBut(group, null, false);
+        }
+    }
 
     for (const [key, group] of Object.entries(grouped)) {
         console.debug(`[WI] Checking inclusion group '${key}' with ${group.length} entries`, group);
@@ -10506,15 +10512,13 @@ function filterByInclusionGroups(newEntries, allActivatedEntries, buffer, scanSt
             continue;
         }
 
-        if (Array.from(allActivatedEntries.values()).some(x => x.group === key)) {
-            console.debug(`[WI] Skipping inclusion group check, group '${key}' was already activated`);
-            // We need to forcefully deactivate all other entries in the group
-            removeAllBut(group, null, false);
+        if (!Array.isArray(group) || group.length <= 1) {
+            console.debug('[WI] Skipping inclusion group check, only one entry');
             continue;
         }
 
-        if (!Array.isArray(group) || group.length <= 1) {
-            console.debug('[WI] Skipping inclusion group check, only one entry');
+        filterGroupByScoring(key, group, buffer, removeEntry, scanState);
+        if (group.length <= 1) {
             continue;
         }
 
@@ -11223,12 +11227,13 @@ export async function importWorldInfo(file) {
 
     const worldName = file.name.substr(0, file.name.lastIndexOf('.'));
     const sanitizedWorldName = await getSanitizedWorldInfoName(worldName);
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });
-    if (!allowed) {
-        return false;
-    }
 
     try {
+        const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });
+        if (!allowed) {
+            return false;
+        }
+
         const result = await fetch('/api/worldinfo/import', {
             method: 'POST',
             headers: getRequestHeaders({ omitContentType: true }),
@@ -11853,7 +11858,12 @@ export function initWorldInfo() {
         const finalName = await Popup.show.input(t`Create a new World Info`, t`Enter a name for the new file:`, tempName);
 
         if (finalName) {
-            await createNewWorldInfo(finalName, { interactive: true });
+            try {
+                await createNewWorldInfo(finalName, { interactive: true });
+            } catch (error) {
+                console.error('Error creating world info:', error);
+                toastr.error(String(error?.message || error), t`Failed to create World Info`);
+            }
         }
     });
 

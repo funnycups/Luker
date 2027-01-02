@@ -357,15 +357,6 @@ export function buildConnectionProfileViewModel(profile, options = {}) {
 
     const knobs = resolveChatProfileKnobs(source);
 
-    const reasoningTemplate = String(source['reasoning-template'] ?? '').trim();
-    if (reasoningTemplate) {
-        details.push({
-            key: 'reasoning-template',
-            labelKey: 'Reasoning Template',
-            value: reasoningTemplate,
-        });
-    }
-
     if (knobs.customPromptPostProcessing) {
         const meta = PROMPT_POST_PROCESSING_META[knobs.customPromptPostProcessing];
         details.push({

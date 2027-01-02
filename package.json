@@ -187,7 +187,7 @@
         "type": "git",
         "url": "git+https://github.com/funnycups/Luker.git"
     },
-    "version": "2.11.0-rc.2",
+    "version": "2.11.0-rc.3",
     "scripts": {
         "init": "node src/server-init.js",
         "start": "node server.js",
@@ -256,5 +256,18 @@
         "eslint-plugin-luker": "file:./eslint-rules",
         "eslint-plugin-playwright": "^2.3.0",
         "typescript": "^5.9.3"
+    },
+    "optionalDependencies": {
+        "@funnycups/luker-native-android-arm": "1.0.0",
+        "@funnycups/luker-native-android-arm64": "1.0.0",
+        "@funnycups/luker-native-android-x64": "1.0.0",
+        "@funnycups/luker-native-darwin-arm64": "1.0.0",
+        "@funnycups/luker-native-darwin-x64": "1.0.0",
+        "@funnycups/luker-native-linux-arm64-gnu": "1.0.0",
+        "@funnycups/luker-native-linux-arm64-musl": "1.0.0",
+        "@funnycups/luker-native-linux-x64-gnu": "1.0.0",
+        "@funnycups/luker-native-linux-x64-musl": "1.0.0",
+        "@funnycups/luker-native-win32-arm64": "1.0.0",
+        "@funnycups/luker-native-win32-x64": "1.0.0"
     }
 }

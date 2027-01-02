@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Synchronizes root `package.json` `optionalDependencies` with the version in
-// `native-core/package-version.json` after the 8 `@funnycups/luker-native-*`
-// packages have been published to npm.
+// `native-core/package-version.json` after the `@funnycups/luker-native-*`
+// platform packages have been published to npm.
 
 import fs from 'node:fs';
 import path from 'node:path';

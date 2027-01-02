@@ -125,7 +125,7 @@ body.hideChatAvatars .welcomePanel .recentChatList .recentChat .avatar {
 }
 
 .welcomeRecent .recentChatList .recentChat:hover {
-    background-color: var(--white30a);
+    background-color: var(--luker-surface-hover);
 }
 
 .welcomeRecent .recentChatList .recentChat .recentChatInfo {

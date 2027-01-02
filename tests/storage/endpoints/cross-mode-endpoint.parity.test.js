@@ -398,4 +398,81 @@ if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
             }
         });
     });
+
+    describe('wrapped fs archive cross-mode restore into sqlite endpoint', () => {
+        let harness;
+
+        beforeEach(async () => {
+            harness = await makeEndpointHarness({
+                mode: 'sqlite',
+                mount: (app, { dirs }) => {
+                    const uploadsDir = path.join(path.dirname(dirs.root), 'wrapped-uploads');
+                    fs.mkdirSync(uploadsDir, { recursive: true });
+                    app.set('uploadsPath', uploadsDir);
+                    app.use('/api/users', usersPrivateRouter);
+                },
+            });
+            globalThis.DATA_ROOT = harness.dataRoot;
+        });
+
+        async function buildWrappedFsZip(zipPath) {
+            await new Promise((resolve, reject) => {
+                const out = fs.createWriteStream(zipPath);
+                const arc = archiver('zip');
+                arc.on('error', reject);
+                out.on('close', resolve);
+                arc.pipe(out);
+                arc.append(JSON.stringify({ user_name: 'wrapped-http' }), { name: 'data/default-user/settings.json' });
+                arc.append(
+                    JSON.stringify({ user_name: 'wrapped-http' }) + '\n' +
+                    JSON.stringify({ name: 'User', mes: 'wrapped sqlite restore 你好', is_user: true }),
+                    { name: 'data/default-user/chats/Alice/c1.jsonl' },
+                );
+                arc.append(JSON.stringify({ entries: { '0': { content: 'lore' } } }), { name: 'data/default-user/worlds/w1.json' });
+                arc.append('PNGDATA', { name: 'data/default-user/characters/Alice.png' });
+                arc.append(JSON.stringify({ user_name: 'ignored-internal' }), { name: 'data/_internal/settings.json' });
+                arc.append('appledouble', { name: '__MACOSX/data/default-user/settings.json' });
+                arc.finalize();
+            });
+        }
+
+        test('POST /api/users/restore-backup migrates wrapped data/<handle>/ archive into sqlite with accurate counts', async () => {
+            const zipPath = path.join(harness.dataRoot, `wrapped-restore-${randomBytes(4).toString('hex')}.zip`);
+            await buildWrappedFsZip(zipPath);
+
+            const uploadId = await uploadArchiveToSession(harness.server, fs.readFileSync(zipPath), { handle: harness.handle });
+            const res = await request(harness.server)
+                .post('/api/users/restore-backup')
+                .send({ uploadId, handle: harness.handle, mode: 'overwrite', selection: ALL_SELECTION });
+
+            expect(res.status).toBe(200);
+            expect(res.body.crossMode?.sourceKind).toBe('fs');
+            expect(res.body.crossMode?.destKind).toBe('sqlite');
+            expect(res.body.crossMode?.converted?.settings).toBe(1);
+            expect(res.body.crossMode?.converted?.chats).toBe(1);
+            expect(res.body.crossMode?.converted?.worlds).toBe(1);
+            expect(res.body.restoredCount).toBe(1);
+            expect(res.body.skippedCount).toBe(2);
+            expect(res.body.rejectedCount).toBe(0);
+            expect((await getSettingsRepo().get(harness.handle))?.user_name).toBe('wrapped-http');
+            expect((await getChatRepo().get(harness.handle, 'Alice', 'c1'))?.body[0]?.mes).toBe('wrapped sqlite restore 你好');
+            expect(await getWorldInfoRepo().get(harness.handle, 'w1')).toBeTruthy();
+            expect(fs.readFileSync(path.join(harness.dirs.characters, 'Alice.png'), 'utf8')).toBe('PNGDATA');
+        });
+
+        test('POST /api/users/import/data-zip migrates wrapped data/<handle>/ archive into sqlite', async () => {
+            const zipPath = path.join(harness.dataRoot, `wrapped-datazip-${randomBytes(4).toString('hex')}.zip`);
+            await buildWrappedFsZip(zipPath);
+
+            const res = await request(harness.server)
+                .post('/api/users/import/data-zip')
+                .field('mode', 'merge')
+                .attach('avatar', zipPath);
+
+            expect(res.status).toBe(200);
+            expect(res.body.crossMode?.converted?.chats).toBe(1);
+            expect((await getChatRepo().get(harness.handle, 'Alice', 'c1'))?.body[0]?.mes).toBe('wrapped sqlite restore 你好');
+            expect(fs.readFileSync(path.join(harness.dirs.characters, 'Alice.png'), 'utf8')).toBe('PNGDATA');
+        });
+    });
 }

@@ -586,7 +586,6 @@
         "chat_completion_source": "custom",
         "max_context_unlocked": false,
         "api_url_scale": "",
-        "show_external_models": false,
         "proxy_password": "",
         "assistant_prefill": "",
         "assistant_impersonation": "",
