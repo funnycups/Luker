@@ -1,3 +1,5 @@
+import { constants, isUtf8 } from 'node:buffer';
+
 import { getNativeBinding } from '../native/binding.js';
 import { UnreadableResourceError } from '../storage/errors.js';
 
@@ -28,6 +30,25 @@ export function getNativeJsonEngine() {
  */
 export function isNativeJsonAvailable() {
     return getNativeJsonEngine() !== null;
+}
+
+/**
+ * Returns true if the JS parser has the final say about a chat that the native parser refused.
+ * simdjson also refuses documents that JSON.parse accepts and JSON.stringify writes, such as
+ * unpaired surrogates, integers beyond 64 bits and nesting deeper than 1024 levels.
+ * Files that are not valid UTF-8 stay refused. Reading them replaces the damaged bytes, and the
+ * next save would make that permanent.
+ *
+ * @param {unknown} code Native error code
+ * @param {() => Buffer | undefined} readBytes Reads the file, called only for parse errors
+ * @returns {boolean}
+ */
+export function canRetryJsonlInJs(code, readBytes) {
+    if (code !== 'LUKER_JSONL_PARSE_ERROR') {
+        return false;
+    }
+    const bytes = readBytes();
+    return bytes !== undefined && bytes.length <= constants.MAX_STRING_LENGTH && isUtf8(bytes);
 }
 
 /**

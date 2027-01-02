@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { getChatRepo, getGroupRepo, getStorageEngine } from '../storage/index.js';
@@ -7,7 +8,7 @@ import { formatBytes, isPathUnderParent } from '../util.js';
 import { hasUnsafePathToken, resolveCharDirectory, resolveChatTarget, resolveHandle } from './common.js';
 import { ChatValidationError } from './errors.js';
 import { formatChatExport } from './importers.js';
-import { getNativeJsonEngine, isNativeJsonlFormatErrorCode } from './jsonl-native.js';
+import { canRetryJsonlInJs, getNativeJsonEngine, isNativeJsonlFormatErrorCode } from './jsonl-native.js';
 import { ensureRecentChatIndex } from './recent-index.js';
 import {
     getMatchPreview,
@@ -179,6 +180,15 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
                     if (scan.code === 'LUKER_JSONL_ENOENT') {
                         continue;
                     }
+                    // The chat can be deleted while the native search runs.
+                    const readBytes = () => fs.existsSync(candidatePaths[i]) ? fs.readFileSync(candidatePaths[i]) : undefined;
+                    if (canRetryJsonlInJs(scan.code, readBytes)) {
+                        const item = await searchChatDocument(repo, handle, candidates[i], query, fragments);
+                        if (item) {
+                            results.push(item);
+                        }
+                        continue;
+                    }
                     if (isNativeJsonlFormatErrorCode(scan.code)) {
                         console.warn(`searchChats: skipping unreadable chat ${entry.key.charDir || ''}/${entry.key.name}`, scan.error);
                         continue;
@@ -227,90 +237,105 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
     }
 
     const results = [];
-    for (const { entry, avatar, group } of candidates) {
+    for (const candidate of candidates) {
         if (results.length >= limit) {
             break;
         }
-
-        let chat;
-        try {
-            chat = await repo.get(handle, entry.key.charDir, entry.key.name, {
-                isGroup: entry.key.isGroup,
-                groupId: entry.key.groupId,
-            });
-        } catch (error) {
-            if (!(error instanceof UnreadableResourceError)) {
-                throw error;
-            }
-            console.warn(`searchChats: skipping unreadable chat ${entry.key.charDir || ''}/${entry.key.name}`, error.message);
-            continue;
+        const item = await searchChatDocument(repo, handle, candidate, query, fragments);
+        if (item) {
+            results.push(item);
         }
-        if (chat == null) {
-            continue;
-        }
-
-        const body = Array.isArray(chat.body) ? chat.body : [];
-        const messageCount = body.length;
-        const isEmpty = messageCount === 0;
-        const last = messageCount > 0 ? body[messageCount - 1] : null;
-
-        let matchedByText = false;
-        let matchedMessage = '';
-        if (fragments.length === 0) {
-            matchedByText = true;
-        } else {
-            let missing = fragments;
-            for (const message of body) {
-                const text = String(message?.mes ?? '');
-                const lowered = text.toLowerCase();
-                missing = missing.filter(fragment => !lowered.includes(fragment));
-                if (missing.length === 0) {
-                    matchedByText = true;
-                    matchedMessage = text;
-                    break;
-                }
-            }
-        }
-
-        const loweredName = String(entry.key.name ?? '').toLowerCase();
-        const matchedByName = fragments.length === 0 || fragments.every(fragment => loweredName.includes(fragment));
-        const matched = matchedByText || matchedByName;
-
-        if (!matched) {
-            continue;
-        }
-        if (query && isEmpty && !matchedByName) {
-            continue;
-        }
-
-        const serializedSize = Buffer.byteLength(
-            (chat.header ? JSON.stringify(chat.header) : '') +
-            (body.length ? '\n' + body.map(m => JSON.stringify(m)).join('\n') : ''),
-            'utf8',
-        );
-
-        const updatedAtMs = normalizeChatTimestampMs(entry.updatedAt);
-        const item = {
-            file_name: `${entry.key.name}.jsonl`,
-            file_size: formatBytes(serializedSize),
-            message_count: messageCount,
-            is_empty: isEmpty,
-            last_mes: last?.send_date || new Date(updatedAtMs).toISOString(),
-            preview_message: getPreviewMessage(last?.mes || ''),
-        };
-        if (matchedMessage) {
-            item.match_message = getMatchPreview(matchedMessage, fragments);
-        }
-        if (avatar !== undefined) {
-            item.avatar = avatar;
-        }
-        if (group !== undefined) {
-            item.group = group;
-        }
-        results.push(item);
     }
 
     return results;
+}
+
+/**
+ * Searches one chat with the JS parser.
+ * @param {import('../storage/repositories/chat-repo.js').ChatRepo} repo
+ * @param {string} handle
+ * @param {{ entry: object, avatar?: string, group?: string }} candidate
+ * @param {string | undefined} query
+ * @param {string[]} fragments Lowercase words of the query
+ * @returns {Promise<object | null>} The search result, or null when the chat does not match or is unreadable
+ */
+async function searchChatDocument(repo, handle, { entry, avatar, group }, query, fragments) {
+    let chat;
+    try {
+        chat = await repo.get(handle, entry.key.charDir, entry.key.name, {
+            isGroup: entry.key.isGroup,
+            groupId: entry.key.groupId,
+        });
+    } catch (error) {
+        if (!(error instanceof UnreadableResourceError)) {
+            throw error;
+        }
+        console.warn(`searchChats: skipping unreadable chat ${entry.key.charDir || ''}/${entry.key.name}`, error.message);
+        return null;
+    }
+    if (chat == null) {
+        return null;
+    }
+
+    const body = Array.isArray(chat.body) ? chat.body : [];
+    const messageCount = body.length;
+    const isEmpty = messageCount === 0;
+    const last = messageCount > 0 ? body[messageCount - 1] : null;
+
+    let matchedByText = false;
+    let matchedMessage = '';
+    if (fragments.length === 0) {
+        matchedByText = true;
+    } else {
+        let missing = fragments;
+        for (const message of body) {
+            const text = String(message?.mes ?? '');
+            const lowered = text.toLowerCase();
+            missing = missing.filter(fragment => !lowered.includes(fragment));
+            if (missing.length === 0) {
+                matchedByText = true;
+                matchedMessage = text;
+                break;
+            }
+        }
+    }
+
+    const loweredName = String(entry.key.name ?? '').toLowerCase();
+    const matchedByName = fragments.length === 0 || fragments.every(fragment => loweredName.includes(fragment));
+    const matched = matchedByText || matchedByName;
+
+    if (!matched) {
+        return null;
+    }
+    if (query && isEmpty && !matchedByName) {
+        return null;
+    }
+
+    const serializedSize = Buffer.byteLength(
+        (chat.header ? JSON.stringify(chat.header) : '') +
+        (body.length ? '\n' + body.map(m => JSON.stringify(m)).join('\n') : ''),
+        'utf8',
+    );
+
+    const updatedAtMs = normalizeChatTimestampMs(entry.updatedAt);
+    const item = {
+        file_name: `${entry.key.name}.jsonl`,
+        file_size: formatBytes(serializedSize),
+        message_count: messageCount,
+        is_empty: isEmpty,
+        last_mes: last?.send_date || new Date(updatedAtMs).toISOString(),
+        preview_message: getPreviewMessage(last?.mes || ''),
+    };
+    if (matchedMessage) {
+        item.match_message = getMatchPreview(matchedMessage, fragments);
+    }
+    if (avatar !== undefined) {
+        item.avatar = avatar;
+    }
+    if (group !== undefined) {
+        item.group = group;
+    }
+    return item;
 }
 
 /**

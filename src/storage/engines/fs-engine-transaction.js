@@ -34,7 +34,7 @@ import { invalidateCurrentJsonFile, readCurrentJsonFile, readCurrentJsonFileEntr
 import { jsonTypeOf } from './json-value.js';
 import { ByteBoundedLruMap } from '../../util/byte-budget.js';
 import { computeServerMemoryBudgets } from '../../util/memory-budget.js';
-import { getNativeJsonEngine, mapNativeJsonlError } from '../../chats/jsonl-native.js';
+import { canRetryJsonlInJs, getNativeJsonEngine, mapNativeJsonlError } from '../../chats/jsonl-native.js';
 
 export class FsTransaction {
     constructor({ directoriesByHandle }) {
@@ -519,23 +519,29 @@ function registerChatHandler(tx) {
         },
     });
 
-    const invokeNativeJsonl = (filePath, fn) => {
-        try {
-            return fn();
-        } catch (error) {
-            const mapped = mapNativeJsonlError(error, filePath);
-            if (mapped) throw mapped;
-            throw error;
+    // Runs a chat reader with the native engine when there is one, and with `null`
+    // (plain JS) when there is none or when it refused a file that JS may still read.
+    const withNativeJsonl = (read) => (key, ...args) => {
+        const nativeJson = getNativeJsonEngine();
+        if (nativeJson) {
+            try {
+                return read(nativeJson, key, ...args);
+            } catch (error) {
+                const filePath = chatFilePath(key);
+                if (!canRetryJsonlInJs(error?.code, () => readOwnedBytes(key, filePath)?.bytes)) {
+                    throw mapNativeJsonlError(error, filePath) ?? error;
+                }
+            }
         }
+        return read(null, key, ...args);
     };
 
-    tx.getChatHeader = (key) => {
-        const nativeJson = getNativeJsonEngine();
+    tx.getChatHeader = withNativeJsonl((nativeJson, key) => {
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return null;
-            const inspected = invokeNativeJsonl(filePath, () => nativeJson.inspectJsonlBuffer(owned.bytes));
+            const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             const header = parseChatJson(inspected.headerJson, `${filePath} line 1`);
             return {
                 key,
@@ -563,15 +569,14 @@ function registerChatHandler(tx) {
             updatedAt: record.updatedAt,
             createdAt: record.createdAt,
         };
-    };
+    });
 
-    tx.getChatInfo = (key) => {
-        const nativeJson = getNativeJsonEngine();
+    tx.getChatInfo = withNativeJsonl((nativeJson, key) => {
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return null;
-            const inspected = invokeNativeJsonl(filePath, () => nativeJson.inspectJsonlBuffer(owned.bytes));
+            const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             const header = parseChatJson(inspected.headerJson, `${filePath} line 1`);
             const lastMessage = inspected.lastMessageJson !== null
                 ? parseChatJson(inspected.lastMessageJson, `${filePath} line ${inspected.messageCount + 1}`)
@@ -604,18 +609,17 @@ function registerChatHandler(tx) {
             updatedAt: record.updatedAt,
             createdAt: record.createdAt,
         };
-    };
+    });
 
-    tx.getChatMessagesBySeq = (key, seqs) => {
+    tx.getChatMessagesBySeq = withNativeJsonl((nativeJson, key, seqs) => {
         const out = new Map();
         if (!Array.isArray(seqs) || seqs.length === 0) return out;
-        const nativeJson = getNativeJsonEngine();
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return out;
             const validSeqs = seqs.filter((n) => Number.isInteger(n) && n >= 0);
-            const items = invokeNativeJsonl(filePath, () => nativeJson.readJsonlBySeqBuffer(owned.bytes, validSeqs));
+            const items = nativeJson.readJsonlBySeqBuffer(owned.bytes, validSeqs);
             const bySeq = new Map();
             for (const item of items) {
                 bySeq.set(item.seq, item.json);
@@ -637,16 +641,15 @@ function registerChatHandler(tx) {
             }
         }
         return out;
-    };
+    });
 
-    tx.getChatMessagesRange = (key, fromSeq = 0) => {
-        const nativeJson = getNativeJsonEngine();
+    tx.getChatMessagesRange = withNativeJsonl((nativeJson, key, fromSeq = 0) => {
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return [];
             const start = Math.max(0, Number(fromSeq) || 0);
-            const rawLines = invokeNativeJsonl(filePath, () => nativeJson.readJsonlRangeBuffer(owned.bytes, start));
+            const rawLines = nativeJson.readJsonlRangeBuffer(owned.bytes, start);
             const out = new Array(rawLines.length);
             for (let i = 0; i < rawLines.length; i++) {
                 const seq = start + i;
@@ -663,15 +666,14 @@ function registerChatHandler(tx) {
             out.push({ seq, doc: body[seq] });
         }
         return out;
-    };
+    });
 
-    tx.getLastChatMessage = (key) => {
-        const nativeJson = getNativeJsonEngine();
+    tx.getLastChatMessage = withNativeJsonl((nativeJson, key) => {
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return null;
-            const inspected = invokeNativeJsonl(filePath, () => nativeJson.inspectJsonlBuffer(owned.bytes));
+            const inspected = nativeJson.inspectJsonlBuffer(owned.bytes);
             if (inspected.messageCount === 0 || inspected.lastMessageJson === null) {
                 return null;
             }
@@ -685,22 +687,21 @@ function registerChatHandler(tx) {
         if (!selected || selected.record.body.length === 0) return null;
         const seq = selected.record.body.length - 1;
         return { seq, doc: selected.record.body[seq] };
-    };
+    });
 
-    tx.findChatMessagesByGenIds = (key, { genIds = [], lukerGenIds = [] } = {}) => {
+    tx.findChatMessagesByGenIds = withNativeJsonl((nativeJson, key, { genIds = [], lukerGenIds = [] } = {}) => {
         const matchedGenIds = new Set();
         const matchedLukerGenIds = new Set();
         if (genIds.length === 0 && lukerGenIds.length === 0) {
             return { matchedGenIds, matchedLukerGenIds };
         }
-        const nativeJson = getNativeJsonEngine();
         if (nativeJson) {
             const filePath = chatFilePath(key);
             const owned = readOwnedBytes(key, filePath);
             if (!owned) return { matchedGenIds, matchedLukerGenIds };
             const wantGen = genIds.filter((s) => typeof s === 'string' && s.length > 0);
             const wantLuker = lukerGenIds.filter((s) => typeof s === 'string' && s.length > 0);
-            const res = invokeNativeJsonl(filePath, () => nativeJson.findGenIdsBuffer(owned.bytes, wantGen, wantLuker));
+            const res = nativeJson.findGenIdsBuffer(owned.bytes, wantGen, wantLuker);
             for (const gid of res.matchedGenIds) matchedGenIds.add(gid);
             for (const lgid of res.matchedLukerGenIds) matchedLukerGenIds.add(lgid);
             return { matchedGenIds, matchedLukerGenIds };
@@ -720,7 +721,7 @@ function registerChatHandler(tx) {
             }
         }
         return { matchedGenIds, matchedLukerGenIds };
-    };
+    });
 
     const assertFsExpectedIntegrity = (selected, expectedIntegrity) => {
         if (expectedIntegrity !== null && expectedIntegrity !== undefined

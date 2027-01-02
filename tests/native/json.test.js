@@ -75,6 +75,22 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
         const corruptFile = path.join(dirs.chats, 'Alice', 'corrupt-chat.jsonl');
         fs.writeFileSync(corruptFile, `${JSON.stringify({ chat_metadata: {} })}\n{broken json\n`, 'utf8');
 
+        // Valid for JSON.parse, refused by the native parser. Each needs its own file,
+        // because the native parser stops at the first line it refuses.
+        const jsOnlyValues = {
+            'lone-surrogate': '"cut emoji \\ud83c"',
+            'huge-integer': '100000000000000000000',
+            'huge-exponent': '1e400',
+            'deep-nesting': `${'['.repeat(1100)}${']'.repeat(1100)}`,
+        };
+        for (const [name, value] of Object.entries(jsOnlyValues)) {
+            fs.writeFileSync(path.join(dirs.chats, 'Alice', `${name}.jsonl`), [
+                '{"user_name":"Tester","chat_metadata":{"integrity":"js-only"}}',
+                `{"name":"Alice","mes":"Gamma fragment","extra":{"gen_id":"gid-${name}","value":${value}}}`,
+                '{"name":"Tester","mes":"Delta tail","send_date":"2026-04-01T00:00:00.000Z"}',
+            ].join('\n'), 'utf8');
+        }
+
         const collectSnapshot = async (nativeEnabled) => withNativeAddonEnv(nativeEnabled, addonPath, async () => {
             expect(isNativeJsonAvailable()).toBe(nativeEnabled);
             await initStorage({ mode: 'fs', directoriesByHandle: () => dirs });
@@ -131,6 +147,17 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
                     bomFullDoc: await tx.getResource(keyBom),
                     missingInfo: tx.getChatInfo(keyMissing),
                     corruptErrors,
+                    jsOnly: Object.keys(jsOnlyValues).map((name) => {
+                        const key = { kind: 'chat', handle, charDir: 'Alice', name, isGroup: false };
+                        return {
+                            header: tx.getChatHeader(key),
+                            info: tx.getChatInfo(key),
+                            last: tx.getLastChatMessage(key),
+                            range: tx.getChatMessagesRange(key, 0),
+                            bySeq: [...tx.getChatMessagesBySeq(key, [0]).entries()],
+                            genIds: [...tx.findChatMessagesByGenIds(key, { genIds: [`gid-${name}`] }).matchedGenIds],
+                        };
+                    }),
                 };
             });
 
@@ -139,6 +166,7 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
             const searchCrossMsg = await searchChats(owner, { charDir: 'Alice', query: 'alpha привет tiếng việt ὀδυσσεύς' });
             const searchName = await searchChats(owner, { charDir: 'Alice', query: 'name-match' });
             const searchCjk = await searchChats(owner, { charDir: 'Alice', query: '汉字' });
+            const searchJsOnly = await searchChats(owner, { charDir: 'Alice', query: 'gamma delta' });
             const searchLimited = await searchChats(owner, { charDir: 'Alice', query: '', max: 2 });
 
             return {
@@ -147,6 +175,7 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
                 searchCrossMsg,
                 searchName,
                 searchCjk,
+                searchJsOnly,
                 searchLimited,
             };
         });
@@ -156,8 +185,30 @@ describe('native C++20 JSONL parity across FsEngine and searchChats', () => {
 
         expect(nativeSnapshot).toEqual(jsSnapshot);
         expect(nativeSnapshot.txResults.corruptErrors.getChatInfo.isUnreadable).toBe(true);
+        expect(nativeSnapshot.searchAll.map((r) => r.file_name)).not.toContain('corrupt-chat.jsonl');
+        expect(nativeSnapshot.txResults.jsOnly.map((r) => [r.info.integrity, r.info.messageCount, r.range.length]))
+            .toEqual(Object.keys(jsOnlyValues).map(() => ['js-only', 2, 2]));
+        expect(nativeSnapshot.searchJsOnly.map((r) => r.file_name).sort())
+            .toEqual(Object.keys(jsOnlyValues).map((name) => `${name}.jsonl`).sort());
         expect(nativeSnapshot.searchCrossMsg).toHaveLength(1);
         expect(nativeSnapshot.searchCrossMsg[0].file_name).toBe('rich-chat.jsonl');
         expect(nativeSnapshot.searchName.map((r) => r.file_name)).toEqual(['name-match-only.jsonl']);
+
+        await withNativeAddonEnv(true, addonPath, async () => {
+            const append = (name) => repo.append(handle, 'Alice', name, [{ name: 'Tester', mes: 'Saved' }], 'js-only');
+            await append('lone-surrogate');
+            expect((await repo.get(handle, 'Alice', 'lone-surrogate')).body.map(m => m.mes)).toEqual(['Gamma fragment', 'Delta tail', 'Saved']);
+
+            // Saving a chat that is not UTF-8 would replace the bytes that cannot be decoded
+            const gbkFile = path.join(dirs.chats, 'Alice', 'gbk.jsonl');
+            const gbkBytes = Buffer.concat([
+                Buffer.from('{"chat_metadata":{"integrity":"js-only"}}\n{"mes":"'), Buffer.from([0xc4, 0xe3]), Buffer.from('"}\n'),
+            ]);
+            fs.writeFileSync(gbkFile, gbkBytes);
+            await expect(append('gbk')).rejects.toThrow(UnreadableResourceError);
+            expect(fs.readFileSync(gbkFile)).toEqual(gbkBytes);
+            const found = await searchChats({ handle, directories: dirs }, { charDir: 'Alice', query: '' });
+            expect(found.map((r) => r.file_name)).not.toContain('gbk.jsonl');
+        });
     });
 });
