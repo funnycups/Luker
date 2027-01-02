@@ -29,6 +29,7 @@ import {
     getPerformanceWatchdog,
     getRequestHeaders,
     getThumbnailUrl,
+    isExtensionPromptSubstituted,
     main_api,
     max_context,
     menu_type,
@@ -2333,15 +2334,23 @@ export function collectScriptInjectPromptFields({ substitute = substituteParams 
         };
     }
 
+    const resolveScriptInjectText = (prompt) => {
+        const trimmed = String(prompt?.value ?? '').trim();
+        if (!trimmed) {
+            return '';
+        }
+        return isExtensionPromptSubstituted(prompt) ? trimmed : substitute(trimmed);
+    };
+
     const before = injectEntries
         .filter(prompt => Number(prompt?.position) === extension_prompt_types.BEFORE_PROMPT)
-        .map(prompt => substitute(String(prompt?.value ?? '').trim()))
+        .map(resolveScriptInjectText)
         .filter(Boolean)
         .join('\n')
         .trim();
     const after = injectEntries
         .filter(prompt => Number(prompt?.position) === extension_prompt_types.IN_PROMPT)
-        .map(prompt => substitute(String(prompt?.value ?? '').trim()))
+        .map(resolveScriptInjectText)
         .filter(Boolean)
         .join('\n')
         .trim();
@@ -2351,7 +2360,7 @@ export function collectScriptInjectPromptFields({ substitute = substituteParams 
         if (Number(prompt?.position) !== extension_prompt_types.IN_CHAT) {
             continue;
         }
-        const content = substitute(String(prompt?.value ?? '').trim());
+        const content = resolveScriptInjectText(prompt);
         if (!content) {
             continue;
         }

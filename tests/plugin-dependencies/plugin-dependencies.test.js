@@ -33,7 +33,14 @@ describe('getPluginDependencyStatus', () => {
     test('no package.json means no dependencies', () => {
         const root = makePlugin(undefined);
         expect(getPluginDependencyStatus(root)).toEqual({
-            hasDependencies: false, declared: [], missing: [], needsInstall: false,
+            hasDependencies: false,
+            declared: [],
+            required: [],
+            optional: [],
+            missing: [],
+            missingRequired: [],
+            missingOptional: [],
+            needsInstall: false,
         });
     });
 
@@ -45,7 +52,14 @@ describe('getPluginDependencyStatus', () => {
     test('declared dependency with no node_modules is missing', () => {
         const root = makePlugin({ dependencies: { dayjs: '^1.11.13' } });
         expect(getPluginDependencyStatus(root)).toEqual({
-            hasDependencies: true, declared: ['dayjs'], missing: ['dayjs'], needsInstall: true,
+            hasDependencies: true,
+            declared: ['dayjs'],
+            required: ['dayjs'],
+            optional: [],
+            missing: ['dayjs'],
+            missingRequired: ['dayjs'],
+            missingOptional: [],
+            needsInstall: true,
         });
     });
 
@@ -55,18 +69,32 @@ describe('getPluginDependencyStatus', () => {
         fs.mkdirSync(installed, { recursive: true });
         fs.writeFileSync(path.join(installed, 'package.json'), '{}');
         expect(getPluginDependencyStatus(root)).toEqual({
-            hasDependencies: true, declared: ['dayjs'], missing: [], needsInstall: false,
+            hasDependencies: true,
+            declared: ['dayjs'],
+            required: ['dayjs'],
+            optional: [],
+            missing: [],
+            missingRequired: [],
+            missingOptional: [],
+            needsInstall: false,
         });
     });
 
-    test('optional-only dependencies expose the install action', () => {
+    test('optional-only dependencies report missingOptional without marking needsInstall', () => {
         const root = makePlugin({ optionalDependencies: { 'tiny-dep': '1.0.0' } });
         expect(getPluginDependencyStatus(root)).toEqual({
-            hasDependencies: true, declared: ['tiny-dep'], missing: ['tiny-dep'], needsInstall: true,
+            hasDependencies: true,
+            declared: ['tiny-dep'],
+            required: [],
+            optional: ['tiny-dep'],
+            missing: ['tiny-dep'],
+            missingRequired: [],
+            missingOptional: ['tiny-dep'],
+            needsInstall: false,
         });
     });
 
-    test('overlapping declarations count installed optional dependencies once', () => {
+    test('overlapping declarations classify shared packages as optional and separate required missing', () => {
         const root = makePlugin({
             dependencies: { required: '1.0.0', shared: '1.0.0' },
             optionalDependencies: { shared: '2.0.0', optional: '1.0.0' },
@@ -78,7 +106,14 @@ describe('getPluginDependencyStatus', () => {
             fs.writeFileSync(path.join(installed, 'package.json'), '{}');
         }
         expect(getPluginDependencyStatus(root)).toEqual({
-            hasDependencies: true, declared: ['optional', 'required', 'shared'], missing: ['required'], needsInstall: true,
+            hasDependencies: true,
+            declared: ['optional', 'required', 'shared'],
+            required: ['required'],
+            optional: ['optional', 'shared'],
+            missing: ['required'],
+            missingRequired: ['required'],
+            missingOptional: [],
+            needsInstall: true,
         });
     });
 });
@@ -108,9 +143,52 @@ describe('installPluginDependencies', () => {
         expect(result.installed).toBe(true);
         expect(result.manager).toBe(options.forceManager || 'npm');
         expect(getPluginDependencyStatus(result.path)).toEqual({
-            hasDependencies: true, declared: ['tiny-dep'], missing: [], needsInstall: false,
+            hasDependencies: true,
+            declared: ['tiny-dep'],
+            required: [],
+            optional: ['tiny-dep'],
+            missing: [],
+            missingRequired: [],
+            missingOptional: [],
+            needsInstall: false,
         });
         expect(require(path.join(result.path, 'index.js')).value).toBe(42);
+    }, 120000);
+
+    test.each([{}, { forceManager: 'arborist' }])('installs required dependencies while tolerating skipped optional dependencies with %j', async (options) => {
+        const pluginsPath = makeInstalledFixture('dependencies');
+        const optDep = path.join(pluginsPath, 'os-incompatible-opt');
+        fs.mkdirSync(optDep, { recursive: true });
+        fs.writeFileSync(path.join(optDep, 'package.json'), JSON.stringify({
+            name: 'os-incompatible-opt',
+            version: '1.0.0',
+            os: ['__luker_nonexistent_os__'],
+        }));
+
+        const pluginPkgPath = path.join(pluginsPath, 'demo-plugin', 'package.json');
+        const pluginPkg = JSON.parse(fs.readFileSync(pluginPkgPath, 'utf8'));
+        pluginPkg.optionalDependencies = { 'os-incompatible-opt': `file:${optDep}` };
+        fs.writeFileSync(pluginPkgPath, JSON.stringify(pluginPkg));
+
+        const first = await installPluginDependencies(pluginsPath, 'demo-plugin', options);
+        expect(first.installed).toBe(true);
+        expect(first.manager).toBe(options.forceManager || 'npm');
+        expect(getPluginDependencyStatus(first.path)).toEqual({
+            hasDependencies: true,
+            declared: ['os-incompatible-opt', 'tiny-dep'],
+            required: ['tiny-dep'],
+            optional: ['os-incompatible-opt'],
+            missing: ['os-incompatible-opt'],
+            missingRequired: [],
+            missingOptional: ['os-incompatible-opt'],
+            needsInstall: false,
+        });
+        expect(require(path.join(first.path, 'index.js')).value).toBe(42);
+
+        const second = await installPluginDependencies(pluginsPath, 'demo-plugin', options);
+        expect(second.installed).toBe(false);
+        expect(second.manager).toBe(options.forceManager || 'npm');
+        expect(getPluginDependencyStatus(second.path).missingOptional).toEqual(['os-incompatible-opt']);
     }, 120000);
 
     test('installs declared dependencies and reports the manager', async () => {

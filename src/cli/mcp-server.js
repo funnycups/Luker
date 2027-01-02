@@ -99,7 +99,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
     {
         name: 'luker_vfs_bash',
-        description: 'Execute a sandboxed Bash pipeline (rg, grep, jq, sed, awk, ls, find, wc, diff, cp, mv, rm) on the server directly over LukerVfs and /scratch. Persistent mutations performed within one bash call are recorded together as a single undoable turn and return turnId.',
+        description: 'Execute a sandboxed Bash pipeline (rg, grep, jq, python3 when bashPython is true in /env.json, sed, awk, ls, find, wc, diff, cp, mv, rm) on the server directly over LukerVfs and /scratch. Persistent mutations performed within one bash call are recorded together as a single undoable turn and return turnId.',
         inputSchema: {
             type: 'object',
             properties: {

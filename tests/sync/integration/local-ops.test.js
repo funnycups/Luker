@@ -125,8 +125,9 @@ describe('local sync operations', () => {
         B.write('worlds/w.json', 'DISPLAYED_CURRENT');
         await writeRecords(r2, { 'worlds/w.json': record('2', { kept: oid('DISPLAYED_CURRENT'), ours: oid('DISPLAYED_CURRENT') }) });
         const [shown] = (await readPendingState(ctxMap(['r1', r1], ['r2', r2]))).conflicts;
+        expect(shown.stale).toBe(true);
         const choice = reviewedChoice(shown, 'current');
-        expect(choice.review.currentVersions).toEqual({ r1: oid('K'), r2: oid('DISPLAYED_CURRENT') });
+        expect(choice.review.currentVersions).toEqual({ r1: oid('DISPLAYED_CURRENT'), r2: oid('DISPLAYED_CURRENT') });
         expect(choice.review.backendId).toBe('r2');
         const metadata = (await mainFiles(r2)).get(CONFLICTS_PATH).oid;
         const object = path.join(getShadowPaths({ userRoot: B.userRoot, peerId: 'r2' }).gitDir, 'objects', metadata.slice(0, 2), metadata.slice(2));
@@ -144,6 +145,41 @@ describe('local sync operations', () => {
         } finally { fs.writeFileSync(object, original); }
         expect(B.read('worlds/w.json')).toBe('DISPLAYED_CURRENT');
         expect((await readPendingState(ctxMap(['r1', r1], ['r2', r2]))).conflicts).toEqual([expect.objectContaining({ path: 'worlds/w.json', backends: ['r2'] })]);
+    });
+
+    test('a repaired lagging backend observes live current version and resolves without snapshot mismatch', async () => {
+        const B = device(); B.write('worlds/w.json', 'K');
+        const r1 = { ...withoutBackend(B.ctx), backendId: 'r1' };
+        const r2 = { ...withoutBackend(B.ctx), backendId: 'r2' };
+        await writeRecords(r1, { 'worlds/w.json': record('1', { kept: oid('K'), ours: oid('K'), theirs: oid('T1') }) });
+        B.write('worlds/w.json', 'R2_COMMITTED');
+        await writeRecords(r2, { 'worlds/w.json': record('2', { kept: oid('R2_COMMITTED'), ours: oid('R2_COMMITTED'), theirs: oid('T2') }) });
+        const [initial] = (await readPendingState(ctxMap(['r1', r1], ['r2', r2]))).conflicts;
+        const firstChoice = reviewedChoice(initial, 'current');
+        const metadata = (await mainFiles(r1)).get(CONFLICTS_PATH).oid;
+        const object = path.join(getShadowPaths({ userRoot: B.userRoot, peerId: 'r1' }).gitDir, 'objects', metadata.slice(0, 2), metadata.slice(2));
+        const original = fs.readFileSync(object);
+        fs.writeFileSync(object, 'unreadable lagging metadata');
+        try {
+            const firstResults = await applyConflictChoices(ctxMap(['r1', r1], ['r2', r2]), [firstChoice]);
+            expect(firstResults).toEqual([expect.objectContaining({ path: 'worlds/w.json', backends: ['r2'], committedBackends: ['r2'], applied: false })]);
+        } finally {
+            fs.writeFileSync(object, original);
+        }
+        const [repaired] = (await readPendingState(ctxMap(['r1', r1], ['r2', r2]))).conflicts;
+        expect(repaired).toMatchObject({
+            path: 'worlds/w.json',
+            backendId: 'r1',
+            backends: ['r1'],
+            kept: oid('K'),
+            current: oid('R2_COMMITTED'),
+            stale: true,
+            currentVersions: { r1: oid('R2_COMMITTED') },
+        });
+        const repairedResults = await applyConflictChoices(ctxMap(['r1', r1], ['r2', r2]), [reviewedChoice(repaired, 'current')]);
+        expect(repairedResults).toEqual([{ path: 'worlds/w.json', backends: ['r1'], committedBackends: ['r1'], applied: true }]);
+        expect(B.read('worlds/w.json')).toBe('R2_COMMITTED');
+        expect((await readPendingState(ctxMap(['r1', r1], ['r2', r2]))).conflicts).toEqual([]);
     });
 
     test('production read contexts admit a fresh mutation context before ensureShadowRepo', async () => {

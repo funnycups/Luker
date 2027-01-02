@@ -30,7 +30,6 @@ import { findCanonicalNameInList } from './util/lookup-name.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
 import { getOrderedPresetNames, getSortableDelay, versionCompare } from './utils.js';
-import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 
 export let koboldai_settings;
 export let koboldai_setting_names;
@@ -301,7 +300,7 @@ export async function generateKoboldWithStreaming(generate_data, signal, { onLuk
     const response = await withProfileRetry(async () => {
         return await fetch('/api/backends/kobold/generate', {
             headers: getRequestHeaders(),
-            body: JSON.stringify(unescapeMacroBracesInRequestData(generate_data)),
+            body: JSON.stringify(generate_data),
             method: 'POST',
             signal: signal,
         });

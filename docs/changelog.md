@@ -14,6 +14,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Client Apps
 
 - Fixed text input prompts failing to open in the desktop app.
+- Added Generation Complete Notification support to the HarmonyOS app across chat replies, AI Assistant, and Image Studio, clearing delivered alerts automatically when returning to the app.
+- Fixed Android background keep-alive prematurely clearing ongoing progress notifications, suppressing background completion and failure alerts, and keeping idle background pages active, and clear delivered completion notifications automatically when returning to the Android and iOS apps.
 
 ### Connections & Models
 
@@ -25,13 +27,24 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Added prebuilt native core packages for Android Termux on arm64, arm, and x64.
+- Fixed macro brace unescaping at the request boundary corrupting JSON escape sequences in tool messages and code payloads by moving <span v-pre>`\{{`</span> decoding into single-pass macro evaluation and skipping macro substitution on tool messages.
 - Fixed custom reasoning tag auto-parsing when streaming replies begin with whitespace, prior to chat persistence, and across non-last message swipes.
 - Automatically apply reasoning parsing, variable macro extraction, and message events when reopening chats containing server-persisted replies.
 - Reduced redundant DOM writes and broad style recalculation when reopening the User Settings and Backgrounds drawers in long chats.
+- Fixed deleting a character together with its bound lorebook failing with a server error when the characters directory contains plain PNG images without character card metadata.
+- Logged native core activation status on server startup with guidance to install missing prebuilt packages or identify unsupported platforms, and included native core runtime status in admin diagnostics exports.
+
+### Server Plugins
+
+- Separated optional dependencies from required dependencies in server plugin status, displaying missing package names and reporting skipped optional packages after installation.
 
 ### Themes
 
 - Adapted global controls, regex highlighting, hover states, and extension panels to light themes, and fixed theme resolution for standalone dialogs and the built-in preset viewer.
+
+### Workbench
+
+- Enabled sandboxed CPython `python3` execution inside virtual filesystem shell sessions across desktop, server, Termux, and Android runtimes with automatic capability reporting to AI Assistant, `luker-cli`, and MCP clients.
 
 </details>
 

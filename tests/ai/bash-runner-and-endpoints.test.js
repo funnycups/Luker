@@ -1578,10 +1578,106 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             });
             const pluginEnv = JSON.parse(await pluginAdminVfs.readFile('/env.json'));
             expect(pluginEnv.isAdmin).toBe(true);
+            expect(pluginEnv.bashPython).toBe(true);
             expect(await pluginAdminVfs.readdir('/runtime/perf')).toContain('server.json');
         } finally {
             quotaSvc.dispose();
             quotaHub.dispose();
+        }
+    });
+
+    test('sandboxed CPython python3 mutates LukerVfs with TurnLedger undo, enforces host isolation and read-only mode, and aborts cleanly', async () => {
+        const hostSecretPath = path.join(tempRoot, 'host-secret-outside-vfs.txt');
+        fs.writeFileSync(hostSecretPath, 'TOP_SECRET_HOST_ONLY\n', 'utf8');
+
+        const beginRes = await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-py', turnId: 'turn-py-1' })
+            .expect(200);
+        expect(beginRes.body.capabilities).toEqual({ bashPython: true });
+
+        // Read/modify persistent LukerVfs JSON via python3 -> /scratch -> cp (and verify host file cannot be read)
+        const pyRes = await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-py',
+                turnId: 'turn-py-1',
+                command: [
+                    'python3 -c \'',
+                    'import json, os',
+                    `host_visible = os.path.exists(${JSON.stringify(hostSecretPath)})`,
+                    'd = json.load(open("/settings/global_variables.json"))',
+                    'd["py_updated"] = "from-cpython"',
+                    'with open("/scratch/gv_py.json", "w", encoding="utf-8") as f:',
+                    '    json.dump(d, f, indent=2)',
+                    '    f.write("\\n")',
+                    'print(json.dumps({"host_visible": host_visible, "alpha": d.get("alpha")}))',
+                    '\' && cp /scratch/gv_py.json /settings/global_variables.json',
+                ].join('\n'),
+            })
+            .expect(200);
+        expect(pyRes.body.exitCode).toBe(0);
+        expect(JSON.parse(pyRes.body.stdout.trim())).toEqual({
+            host_visible: false,
+            alpha: 'one',
+        });
+
+        const finRes = await request(app)
+            .post('/api/ai/turns/finalize')
+            .send({ sessionId: 'sess-py', turnId: 'turn-py-1' })
+            .expect(200);
+        expect(finRes.body.changes).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ path: '/settings/global_variables.json', action: 'modify' }),
+            ]),
+        );
+
+        const afterPy = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-py', path: '/settings/global_variables.json' })
+            .expect(200);
+        expect(afterPy.body.content).toContain('"py_updated": "from-cpython"');
+
+        // TurnLedger revert undoes the python3 mutation cleanly
+        await request(app)
+            .post('/api/ai/turns/revert')
+            .send({ turnId: 'turn-py-1' })
+            .expect(200);
+        const afterRevert = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-py', path: '/settings/global_variables.json' })
+            .expect(200);
+        expect(afterRevert.body.content).not.toContain('py_updated');
+
+        // Read-only mode blocks persistent python3 writes with HTTP 503 storage_read_only
+        setReadOnly(true, 'readonly python check');
+        try {
+            const roPy = await request(app)
+                .post('/api/ai/vfs/bash')
+                .send({
+                    sessionId: 'sess-py',
+                    command: 'python3 -c \'open("/settings/global_variables.json", "w").write("{}\\n")\'',
+                });
+            expect(roPy.status).toBe(503);
+            expect(roPy.body).toMatchObject({ error: 'storage_read_only' });
+        } finally {
+            setReadOnly(false);
+        }
+
+        // AbortSignal terminates an infinite CPython loop cleanly without hanging
+        const scratchFs = new InMemoryFs();
+        const vfs = createLukerVfs({ owner, sessionId: 'sess-py-abort', scratchFs });
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(new Error('abort-python-loop')), 250);
+        try {
+            await expect(executeVfsBash({
+                vfs,
+                scratchFs,
+                command: 'python3 -c "while True: pass"',
+                signal: ac.signal,
+            })).rejects.toMatchObject({ name: 'AbortError' });
+        } finally {
+            clearTimeout(timer);
         }
     });
 });

@@ -11,6 +11,36 @@ import { MacroRegistry } from './MacroRegistry.js';
 import { isFalseBoolean } from '../../utils.js';
 
 /**
+ * Decode backslash escapes immediately preceding `{{` in source plaintext slices.
+ * Backslashes not preceding `{{` (including single braces `\{` / `\}` and JSON
+ * regexes such as `\\{\\{`) pass through unchanged.
+ *
+ * For `n` consecutive backslashes directly before `{{`:
+ * - each pair `\\` decodes to one literal `\` (`Math.floor(n / 2)` total);
+ * - when `n` is odd, the trailing `\` escapes `{{` (kept inside plaintext by the
+ *   lexer) so literal `{{` is emitted without firing a macro;
+ * - when `n` is even and the slice immediately precedes a macro CST node, the
+ *   trailing `2k` backslashes decode to `k` literal backslashes before the macro.
+ *
+ * Only invoked on source template plaintext slices — never on resolved macro
+ * return values.
+ *
+ * @param {string} text
+ * @param {{ followedByMacro?: boolean }} [options]
+ * @returns {string}
+ */
+function unescapePlaintextMacroOpeners(text, { followedByMacro = false } = {}) {
+    let out = text;
+    if (out.includes('\\{{')) {
+        out = out.replace(/(?<!\\)((?:\\\\)*)\\(\{\{)/g, (_, pairs, opener) => '\\'.repeat(pairs.length / 2) + opener);
+    }
+    if (followedByMacro && out.endsWith('\\\\')) {
+        out = out.replace(/(?<!\\)((?:\\\\)+)$/, (_, pairs) => '\\'.repeat(pairs.length / 2));
+    }
+    return out;
+}
+
+/**
  * @typedef {Object} MacroCall
  * @property {string} name
  * @property {string[]} args
@@ -121,14 +151,18 @@ class MacroCstWalker {
         let cursor = 0;
 
         // Iterate over all items in the document. Evaluate any macro being found, and keep them in the exact same place.
-        for (const item of items) {
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
             if (item.startOffset > cursor) {
-                result += text.slice(cursor, item.startOffset);
+                const gapFollowedByMacro = item.type === 'macro' && !item.keepRaw;
+                result += unescapePlaintextMacroOpeners(text.slice(cursor, item.startOffset), { followedByMacro: gapFollowedByMacro });
             }
 
             // Items can be either plaintext or macro nodes
             if (item.type === 'plaintext') {
-                result += text.slice(item.startOffset, item.endOffset + 1);
+                const next = items[i + 1];
+                const followedByMacro = Boolean(next && next.type === 'macro' && !next.keepRaw && next.startOffset === item.endOffset + 1);
+                result += unescapePlaintextMacroOpeners(text.slice(item.startOffset, item.endOffset + 1), { followedByMacro });
                 cursor = item.endOffset + 1;
             } else if (item.keepRaw) {
                 // Unmatched closing macros stay as raw text
@@ -146,7 +180,7 @@ class MacroCstWalker {
         }
 
         if (cursor < text.length) {
-            result += text.slice(cursor);
+            result += unescapePlaintextMacroOpeners(text.slice(cursor));
         }
 
         return result;
@@ -844,9 +878,9 @@ class MacroCstWalker {
             if (allRanges[i].endOffset > endOffset) endOffset = allRanges[i].endOffset;
         }
 
-        // If no nested macros, return the raw text (trimmed)
+        // If no nested macros, return the raw text (unescaped & trimmed)
         if (nestedMacros.length === 0) {
-            return text.slice(startOffset, endOffset + 1).trim();
+            return unescapePlaintextMacroOpeners(text.slice(startOffset, endOffset + 1)).trim();
         }
 
         // Evaluate nested macros
@@ -862,14 +896,14 @@ class MacroCstWalker {
 
         for (const entry of nestedWithRange) {
             if (entry.range.startOffset > cursor) {
-                result += text.slice(cursor, entry.range.startOffset);
+                result += unescapePlaintextMacroOpeners(text.slice(cursor, entry.range.startOffset), { followedByMacro: true });
             }
             result += this.#evaluateMacroNode(entry.node, context);
             cursor = entry.range.endOffset + 1;
         }
 
         if (cursor <= endOffset) {
-            result += text.slice(cursor, endOffset + 1);
+            result += unescapePlaintextMacroOpeners(text.slice(cursor, endOffset + 1));
         }
 
         return result.trim();
@@ -949,13 +983,17 @@ class MacroCstWalker {
         let result = '';
         let cursor = 0;
 
-        for (const item of items) {
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
             if (item.startOffset > cursor) {
-                result += rawContent.slice(cursor, item.startOffset);
+                const gapFollowedByMacro = item.type === 'macro' && !item.keepRaw;
+                result += unescapePlaintextMacroOpeners(rawContent.slice(cursor, item.startOffset), { followedByMacro: gapFollowedByMacro });
             }
 
             if (item.type === 'plaintext') {
-                result += rawContent.slice(item.startOffset, item.endOffset + 1);
+                const next = items[i + 1];
+                const followedByMacro = Boolean(next && next.type === 'macro' && !next.keepRaw && next.startOffset === item.endOffset + 1);
+                result += unescapePlaintextMacroOpeners(rawContent.slice(item.startOffset, item.endOffset + 1), { followedByMacro });
                 cursor = item.endOffset + 1;
             } else if (item.keepRaw) {
                 // Unmatched closing macros stay as raw text
@@ -973,7 +1011,7 @@ class MacroCstWalker {
         }
 
         if (cursor < rawContent.length) {
-            result += rawContent.slice(cursor);
+            result += unescapePlaintextMacroOpeners(rawContent.slice(cursor));
         }
 
         return result;

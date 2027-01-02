@@ -1071,6 +1071,38 @@ describe('MacroLexer', () => {
             expect(tokens).toEqual(expectedTokens);
         });
     });
+
+    describe('Backslash Escaped Macro Openers', () => {
+        test('keeps odd backslash runs before {{ inside Plaintext without opening a macro', async () => {
+            expect(await runLexerGetTokens('\\{{setvar::a::1}}')).toEqual([
+                { type: 'Plaintext', text: '\\{{setvar::a::1}}' },
+            ]);
+            expect(await runLexerGetTokens('\\\\\\{{setvar::a::1}}')).toEqual([
+                { type: 'Plaintext', text: '\\\\\\{{setvar::a::1}}' },
+            ]);
+        });
+
+        test('splits even backslash runs before {{ so the macro still opens', async () => {
+            expect(await runLexerGetTokens('\\\\{{user}}')).toEqual([
+                { type: 'Plaintext', text: '\\\\' },
+                { type: 'Macro.Start', text: '{{' },
+                { type: 'Macro.Identifier', text: 'user' },
+                { type: 'Macro.End', text: '}}' },
+            ]);
+        });
+
+        test('keeps single braces and JSON regex escapes as Plaintext untouched', async () => {
+            expect(await runLexerGetTokens('regex \\d\\{3\\} and {"re":"\\\\{\\\\{"}')).toEqual([
+                { type: 'Plaintext', text: 'regex \\d\\{3\\} and {"re":"\\\\{\\\\{"}' },
+            ]);
+        });
+
+        test('keeps \\{{ inside inline macro arguments as Unknown instead of opening a nested macro', async () => {
+            const tokens = await runLexerGetTokens('{{setvar::open::\\{{}}');
+            expect(tokens.filter(t => t.type === 'Macro.Start')).toHaveLength(1);
+            expect(tokens.some(t => t.type === 'Unknown' && t.text === '\\{{')).toBe(true);
+        });
+    });
 });
 
 /**

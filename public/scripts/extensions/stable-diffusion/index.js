@@ -1245,7 +1245,7 @@ async function switchGenerationPreset(id) {
         return;
     }
     syncDimensionsToActiveStandardSizing();
-    applySettingsToUi();
+    applySettingsToUi({ preserveFocused: true });
     await refreshLoraCatalog();
     if (seq !== switchGenerationPresetSeq) {
         return;
@@ -8101,6 +8101,9 @@ export async function init() {
             notesLink.href = 'https://docs.sillytavern.app/extensions/stable-diffusion/';
             notesLink.className = 'notes-link';
             notesLink.target = '_blank';
+            notesLink.addEventListener('click', (event) => {
+                event.stopPropagation();
+            });
             const notesSpan = document.createElement('span');
             notesSpan.className = 'note-link-span';
             notesSpan.textContent = '?';

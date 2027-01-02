@@ -293,6 +293,9 @@ export function applyMacroSubstitution(taskMessages, substituteParamsFn) {
         if (!message || typeof message !== 'object') {
             return message;
         }
+        if (String(message.role || '').trim().toLowerCase() === 'tool') {
+            return message;
+        }
         if (message.substituteMacros === false) {
             const { substituteMacros: _skip, ...rest } = message;
             return rest;

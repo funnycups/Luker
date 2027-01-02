@@ -259,6 +259,38 @@ function verifyStagedOutOfBandEntrypoints(stagedDir, { jitless, alienCwd }) {
         ],
         { cwd: alienCwd, stdio: 'pipe' },
     );
+
+    // 4. Verify sandboxed CPython (`python3`) works in JIT-capable staged runtimes
+    // (`mobile-android`) and stays unregistered on `--jitless` targets.
+    execFileSync(
+        process.execPath,
+        [
+            ...(jitless ? ['--jitless'] : []),
+            '-e',
+            [
+                'const { Worker } = require("node:worker_threads");',
+                `const w = new Worker(new URL(${JSON.stringify(bashWorkerUrl)}));`,
+                `const expectPython = ${JSON.stringify(!jitless)};`,
+                'let done = false;',
+                'w.on("error", (e) => { console.error(e); process.exit(1); });',
+                'w.on("exit", (code) => { if (!done) { console.error("bash-worker python probe exited early:", code); process.exit(code || 1); } });',
+                'w.on("message", (msg) => {',
+                '  if (msg?.type === "fs_call") {',
+                '    w.postMessage({ type: "fs_result", execId: msg.execId, id: msg.id, ok: true, value: msg.method === "exists" ? false : null });',
+                '    return;',
+                '  }',
+                '  if (msg?.type === "exec_result" && msg?.execId === 1 && msg?.ok === true) {',
+                '    const ok = expectPython ? (msg.result?.exitCode === 0 && msg.result?.stdout === "{\\"sum\\": 3}\\n") : (msg.result?.exitCode === 127);',
+                '    if (ok) { done = true; w.terminate().then(() => process.exit(0)); return; }',
+                '  }',
+                '  console.error("unexpected bash-worker python probe reply:", msg);',
+                '  process.exit(1);',
+                '});',
+                `w.postMessage({ type: "exec_start", execId: 1, command: ${JSON.stringify('python3 -c \'import json; print(json.dumps({"sum": 1 + 2}))\'')}, cwd: "/", capabilities: {}, initialAllPaths: [] });`,
+            ].join(' '),
+        ],
+        { cwd: alienCwd, stdio: 'pipe' },
+    );
 }
 
 function allocatePort() {

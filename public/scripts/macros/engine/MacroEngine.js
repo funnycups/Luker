@@ -380,14 +380,11 @@ class MacroEngine {
     #registerCorePostProcessors() {
         // Post-processors (priority 0-50 reserved for core)
 
-        // Note on `\{` / `\}` escape handling:
-        // The lexer's `Plaintext` token already accepts `\{` / `\}` as plaintext
-        // (see MacroLexer.js), so an escaped `\{{...}}` in source never starts
-        // a macro. Backslashes survive untouched through every substituteParams
-        // pass — that's deliberate. The single, final unescape happens at the
-        // generation request boundary (see public/scripts/macros/util/escape.js)
-        // so the LLM sees literal `{{...}}` while authoring sources keep the
-        // escape state stable across any number of intermediate substitutes.
+        // Note on `\{{` escape handling:
+        // Odd-length backslash runs before `{{` stay inside `Plaintext` tokens
+        // (see MacroLexer.js) and are decoded on source plaintext slices inside
+        // MacroCstWalker, leaving resolved macro return values and non-macro
+        // braces untouched.
 
         // The original trim macro is reaching over the boundaries of the defined macro. This is not something the engine supports.
         // To treat {{trim}} as it was before, we won't process it by the engine itself,

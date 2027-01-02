@@ -2,7 +2,7 @@
 
 ## Character VFS Paths
 
-- `/character/catalog.json` [RO]: compact character list (`avatar`, `name`, `tags`, `creator`, `character_version`, `date_added`).
+- `/character/catalog.json` [RO]: compact character list (`avatar`, `name`, `tags`, `creator`, `version`, `date_added`).
 - `/character/current` -> `/character/by-avatar/<avatar>` (symlink when a solo character is open).
 - `/character/by-avatar/<avatar|new>/card.json` [RW]: full hydrated V2 character card. Writing `/character/by-avatar/new/card.json` (auto-unique filename) or a new `<stem>.png/card.json` creates a character card.
 - `/character/by-avatar/<avatar>/avatar.png` [RW binary]: character portrait image; copying or writing an image replaces the avatar while preserving embedded V2 card JSON metadata.

@@ -27,6 +27,7 @@ let scratchRoot;
 let pluginsDir;
 let bareRepo;
 let copiedPluginDir;
+let skippedOptionalPluginDir;
 
 /**
  * Build a local bare git repository that serves as the plugin source.
@@ -106,6 +107,27 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     const copiedEntry = path.join(copiedPluginDir, 'index.mjs');
     fs.writeFileSync(copiedEntry, fs.readFileSync(copiedEntry, 'utf8').replace('"example-plugin"', '"copied-plugin"'));
 
+    // Reproduce a plugin with a required dependency plus a platform-incompatible optional dependency.
+    const incompatibleOptDir = path.join(scratchRoot, 'repo', 'os-incompatible-opt');
+    fs.mkdirSync(incompatibleOptDir, { recursive: true });
+    fs.writeFileSync(path.join(incompatibleOptDir, 'package.json'), JSON.stringify({
+        name: 'os-incompatible-opt',
+        version: '1.0.0',
+        os: ['__luker_nonexistent_os__'],
+    }, null, 2));
+    skippedOptionalPluginDir = path.join(pluginsDir, 'partial-optional-plugin');
+    fs.cpSync(path.join(scratchRoot, 'repo', 'example-plugin-work'), skippedOptionalPluginDir, {
+        recursive: true,
+        filter: source => path.basename(source) !== '.git',
+    });
+    const skippedPkgPath = path.join(skippedOptionalPluginDir, 'package.json');
+    const skippedPkg = JSON.parse(fs.readFileSync(skippedPkgPath, 'utf8'));
+    skippedPkg.name = 'partial-optional-plugin';
+    skippedPkg.optionalDependencies = { 'os-incompatible-opt': `file:${incompatibleOptDir}` };
+    fs.writeFileSync(skippedPkgPath, JSON.stringify(skippedPkg));
+    const skippedEntry = path.join(skippedOptionalPluginDir, 'index.mjs');
+    fs.writeFileSync(skippedEntry, fs.readFileSync(skippedEntry, 'utf8').replace('"example-plugin"', '"partial-optional-plugin"'));
+
     server = await startServer({ scope,
         batchKey: 'server-plugins',
         scenarioId: 'install-deps',
@@ -126,13 +148,28 @@ test.describe('Server plugins · dependency install', () => {
         const pluginCard = dir => tab.locator('.dw-card', { has: page.locator('.dw-card-name', { hasText: dir }) });
 
         const copiedRow = pluginCard('copied-plugin');
+        await expect(copiedRow).toHaveAttribute('data-state', 'ok');
+        await expect(copiedRow.locator('.dw-adm-deps')).toContainText('tiny-dep');
         await expect(copiedRow.locator('[data-act="adm-plugin-deps"]')).toBeVisible();
         await page.screenshot({ path: testInfo.outputPath('optional-dependencies-missing.png') });
         await copiedRow.locator('[data-act="adm-plugin-deps"]').click();
         await expect(copiedRow.locator('.dw-card-meta'))
             .toContainText('Dependencies installed', { timeout: 60_000 });
+        await expect(copiedRow.locator('.dw-adm-deps')).toHaveCount(0);
         expect(fs.existsSync(path.join(copiedPluginDir, 'node_modules', 'tiny-dep', 'package.json'))).toBe(true);
         await page.screenshot({ path: testInfo.outputPath('optional-dependencies-installed.png') });
+
+        const partialRow = pluginCard('partial-optional-plugin');
+        await expect(partialRow).toHaveAttribute('data-state', 'attention');
+        await expect(partialRow.locator('.dw-card-meta')).toContainText('Dependencies not installed: 1');
+        await expect(partialRow.locator('.dw-adm-deps')).toContainText('tiny-dep');
+        await expect(partialRow.locator('.dw-adm-deps')).toContainText('os-incompatible-opt');
+        await partialRow.locator('[data-act="adm-plugin-deps"]').click();
+        await expect(partialRow.locator('.dw-card-meta'))
+            .toContainText('Dependencies installed', { timeout: 60_000 });
+        await expect(partialRow).toHaveAttribute('data-state', 'ok');
+        await expect(partialRow.locator('.dw-adm-deps')).toContainText('os-incompatible-opt');
+        await expect(partialRow.locator('.dw-adm-deps')).not.toContainText('tiny-dep');
 
         await tab.locator('[data-model="top.repo"]').fill(bareRepo);
         await tab.locator('[data-act="adm-plugin-install"]').click();
@@ -159,5 +196,8 @@ test.describe('Server plugins · dependency install', () => {
         const copiedResponse = await request.get(`${server.baseURL}/api/plugins/copied-plugin/ping`);
         expect(copiedResponse.ok()).toBe(true);
         expect(await copiedResponse.json()).toEqual({ ok: true, value: 42 });
+        const partialResponse = await request.get(`${server.baseURL}/api/plugins/partial-optional-plugin/ping`);
+        expect(partialResponse.ok()).toBe(true);
+        expect(await partialResponse.json()).toEqual({ ok: true, value: 42 });
     });
 });

@@ -42,6 +42,21 @@ function isThoughtSignaturesEnabled() {
     return !!getConfigValue('gemini.thoughtSignatures', true, 'boolean');
 }
 
+function parseToolInput(raw) {
+    let parsed = raw;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return {};
+        }
+        parsed = tryParse(trimmed);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+    }
+    return parsed;
+}
+
 /**
  * @typedef {object} PromptNames
  * @property {string} charName Character name
@@ -256,21 +271,6 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
     }
 
     // Now replace all further messages that have the role 'system' with the role 'user'. (or all if we're not using one)
-    const parseToolInput = (raw) => {
-        let parsed = raw;
-        if (typeof raw === 'string') {
-            const trimmed = raw.trim();
-            if (!trimmed) {
-                return {};
-            }
-            parsed = tryParse(trimmed);
-        }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return {};
-        }
-        return parsed;
-    };
-
     const convertImageUrlPartToClaudeImage = (imageUrlField) => {
         const rawUrl = typeof imageUrlField === 'string' ? imageUrlField : imageUrlField?.url;
         if (typeof rawUrl !== 'string') return null;
@@ -1615,7 +1615,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                     parts.push({
                         functionCall: {
                             name: toolCall.function.name,
-                            args: tryParse(toolCall.function.arguments) ?? toolCall.function.arguments,
+                            args: parseToolInput(toolCall.function.arguments),
                             ...(wireId ? { id: wireId } : {}),
                         },
                         ...(message.role === 'model' && toolCall.signature ? { thoughtSignature: toolCall.signature } : {}),

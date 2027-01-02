@@ -41,8 +41,8 @@ export const REGEX_HARD_THRESHOLD_MS = 500;
 
 /** Storage key in accountStorage for remembering the last chosen connection profile. */
 export const AI_FIX_PROFILE_STORAGE_KEY = 'regex_ai_fixer_profile_id_v1';
-/** Default response token budget for diagnosis (leaves room for reasoning blocks + JSON). */
-export const AI_FIX_DEFAULT_MAX_TOKENS = 8192;
+/** Default response token budget for diagnosis (matches built-in plugin-only preset ceiling for reasoning models). */
+export const AI_FIX_DEFAULT_MAX_TOKENS = 65535;
 /** Structural sampling window: number of recent chat messages inspected for regression comparison. */
 export const REGRESSION_CHAT_WINDOW = 8;
 /** Structural sampling window: extra chat messages sent to the model alongside a trigger sample. */

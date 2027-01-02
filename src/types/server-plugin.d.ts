@@ -2880,6 +2880,9 @@ export interface ServerPluginAiApi {
             size: number;
             kind: 'image' | 'file';
         }>;
+        capabilities: {
+            bashPython: boolean;
+        };
     }>;
     listTurns(owner: PluginUserOwner): Promise<{
         turns: Array<{
@@ -2959,6 +2962,7 @@ export interface ServerPluginAiApi {
             callId?: string;
             command: string;
             cwd?: string;
+            spill?: boolean;
             signal?: AbortSignal | null;
         },
     ): Promise<{

@@ -14,11 +14,29 @@ describe('system-notification platform helper', () => {
     });
 
     describe('isPageForeground', () => {
-        test('returns true only when document is visible and focused', () => {
+        test('returns true only when document is visible, focused, and not marked backgrounded by native shell', () => {
             expect(isPageForeground({ visibilityState: 'visible', hasFocus: () => true })).toBe(true);
             expect(isPageForeground({ visibilityState: 'hidden', hasFocus: () => true })).toBe(false);
             expect(isPageForeground({ visibilityState: 'visible', hasFocus: () => false })).toBe(false);
             expect(isPageForeground({ visibilityState: 'visible' })).toBe(true);
+            expect(isPageForeground({
+                visibilityState: 'visible',
+                hasFocus: () => true,
+                documentElement: {
+                    classList: {
+                        contains: (cls) => cls === 'luker-android-background',
+                    },
+                },
+            })).toBe(false);
+            expect(isPageForeground({
+                visibilityState: 'visible',
+                hasFocus: () => true,
+                documentElement: {
+                    classList: {
+                        contains: (cls) => cls === 'luker-ios-background',
+                    },
+                },
+            })).toBe(false);
             expect(isPageForeground(null)).toBe(false);
         });
     });
@@ -118,11 +136,26 @@ describe('system-notification platform helper', () => {
             expect(BrowserNotification).not.toHaveBeenCalled();
         });
 
-        test('returns none on HarmonyOS bridge without invoking Notification', () => {
+        test('dispatches to LukerHarmony bridge when notifyMessageFinished is available and falls back to none without invoking Notification otherwise', () => {
+            const harmonyNotify = jest.fn();
             const BrowserNotification = jest.fn();
             BrowserNotification.permission = 'granted';
 
-            const res = sendSystemNotification({
+            const supportedRes = sendSystemNotification({
+                title: 'AI Assistant',
+                body: 'Done',
+                win: {
+                    LukerHarmony: { notifyMessageFinished: harmonyNotify },
+                    Notification: BrowserNotification,
+                    isSecureContext: true,
+                },
+            });
+
+            expect(supportedRes).toEqual({ sent: true, channel: 'harmony' });
+            expect(harmonyNotify).toHaveBeenCalledWith('AI Assistant', 'Done');
+            expect(BrowserNotification).not.toHaveBeenCalled();
+
+            const legacyRes = sendSystemNotification({
                 title: 'AI Assistant',
                 body: 'Done',
                 win: {
@@ -132,7 +165,7 @@ describe('system-notification platform helper', () => {
                 },
             });
 
-            expect(res).toEqual({ sent: false, channel: 'none' });
+            expect(legacyRes).toEqual({ sent: false, channel: 'none' });
             expect(BrowserNotification).not.toHaveBeenCalled();
         });
 

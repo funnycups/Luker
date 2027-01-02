@@ -2277,6 +2277,7 @@ const messageRenderer = createMessageRenderer({
     isElementInViewport,
     get clamp() { return clamp; },
     delay,
+    watchChatLoads,
     applyCharacterTagsToMessageDivs,
     applyStylePins,
     updateBookmarkDisplay,
@@ -2759,12 +2760,26 @@ function addPersonaDescriptionExtensionPrompt() {
     const promptPositions = [persona_description_positions.BOTTOM_AN, persona_description_positions.TOP_AN];
 
     if (promptPositions.includes(power_user.persona_description_position) && shouldWIAddPrompt) {
-        const originalAN = extension_prompts[NOTE_MODULE_NAME].value;
+        const noteEntry = extension_prompts[NOTE_MODULE_NAME];
+        const originalAN = noteEntry?.value ?? '';
+        const noteAlreadySubstituted = isExtensionPromptSubstituted(noteEntry);
+        const personaSegment = noteAlreadySubstituted
+            ? baseChatReplace(power_user.persona_description)
+            : power_user.persona_description;
         const ANWithDesc = power_user.persona_description_position === persona_description_positions.TOP_AN
-            ? `${power_user.persona_description}\n${originalAN}`
-            : `${originalAN}\n${power_user.persona_description}`;
+            ? `${personaSegment}\n${originalAN}`
+            : `${originalAN}\n${personaSegment}`;
 
-        setExtensionPrompt(NOTE_MODULE_NAME, ANWithDesc, chat_metadata[metadata_keys.position], chat_metadata[metadata_keys.depth], extension_settings.note.allowWIScan, chat_metadata[metadata_keys.role]);
+        setExtensionPrompt(
+            NOTE_MODULE_NAME,
+            ANWithDesc,
+            chat_metadata[metadata_keys.position],
+            chat_metadata[metadata_keys.depth],
+            extension_settings.note.allowWIScan,
+            chat_metadata[metadata_keys.role],
+            null,
+            { substituted: noteAlreadySubstituted },
+        );
     }
 
     if (power_user.persona_description_position === persona_description_positions.AT_DEPTH) {
@@ -2791,10 +2806,10 @@ async function getAllExtensionPrompts() {
             continue;
         }
 
-        values.push(value);
+        values.push(isExtensionPromptSubstituted(prompt) ? value : substituteParams(value));
     }
 
-    return substituteParams(values.join('\n'));
+    return values.join('\n');
 }
 
 /**
@@ -2819,7 +2834,7 @@ export async function getExtensionPromptByName(moduleName) {
         return '';
     }
 
-    return substituteParams(prompt.value);
+    return isExtensionPromptSubstituted(prompt) ? prompt.value : substituteParams(prompt.value);
 }
 
 /**
@@ -2864,17 +2879,36 @@ export async function getExtensionPrompt(position = extension_prompt_types.IN_PR
     const passes = await Promise.all(candidates.map(filterByFunction));
     const prompts = candidates.filter((_, index) => passes[index]);
 
-    let values = prompts.map(x => x.value.trim()).join(separator);
+    let values = prompts
+        .map((x) => {
+            const trimmed = x.value.trim();
+            return isExtensionPromptSubstituted(x) ? trimmed : substituteParams(trimmed);
+        })
+        .join(separator);
     if (wrap && values.length && !values.startsWith(separator)) {
         values = separator + values;
     }
     if (wrap && values.length && !values.endsWith(separator)) {
         values = values + separator;
     }
-    if (values.length) {
-        values = substituteParams(values);
-    }
     return values;
+}
+
+/**
+ * Apply character-card whitespace normalization (newline collapse + CR strip)
+ * without invoking macro substitution.
+ * @param {string} value
+ * @returns {string}
+ */
+export function formatCardWhitespace(value) {
+    if (typeof value !== 'string' || value.length === 0) {
+        return value;
+    }
+    let out = value;
+    if (power_user.collapse_newlines) {
+        out = collapseNewlines(out);
+    }
+    return out.replace(/\r/g, '');
 }
 
 /**
@@ -2901,12 +2935,7 @@ export function baseChatReplace(value, name1Override = null, name2Override = nul
         // The experimental engine needs an explicit placeholder until the base prompt is available.
         const dynamicMacros = deferOriginal && power_user.experimental_macro_engine ? { original: '{{original}}' } : undefined;
         value = substitute(value, { name1Override, name2Override, replaceCharacterCard: false, skipSideEffects: true, dynamicMacros });
-
-        if (power_user.collapse_newlines) {
-            value = collapseNewlines(value);
-        }
-
-        value = value.replace(/\r/g, '');
+        value = formatCardWhitespace(value);
     }
     return value;
 }
@@ -3124,6 +3153,27 @@ export function getCharacterCardFieldsLazy({ chid = undefined, replace = baseCha
     };
 
     return createLazyFields(resolvers);
+}
+
+/**
+ * Returns raw (unsubstituted) character card system/jailbreak override strings
+ * so generation pipelines can resolve macros together with `{{original}}` in a
+ * single substitution pass.
+ * @param {number} [chid] Optional character index
+ * @returns {{ system: string, jailbreak: string }}
+ */
+export function getRawCharacterPromptOverrides(chid = undefined) {
+    const currentChid = chid ?? this_chid;
+    const character = characters[currentChid];
+    if (!character) {
+        return { system: '', jailbreak: '' };
+    }
+    const rawSystem = chat_metadata.system_prompt || getCharacterSystemPrompt(character) || '';
+    const rawJailbreak = getCharacterPostHistoryInstructions(character) || '';
+    return {
+        system: power_user.prefer_character_prompt ? String(rawSystem).trim() : '',
+        jailbreak: power_user.prefer_character_jailbreak ? String(rawJailbreak).trim() : '',
+    };
 }
 
 /**
@@ -3758,7 +3808,11 @@ function applyFinalizedAuthorsNoteInjections(anBefore = [], anAfter = []) {
         return;
     }
 
-    const originalAN = String(extension_prompts[NOTE_MODULE_NAME]?.value || '').trim();
+    const noteEntry = extension_prompts[NOTE_MODULE_NAME];
+    const rawOriginalAN = String(noteEntry?.value || '').trim();
+    const originalAN = rawOriginalAN
+        ? (isExtensionPromptSubstituted(noteEntry) ? rawOriginalAN : substituteParams(rawOriginalAN).trim())
+        : '';
     const mergedAuthorsNote = [...beforeEntries, originalAN, ...afterEntries]
         .filter(Boolean)
         .join('\n')
@@ -3771,6 +3825,8 @@ function applyFinalizedAuthorsNoteInjections(anBefore = [], anAfter = []) {
         chat_metadata[metadata_keys.depth],
         extension_settings.note.allowWIScan,
         chat_metadata[metadata_keys.role],
+        null,
+        { substituted: true },
     );
 }
 
@@ -3834,6 +3890,8 @@ const generationOrchestrator = createGenerationOrchestrator({
     getBiasStrings: (...args) => getBiasStrings(...args),
     sendMessageAsUser: (...args) => sendMessageAsUser(...args),
     getCharacterCardFields: (...args) => getCharacterCardFields(...args),
+    getRawCharacterPromptOverrides: (...args) => getRawCharacterPromptOverrides(...args),
+    formatCardWhitespace: (...args) => formatCardWhitespace(...args),
     removeDepthPrompts: (...args) => removeDepthPrompts(...args),
     getExtensionPromptRoleByName: (...args) => getExtensionPromptRoleByName(...args),
     getMaxPromptTokens: (...args) => getMaxPromptTokens(...args),
@@ -6592,6 +6650,17 @@ export function selectRightMenuWithAnimation(selectedMenuId) {
 }
 
 /**
+ * Check whether an extension prompt entry still carries the exact string
+ * reference marked as already macro-substituted. Direct `.value` mutations by
+ * third-party code automatically invalidate the reference match.
+ * @param {object} prompt
+ * @returns {boolean}
+ */
+export function isExtensionPromptSubstituted(prompt) {
+    return Boolean(prompt && typeof prompt === 'object' && prompt.substitutedValue !== null && prompt.substitutedValue === prompt.value);
+}
+
+/**
  * Sets a prompt injection to insert custom text into any outgoing prompt. For use in UI extensions.
  * @param {string} key Prompt injection id.
  * @param {string} value Prompt injection value.
@@ -6600,15 +6669,18 @@ export function selectRightMenuWithAnimation(selectedMenuId) {
  * @param {number} role Extension prompt role. Defaults to SYSTEM.
  * @param {boolean} scan Should the prompt be included in the world info scan.
  * @param {(function(): Promise<boolean>|boolean)} filter Filter function to determine if the prompt should be injected.
+ * @param {{ substituted?: boolean }} [options] Optional metadata flags.
  */
-export function setExtensionPrompt(key, value, position, depth, scan = false, role = extension_prompt_roles.SYSTEM, filter = null) {
+export function setExtensionPrompt(key, value, position, depth, scan = false, role = extension_prompt_roles.SYSTEM, filter = null, options = undefined) {
+    const normalizedValue = String(value);
     extension_prompts[key] = {
-        value: String(value),
+        value: normalizedValue,
         position: Number(position),
         depth: Number(depth),
         scan: !!scan,
         role: Number(role ?? extension_prompt_roles.SYSTEM),
         filter: filter,
+        substitutedValue: options?.substituted ? normalizedValue : null,
     };
 }
 

@@ -118,6 +118,9 @@ final class LukerBridge: NSObject {
             if (root) {
                 root.classList.toggle('luker-ios-background', \(flag));
             }
+            if (typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                document.dispatchEvent(new CustomEvent('luker:backgroundchange', { detail: { inBackground: \(flag) } }));
+            }
             const ka = window.__lukerIOSWebKeepAlive;
             if (ka) {
                 if (\(flag)) {

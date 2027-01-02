@@ -9,8 +9,7 @@ import { syncError } from '../sync/errors.js';
 
 import { buildConflictView, readConflictValue } from '../sync/conflict-diff/index.js';
 import { applyConflictChoices, dismissNotices, isConflictChoiceList, undoLastSync } from '../sync/pipeline/local-ops.js';
-import { readPendingState } from '../sync/pipeline/pending-status.js';
-import { readBlobBytes } from '../sync/pipeline/git-tree.js';
+import { readConflictBlobBytes, readPendingState } from '../sync/pipeline/pending-status.js';
 import { getLiveReconcileState } from '../sync/pipeline/sync-hooks.js';
 import { assertSafePeerId, getShadowPaths } from '../sync/shadow.js';
 import { assertSafeBackendId, clearLanPeerAuth, readRegistry, resolveDeviceLabel, sanitizeRegistryForClient, setBackendSettings, setSchedule } from '../sync/state.js';
@@ -233,8 +232,8 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
             const { gitDir } = getShadowPaths({ userRoot: owner.userRoot, peerId: backendId });
             const ctx = await syncService.contextFor(owner, backendId);
             const [left, right] = await ctx.withRead(() => Promise.all([
-                ours === null ? null : readBlobBytes({ gitdir: gitDir, oid: ours }),
-                theirs === null ? null : readBlobBytes({ gitdir: gitDir, oid: theirs }),
+                ours === null ? null : readConflictBlobBytes({ ctx, gitdir: gitDir, oid: ours, relPath }),
+                theirs === null ? null : readConflictBlobBytes({ ctx, gitdir: gitDir, oid: theirs, relPath }),
             ]));
             return { path: relPath, left, right };
         } catch (error) {
@@ -394,7 +393,7 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
             if (!registry.backends[backendId]) return response.status(404).json({ code: 'UNKNOWN_BACKEND', error: `No sync backend ${backendId}` });
             const { gitDir } = getShadowPaths({ userRoot: owner.userRoot, peerId: backendId });
             const ctx = await syncService.contextFor(owner, backendId);
-            const bytes = await ctx.withRead(() => readBlobBytes({ gitdir: gitDir, oid }));
+            const bytes = await ctx.withRead(() => readConflictBlobBytes({ ctx, gitdir: gitDir, oid }));
             response.set('Content-Type', 'application/octet-stream');
             response.send(bytes);
         } catch (error) {

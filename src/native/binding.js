@@ -23,8 +23,8 @@ export const NATIVE_PLATFORM_TARGETS = Object.freeze({
 
 const defaultRequire = createRequire(import.meta.url);
 
-/** @type {object | null | undefined} */
-let cachedBinding = undefined;
+/** @type {NativeBindingResolution | undefined} */
+let cachedResolution = undefined;
 
 /** @type {'gnu' | 'musl' | null | undefined} */
 let cachedLinuxLibc = undefined;
@@ -88,6 +88,27 @@ export function detectLinuxLibc() {
 }
 
 /**
+ * Resolves the canonical platform target key used to match prebuilt native
+ * packages (e.g. `win32-x64`, `darwin-arm64`, `linux-x64-gnu`, `freebsd-x64`).
+ *
+ * @param {object} [options]
+ * @param {string} [options.platform]
+ * @param {string} [options.arch]
+ * @param {'gnu' | 'musl' | null} [options.libc]
+ * @returns {string}
+ */
+export function resolvePlatformTarget({
+    platform = process.platform,
+    arch = process.arch,
+    libc = platform === 'linux' ? detectLinuxLibc() : null,
+} = {}) {
+    if (platform === 'linux') {
+        return `${platform}-${arch}-${libc || 'gnu'}`;
+    }
+    return `${platform}-${arch}`;
+}
+
+/**
  * Resolves the npm optional prebuilt package name for a desktop/server runtime,
  * or `null` when no prebuilt package target exists for that platform/arch.
  *
@@ -102,11 +123,7 @@ export function resolvePlatformPackageName({
     arch = process.arch,
     libc = platform === 'linux' ? detectLinuxLibc() : null,
 } = {}) {
-    if (platform === 'linux') {
-        const key = `${platform}-${arch}-${libc || 'gnu'}`;
-        return NATIVE_PLATFORM_TARGETS[key] ?? null;
-    }
-    const key = `${platform}-${arch}`;
+    const key = resolvePlatformTarget({ platform, arch, libc });
     return NATIVE_PLATFORM_TARGETS[key] ?? null;
 }
 
@@ -126,9 +143,23 @@ function validateNativeBinding(binding, source) {
 }
 
 /**
- * Resolves the Luker C++20 native binding using O(1) presence probes.
- * Never triggers compilation or network downloads; returns `null` when no
- * linked binding, local addon, or installed prebuilt optional package exists.
+ * @typedef {'enabled' | 'disabled' | 'missing-package' | 'unsupported-platform'} NativeBindingStatus
+ * @typedef {'addon' | 'linked' | 'local' | 'package' | null} NativeBindingSourceKind
+ * @typedef {{
+ *   binding: Record<string, any> | null,
+ *   status: NativeBindingStatus,
+ *   sourceKind: NativeBindingSourceKind,
+ *   source: string | null,
+ *   packageName: string | null,
+ *   target: string,
+ * }} NativeBindingResolution
+ */
+
+/**
+ * Resolves the Luker C++20 native binding together with structured status
+ * metadata explaining how it was loaded or why JavaScript fallback is active.
+ * Never triggers compilation or network downloads; throws loudly when a
+ * present addon or installed prebuilt package fails to load or fails ABI validation.
  *
  * Resolution order:
  * 1. `LUKER_NATIVE_DISABLE=1` explicitly disables native binding loading.
@@ -144,14 +175,29 @@ function validateNativeBinding(binding, source) {
  * @param {object} [options]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {string} [options.rootDir]
- * @returns {Record<string, any> | null}
+ * @param {string} [options.platform]
+ * @param {string} [options.arch]
+ * @param {'gnu' | 'musl' | null} [options.libc]
+ * @returns {NativeBindingResolution}
  */
-export function resolveNativeBinding({
+export function resolveNativeBindingWithStatus({
     env = process.env,
     rootDir = serverDirectory,
+    platform = process.platform,
+    arch = process.arch,
+    libc = platform === 'linux' ? detectLinuxLibc() : null,
 } = {}) {
+    const target = resolvePlatformTarget({ platform, arch, libc });
+
     if (String(env?.LUKER_NATIVE_DISABLE ?? '').trim() === '1') {
-        return null;
+        return Object.freeze({
+            binding: null,
+            status: 'disabled',
+            sourceKind: null,
+            source: null,
+            packageName: null,
+            target,
+        });
     }
 
     const resolvedRoot = path.resolve(rootDir);
@@ -171,7 +217,14 @@ export function resolveNativeBinding({
                 { cause: error },
             );
         }
-        return validateNativeBinding(loaded, `LUKER_NATIVE_ADDON=${resolvedPath}`);
+        return Object.freeze({
+            binding: validateNativeBinding(loaded, `LUKER_NATIVE_ADDON=${resolvedPath}`),
+            status: 'enabled',
+            sourceKind: 'addon',
+            source: resolvedPath,
+            packageName: null,
+            target,
+        });
     }
 
     if (typeof process._linkedBinding === 'function') {
@@ -189,7 +242,14 @@ export function resolveNativeBinding({
             }
         }
         if (hasLinked) {
-            return validateNativeBinding(linked, `linkedBinding:${NATIVE_BINDING_NAME}`);
+            return Object.freeze({
+                binding: validateNativeBinding(linked, `linkedBinding:${NATIVE_BINDING_NAME}`),
+                status: 'enabled',
+                sourceKind: 'linked',
+                source: NATIVE_BINDING_NAME,
+                packageName: null,
+                target,
+            });
         }
     }
 
@@ -204,36 +264,150 @@ export function resolveNativeBinding({
                 { cause: error },
             );
         }
-        return validateNativeBinding(loaded, localAddonPath);
+        return Object.freeze({
+            binding: validateNativeBinding(loaded, localAddonPath),
+            status: 'enabled',
+            sourceKind: 'local',
+            source: localAddonPath,
+            packageName: null,
+            target,
+        });
     }
 
-    const platformPkg = resolvePlatformPackageName();
-    if (platformPkg) {
-        let resolvedEntry;
-        try {
-            resolvedEntry = requireFn.resolve(platformPkg);
-        } catch (error) {
-            if (isPackageNotFoundError(error)) {
-                return null;
-            }
-            throw new Error(
-                `Failed to resolve prebuilt native package "${platformPkg}": ${error?.message ?? error}`,
-                { cause: error },
-            );
-        }
-        let loaded;
-        try {
-            loaded = requireFn(resolvedEntry);
-        } catch (error) {
-            throw new Error(
-                `Failed to load prebuilt native package "${platformPkg}" (${resolvedEntry}): ${error?.message ?? error}`,
-                { cause: error },
-            );
-        }
-        return validateNativeBinding(loaded, `${platformPkg} (${resolvedEntry})`);
+    const platformPkg = NATIVE_PLATFORM_TARGETS[target] ?? null;
+    if (!platformPkg) {
+        return Object.freeze({
+            binding: null,
+            status: 'unsupported-platform',
+            sourceKind: null,
+            source: null,
+            packageName: null,
+            target,
+        });
     }
 
-    return null;
+    let resolvedEntry;
+    try {
+        resolvedEntry = requireFn.resolve(platformPkg);
+    } catch (error) {
+        if (isPackageNotFoundError(error)) {
+            return Object.freeze({
+                binding: null,
+                status: 'missing-package',
+                sourceKind: null,
+                source: null,
+                packageName: platformPkg,
+                target,
+            });
+        }
+        throw new Error(
+            `Failed to resolve prebuilt native package "${platformPkg}": ${error?.message ?? error}`,
+            { cause: error },
+        );
+    }
+    let loaded;
+    try {
+        loaded = requireFn(resolvedEntry);
+    } catch (error) {
+        throw new Error(
+            `Failed to load prebuilt native package "${platformPkg}" (${resolvedEntry}): ${error?.message ?? error}`,
+            { cause: error },
+        );
+    }
+    return Object.freeze({
+        binding: validateNativeBinding(loaded, `${platformPkg} (${resolvedEntry})`),
+        status: 'enabled',
+        sourceKind: 'package',
+        source: resolvedEntry,
+        packageName: platformPkg,
+        target,
+    });
+}
+
+/**
+ * Resolves the Luker C++20 native binding using O(1) presence probes.
+ * Never triggers compilation or network downloads; returns `null` when no
+ * linked binding, local addon, or installed prebuilt optional package exists.
+ *
+ * @param {object} [options]
+ * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {string} [options.rootDir]
+ * @param {string} [options.platform]
+ * @param {string} [options.arch]
+ * @param {'gnu' | 'musl' | null} [options.libc]
+ * @returns {Record<string, any> | null}
+ */
+export function resolveNativeBinding(options = {}) {
+    return resolveNativeBindingWithStatus(options).binding;
+}
+
+/**
+ * Returns the cached resolution status for the Luker native core binding.
+ * @returns {NativeBindingResolution}
+ */
+export function getNativeBindingStatus() {
+    if (cachedResolution === undefined) {
+        cachedResolution = resolveNativeBindingWithStatus();
+    }
+    return cachedResolution;
+}
+
+/**
+ * Formats a concise human-readable startup log notice describing whether the
+ * native core is active and how to enable it when inactive.
+ *
+ * @param {NativeBindingResolution} resolution
+ * @returns {{ level: 'info' | 'warn', message: string }}
+ */
+export function formatNativeCoreStartupNotice(resolution) {
+    if (resolution?.status === 'enabled' && resolution.binding) {
+        const details = [];
+        if (typeof resolution.binding.version === 'string' && resolution.binding.version.trim()) {
+            details.push(`v${resolution.binding.version.trim()}`);
+        }
+        const sourceLabel = resolution.sourceKind === 'package'
+            ? resolution.packageName
+            : (resolution.sourceKind === 'local'
+                ? 'local build'
+                : (resolution.sourceKind === 'linked'
+                    ? 'linked binding'
+                    : (resolution.sourceKind === 'addon' ? 'custom addon' : null)));
+        if (sourceLabel) {
+            details.push(sourceLabel);
+        }
+        const enabledCapabilities = Object.entries(resolution.binding.capabilities || {})
+            .filter(([, ok]) => Boolean(ok))
+            .map(([name]) => name);
+        const headerPart = details.join(', ');
+        const capPart = enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '';
+        const summary = [headerPart, capPart].filter(Boolean).join('; ');
+        return {
+            level: 'info',
+            message: summary ? `Enabled (${summary})` : 'Enabled',
+        };
+    }
+
+    if (resolution?.status === 'disabled') {
+        return {
+            level: 'warn',
+            message: 'Disabled via LUKER_NATIVE_DISABLE=1; using JavaScript fallback.',
+        };
+    }
+
+    if (resolution?.status === 'missing-package') {
+        const pkgLabel = resolution.packageName ? `prebuilt package ${resolution.packageName}` : 'prebuilt native package';
+        const targetLabel = resolution.target ? ` for ${resolution.target}` : '';
+        return {
+            level: 'warn',
+            message: `Not active (${pkgLabel} is not installed${targetLabel}). Run "npm i" (without --omit=optional) to enable it; using JavaScript fallback.`,
+        };
+    }
+
+    const targetLabel = resolution?.target || resolvePlatformTarget();
+    return {
+        level: 'warn',
+        message: `Not active (no prebuilt native package is available for ${targetLabel}). Using JavaScript fallback.`,
+    };
 }
 
 /**
@@ -242,10 +416,7 @@ export function resolveNativeBinding({
  * @returns {Record<string, any> | null}
  */
 export function getNativeBinding() {
-    if (cachedBinding === undefined) {
-        cachedBinding = resolveNativeBinding();
-    }
-    return cachedBinding;
+    return getNativeBindingStatus().binding;
 }
 
 /**
@@ -262,6 +433,6 @@ export function hasNativeCapability(capability) {
  * Resets the module-level native binding cache.
  */
 export function resetNativeBindingCache() {
-    cachedBinding = undefined;
+    cachedResolution = undefined;
     cachedLinuxLibc = undefined;
 }

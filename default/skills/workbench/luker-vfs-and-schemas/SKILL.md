@@ -11,8 +11,8 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 
 | Path | Mode | Backing Resource |
 |---|---|---|
-| `/env.json` | RO | Active session pointers (`characterAvatar`, `groupId`, `chatId`, `presetRef`), `main_api`, enabled extensions, storage engine, browser tab status |
-| `/character/catalog.json` | RO | Compact index of all characters (`avatar`, `name`, `tags`, `creator`, `character_version`) |
+| `/env.json` | RO | Active session pointers (`characterAvatar`, `groupId`, `chatId`, `presetRef`), `main_api`, enabled extensions, storage engine, browser tab status, `bashPython` availability |
+| `/character/catalog.json` | RO | Compact index of all characters (`avatar`, `name`, `tags`, `creator`, `version`, `date_added`) |
 | `/character/current` | Symlink | Points to `/character/by-avatar/<avatar>` when a solo character is open |
 | `/character/by-avatar/<avatar\|new>/card.json` | RW | Full hydrated V2 character card (`name`, `description`, `data.*`, `data.extensions.*`); writing `new/card.json` or a nonexistent `<stem>.png/card.json` creates a character; `mv` renames atomically; `rm -r` deletes via Trash-backed Undo |
 | `/character/by-avatar/<avatar>/avatar.png` | RW (bin) | Character PNG avatar image; writing any supported image replaces the portrait while preserving embedded V2 card JSON |
@@ -22,6 +22,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 | `/character/by-avatar/<avatar>/bound-preset-state/<name>/<ns>.json` | RW | Preset State for character-bound preset `<name>` |
 | `/character/by-avatar/<avatar>/state/<ns>.json` | RW | Character State per namespace |
 | `/groups/{catalog.json,by-id/<id\|new>.json}` | RO / RW | Group catalog and per-group definitions (`new.json` creates a group; `rm` deletes atomically via Trash-backed Undo) |
+| `/chats/recent.json` | RO | Most recently active chats sorted newest-first (`kind`, `avatar`/`group`, `chat`, `path`, `messages`, `size`, `lastMessageAt`, `sortTime`) |
 | `/chats/by-character/<avatar>/<chat>/` & `/chats/by-group/<gid>/<chat>/` | RW | Headless multi-chat access (no active browser tab required): `metadata.json`, `floors.jsonl` [RW], `floors/<idx>.json` [RW], `state/`, `floor-state/`, `floor-state-logs/`, `memory-graph/` (plus `group.json` on group chats); supports `mkdir`, `mv` atomic rename, `rm -r` Trash-backed delete |
 | `/chat/{metadata.json,group.json,floors.jsonl,floors/<idx>.json}` | RW | Active-chat shortcut; `floors.jsonl` accepts NDJSON rewrites and `floors/<idx>.json` allows deleting any floor index |
 | `/chat/state/<ns>.json`, `/chat/floor-state/<ns>.json`, `/chat/floor-state-logs/<ns>.json` | RW | Plain Chat State, replayed Floor State snapshot, and raw `<ns>__floor_log` `{ version, commits[] }` log |
@@ -49,7 +50,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 
 ## Mandatory Write-Through Invariants
 
-- **Never truncate `.json` mounts in place**: shell redirection like `jq . f.json > f.json` opens `f.json` at 0 bytes and triggers `EINVAL`. Write intermediate output to `/scratch/tmp.json` then `cp /scratch/tmp.json f.json`, or use `wb_edit` / `wb_write`.
+- **Never truncate `.json` mounts in place**: shell redirection (`jq . f.json > f.json`) and Python `open(f, "w")` open `f.json` at 0 bytes and trigger `EINVAL`. Write intermediate output to `/scratch/tmp.json` then `cp /scratch/tmp.json f.json`, or use `wb_edit` / `wb_write`.
 - **Single-truth paths**: edit primary worldbook on `card.json` (`data.extensions.world`), auxiliary worldbooks on `aux_worlds.json`, character-bound presets on `bound-presets/<name>.json`, and CardApp files under `card-app/`.
 - **Built-in themes are read-only**: copy `/themes/builtin/<name>` to `/themes/user/<new>` before editing colors or CSS, then write `/themes/active.json` to switch.
 - **Preset `prompts` & `prompt_order` coherence**: writing a preset automatically syncs `prompt_order` group `character_id: 100001` for added/removed `prompts[]` entries.

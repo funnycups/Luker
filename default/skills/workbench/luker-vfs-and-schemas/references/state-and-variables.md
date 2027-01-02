@@ -17,6 +17,7 @@ All persistent state namespaces are enumerable and mounted in `LukerVfs` without
 ## Headless Multi-Chat & Groups Paths
 
 - `/groups/catalog.json` [RO] and `/groups/by-id/<id|new>.json` [RW]: list, create, edit, or Trash-delete groups without an open browser tab.
+- `/chats/recent.json` [RO]: recently active solo and group chats sorted newest-first (`kind`, `avatar`/`group`, `chat`, `path`, `messages`, `size`, `lastMessageAt`, `sortTime`).
 - `/chats/by-character/<avatar>/<chat>/` and `/chats/by-group/<groupId>/<chat>/`: full headless chat tree (`metadata.json`, `floors.jsonl`, `floors/<idx>.json`, `state/`, `floor-state/`, `floor-state-logs/`, `memory-graph/`, plus `group.json` for group chats). Supports `mkdir` to create an empty chat, `mv` to rename atomically within the same character/group, and `rm -r` for Trash-backed deletion.
 - `/chat/` remains a shortcut to the currently open chat when a browser tab is active.
 - **Writable `floors.jsonl` & arbitrary floor deletion**: writing NDJSON lines to `floors.jsonl` replaces the chat body (synthetic `index` keys are stripped automatically, and per-floor TurnLedger Undo records are emitted). `rm .../floors/<idx>.json` splices out any floor index (including middle floors) with full Undo; note that deleting a middle floor shifts later floor indices and may require adjusting commits in `floor-state-logs/<ns>.json` if floor-bound state is used.

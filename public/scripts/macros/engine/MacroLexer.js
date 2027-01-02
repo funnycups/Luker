@@ -44,8 +44,8 @@ const modes = Object.freeze({
  * @readonly
  */
 const Tokens = Object.freeze({
-/** General capture-all plaintext without macros. Consumes any character that is not the first '{' of a macro opener '{{', and treats `\{` / `\}` escape sequences as plaintext so the unescape-braces post-processor can strip the leading backslash and yield literal `{` or `}` to the model — including escaped macro openers like `\{{...}}` which must pass through untouched (no side-effect). */
-    Plaintext: createToken({ name: 'Plaintext', pattern: /(?:[^\\{]+|\\[{}]|\\|\{(?!\{))+/u, line_breaks: true }),
+/** General capture-all plaintext without macros. Consumes any character that is not the first '{' of a macro opener '{{'. Leading odd-length backslash runs before '{{' are kept inside plaintext as escaped macro openers, while even-length backslash runs stop before '{{' so the following macro still opens; single braces '\{' / '\}' and backslashes not preceding '{{' remain untouched. */
+    Plaintext: createToken({ name: 'Plaintext', pattern: /(?:[^\\{]+|(?:\\\\)*\\\{\{|\\\\|\\(?!\{\{)|\{(?!\{))+/u, line_breaks: true }),
     /** Single literal '{' that appears immediately before a macro opener '{{' */
     PlaintextOpenBrace: createToken({ name: 'Plaintext.OpenBrace', pattern: /\{(?=\{\{)/ }),
 
@@ -150,10 +150,11 @@ const Tokens = Object.freeze({
     /**
      * Capture contiguous runs of non-delimiter characters inside macro arguments
      * and variable values (digits, punctuation, CJK/non-ASCII text, single braces
-     * that are not `{{` or `}}`). Standalone `:`, `=`, `"` remain matched when
-     * they are not claimed by earlier tokens in the active mode (`var_value`).
+     * that are not `{{` or `}}`, and odd-backslash escaped macro openers `\{{`).
+     * Standalone `:`, `=`, `"` remain matched when they are not claimed by earlier
+     * tokens in the active mode (`var_value`).
      */
-    Unknown: createToken({ name: 'Unknown', pattern: /(?:[^a-zA-Z\s:="{}]|\{(?!\{)|\}(?!\}))+|[:="]/, line_breaks: false }),
+    Unknown: createToken({ name: 'Unknown', pattern: /(?:[^a-zA-Z\s:="\\{}]|(?:\\\\)*\\\{\{|\\\\|\\(?!\{\{)|\{(?!\{)|\}(?!\}))+|[:="]/, line_breaks: false }),
 
     /** TODO: Capture-all rest for now, that is not the macro end or opening of a new macro. Might be replaced later down the line. */
     Text: createToken({ name: 'Text', pattern: /.+(?=\}\}|\{\{)/, line_breaks: true }),

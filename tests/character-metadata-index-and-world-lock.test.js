@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { write as writeCardChunk } from '../src/character-card-parser.js';
+import { stripCharacterMetadata, write as writeCardChunk } from '../src/character-card-parser.js';
+import encodePng from '../src/png/encode.js';
+import extractPng from '../src/png/extract.js';
+import PNGtext from 'png-chunk-text';
 import {
     diskCache,
     getCharacterMetadataIndex,
@@ -280,6 +283,32 @@ describe('character metadata cache index', () => {
         expect(await isCharacterFolderNameShared(charsDir, 'SoloName', { excludeAvatars: [], owner })).toBe(true);
         expect(readFileSyncSpy).not.toHaveBeenCalled();
 
+        // Plain valid PNGs without character metadata are ignored and do not trigger shared-folder fallback.
+        const plainPng = stripCharacterMetadata(SEED_BUFFER);
+        fs.writeFileSync(path.join(charsDir, 'current.png'), plainPng);
+        const nonCardChunks = extractPng(plainPng);
+        nonCardChunks.splice(-1, 0, PNGtext.encode('Comment', 'non-card metadata'));
+        fs.writeFileSync(path.join(charsDir, 'caption-only.png'), Buffer.from(encodePng(nonCardChunks)));
+
+        const plainWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const plainIndex = await getCharacterMetadataIndex(owner);
+            expect(plainIndex.get('current.png')).toMatchObject({
+                folderName: '',
+                boundWorld: '',
+                dedicatedPersonaLorebooks: [],
+                notCharacterCard: true,
+            });
+            expect(plainIndex.get('current.png')?.error).toBeUndefined();
+            expect(plainIndex.get('caption-only.png')?.notCharacterCard).toBe(true);
+            expect(plainIndex.get('caption-only.png')?.error).toBeUndefined();
+
+            expect(await isCharacterFolderNameShared(charsDir, 'SoloName', { excludeAvatars: ['Gamma.png'], owner })).toBe(false);
+            expect(plainWarnSpy).not.toHaveBeenCalled();
+        } finally {
+            plainWarnSpy.mockRestore();
+        }
+
         // Corrupt sibling fails closed unless excluded.
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {
@@ -347,6 +376,16 @@ describe('character metadata cache index', () => {
                 owner,
             }),
         ).rejects.toMatchObject({ code: 'world_in_use', details: { name: 'BoundBook', reference: 'auxiliary' } });
+
+        // Valid PNGs without character metadata cannot bind lorebooks and must not fail ownership checks.
+        const plainPng = stripCharacterMetadata(SEED_BUFFER);
+        fs.writeFileSync(path.join(charsDir, 'current.png'), plainPng);
+        await expect(
+            assertWorldNotBound(charsDir, 'BoundBook', undefined, undefined, resolveName, {
+                excludeAvatars: ['CardA.png', 'CardB.png'],
+                owner,
+            }),
+        ).resolves.toBeUndefined();
 
         // Unreadable non-excluded card throws Error (fail-closed), unless excluded.
         fs.writeFileSync(path.join(charsDir, 'Corrupt.png'), 'not-a-png');

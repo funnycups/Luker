@@ -27,6 +27,7 @@
     { "name": "notification_text_lite_unconfigured", "value": "No remote endpoint configured" },
     { "name": "notification_action_endpoint", "value": "Endpoint" },
     { "name": "notification_action_reload", "value": "Refresh page" },
+    { "name": "message_notification_default_body", "value": "A new assistant reply is ready." },
     { "name": "endpoint_settings", "value": "Endpoint settings" },
     { "name": "endpoint_configure_button", "value": "Configure Server Endpoint" },
     { "name": "endpoint_config_failed", "value": "Could not read the endpoint settings. The local service is in use." },

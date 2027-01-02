@@ -7,6 +7,7 @@ import { ImmersiveManager } from './ImmersiveManager';
 import { SafeAreaManager } from './SafeAreaManager';
 import { ExternalLinkSettings } from './ExternalLinkPolicy';
 import { RuntimeNotification } from './RuntimeNotification';
+import { MessageNotification } from './MessageNotification';
 import { AppConfig } from './AppConfig';
 import { BridgeEndpointInfo, buildBridgeEndpointInfo } from './LitePolicy';
 import { writeStartupDiagnostics as persistStartupDiagnostics } from './crash/StartupDiagnosticsStore';
@@ -312,6 +313,13 @@ export class LukerHarmonyBridge {
       return;
     }
     KeepAliveManager.setGenerationActive(active === true);
+  }
+
+  notifyMessageFinished(rawTitle: string, rawBody: string): void {
+    if (!this.isPrivilegedCallAuthorized('notifyMessageFinished')) {
+      return;
+    }
+    MessageNotification.notifyMessageFinished(String(rawTitle ?? ''), String(rawBody ?? ''));
   }
 
   setImmersiveModeEnabled(enabled: boolean): void {

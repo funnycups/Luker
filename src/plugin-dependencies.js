@@ -9,11 +9,32 @@ import { sanitizeServerPluginFolderName, resolveServerPluginPath } from './plugi
 import { IS_MOBILE_RUNTIME } from './runtime-capabilities.js';
 
 /**
+ * @typedef {object} PluginDependencyStatus
+ * @property {boolean} hasDependencies
+ * @property {string[]} declared
+ * @property {string[]} required
+ * @property {string[]} optional
+ * @property {string[]} missing
+ * @property {string[]} missingRequired
+ * @property {string[]} missingOptional
+ * @property {boolean} needsInstall
+ */
+
+/**
  * @param {string} pluginPath
- * @returns {{ hasDependencies: boolean, declared: string[], missing: string[], needsInstall: boolean }}
+ * @returns {PluginDependencyStatus}
  */
 export function getPluginDependencyStatus(pluginPath) {
-    const empty = { hasDependencies: false, declared: [], missing: [], needsInstall: false };
+    const empty = {
+        hasDependencies: false,
+        declared: [],
+        required: [],
+        optional: [],
+        missing: [],
+        missingRequired: [],
+        missingOptional: [],
+        needsInstall: false,
+    };
     try {
         const packageJsonPath = path.join(pluginPath, 'package.json');
         if (!fs.existsSync(packageJsonPath)) {
@@ -21,17 +42,31 @@ export function getPluginDependencyStatus(pluginPath) {
         }
 
         const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-        const declared = [...new Set([
-            ...Object.keys(packageJson?.dependencies || {}),
-            ...Object.keys(packageJson?.optionalDependencies || {}),
-        ])].sort();
+        const optionalSet = new Set(Object.keys(packageJson?.optionalDependencies || {}));
+        const optional = [...optionalSet].sort();
+        const required = Object.keys(packageJson?.dependencies || {})
+            .filter((name) => !optionalSet.has(name))
+            .sort();
+        const declared = [...required, ...optional].sort();
         if (declared.length === 0) {
             return empty;
         }
 
-        const missing = declared.filter((name) => !fs.existsSync(path.join(pluginPath, 'node_modules', name, 'package.json')));
+        const isMissing = (name) => !fs.existsSync(path.join(pluginPath, 'node_modules', name, 'package.json'));
+        const missingRequired = required.filter(isMissing);
+        const missingOptional = optional.filter(isMissing);
+        const missing = [...missingRequired, ...missingOptional].sort();
 
-        return { hasDependencies: true, declared, missing, needsInstall: missing.length > 0 };
+        return {
+            hasDependencies: true,
+            declared,
+            required,
+            optional,
+            missing,
+            missingRequired,
+            missingOptional,
+            needsInstall: missingRequired.length > 0,
+        };
     } catch {
         return empty;
     }
@@ -109,23 +144,28 @@ export async function installPluginDependencies(pluginsPath, directory, options 
     }
 
     const status = getPluginDependencyStatus(targetPath);
-    if (!status.needsInstall) {
+    if (status.missing.length === 0) {
         return { directory: folderName, path: targetPath, manager: null, installed: false };
     }
 
     try {
         const useNpm = options.forceManager !== 'arborist' && !IS_MOBILE_RUNTIME && commandExistsSync('npm');
+        let manager = 'arborist';
         if (useNpm) {
             try {
                 await installWithNpm(targetPath);
-                return { directory: folderName, path: targetPath, manager: 'npm', installed: true };
+                manager = 'npm';
             } catch (error) {
                 console.warn(`[Plugin Loader] npm install failed, falling back to arborist: ${error.message}`);
+                await installWithArborist(targetPath);
             }
+        } else {
+            await installWithArborist(targetPath);
         }
 
-        await installWithArborist(targetPath);
-        return { directory: folderName, path: targetPath, manager: 'arborist', installed: true };
+        const afterStatus = getPluginDependencyStatus(targetPath);
+        const installed = afterStatus.missing.length < status.missing.length;
+        return { directory: folderName, path: targetPath, manager, installed };
     } catch (error) {
         const wrapped = new Error(`Failed to install dependencies for ${folderName}: ${error.message}`);
         wrapped.statusCode = 500;

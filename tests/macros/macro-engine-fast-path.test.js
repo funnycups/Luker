@@ -62,6 +62,14 @@ describe('MacroEngine plain-text fast path', () => {
                 handler: ({ env }) => env.names.char,
             });
         }
+        if (!MacroRegistry.hasMacro('if')) {
+            MacroRegistry.registerMacro('if', {
+                category: 'core',
+                description: 'Conditional block',
+                unnamedArgs: [{ name: 'condition' }, { name: 'body' }],
+                handler: ({ unnamedArgs: [cond, body] }) => (cond ? body : ''),
+            });
+        }
     });
 
     afterEach(() => {
@@ -100,8 +108,36 @@ describe('MacroEngine plain-text fast path', () => {
 
         expect(MacroEngine.evaluate('Hello {{user}}', env)).toBe('Hello Alice');
         expect(MacroEngine.evaluate('Hi <USER> and <bot>', env)).toBe('Hi Alice and Bob');
-        expect(MacroEngine.evaluate('Show \\{{user}} literally', env)).toBe('Show \\{{user}} literally');
+        expect(MacroEngine.evaluate('Show \\{{user}} literally', env)).toBe('Show {{user}} literally');
         expect(MacroEngine.evaluate(`a${ELSE_MARKER}b`, env)).toBe('ab');
+    });
+
+    test('macro opener backslash escaping follows pair self-escaping without mutating non-macro braces or dynamic values', () => {
+        const env = makeEnv({
+            dynamicMacros: {
+                rawtemplate: () => 'literal \\{{user}} and {"re":"\\\\{\\\\{"}',
+            },
+        });
+
+        // n = 1, 2, 3, 4 consecutive backslashes immediately before {{
+        expect(MacroEngine.evaluate('\\{{setvar::a::1}}', env)).toBe('{{setvar::a::1}}');
+        expect(MacroEngine.evaluate('\\\\{{user}}', env)).toBe('\\Alice');
+        expect(MacroEngine.evaluate('\\\\\\{{setvar::a::1}}', env)).toBe('\\{{setvar::a::1}}');
+        expect(MacroEngine.evaluate('\\\\\\\\{{user}}', env)).toBe('\\\\Alice');
+
+        // Backslashes and single braces not immediately before {{ stay intact
+        expect(MacroEngine.evaluate('regex \\d\\{3\\} and {"re":"\\\\{\\\\{"} and C:\\\\path', env))
+            .toBe('regex \\d\\{3\\} and {"re":"\\\\{\\\\{"} and C:\\\\path');
+
+        // Dynamic macro return values are never unescaped
+        expect(MacroEngine.evaluate('val={{rawTemplate}}', env))
+            .toBe('val=literal \\{{user}} and {"re":"\\\\{\\\\{"}');
+
+        // Escaped openers inside scoped bodies and inline arguments decode once
+        expect(MacroEngine.evaluate('{{if yes}}emit \\{{setvar::hp::10}} and \\\\{{user}}{{/if}}', env))
+            .toBe('emit {{setvar::hp::10}} and \\Alice');
+        expect(MacroEngine.evaluate('{{if::yes::open=\\{{ and \\\\{{user}}}}', env))
+            .toBe('open={{ and \\Alice');
     });
 
     test('custom pre-processors disable fast-path skip and re-enable it after removal', () => {

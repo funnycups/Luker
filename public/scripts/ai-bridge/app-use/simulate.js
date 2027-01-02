@@ -72,7 +72,7 @@ function buildIsolatedExtensionPrompts(ctx, cardFields, wiRes) {
 
     const personaText = String(cardFields?.persona || '').trim();
     if (personaText && !base.persona) {
-        base.persona = { value: personaText, position: 0, depth: 0, role: 0 };
+        base.persona = { value: personaText, position: 0, depth: 0, role: 0, substitutedValue: personaText };
     }
 
     const depthPromptText = String(cardFields?.charDepthPrompt || '').trim();
@@ -82,6 +82,7 @@ function buildIsolatedExtensionPrompts(ctx, cardFields, wiRes) {
             position: 1,
             depth: Number.isFinite(Number(cardFields?.charDepthPromptDepth)) ? Number(cardFields.charDepthPromptDepth) : 4,
             role: Number.isFinite(Number(cardFields?.charDepthPromptRole)) ? Number(cardFields.charDepthPromptRole) : 0,
+            substitutedValue: depthPromptText,
         };
     }
 
@@ -97,6 +98,7 @@ function buildIsolatedExtensionPrompts(ctx, cardFields, wiRes) {
             position: 1,
             depth: Number.isFinite(Number(entry?.depth)) ? Number(entry.depth) : 4,
             role: Number.isFinite(Number(entry?.role)) ? Number(entry.role) : 0,
+            substitutedValue: text,
         };
     }
 

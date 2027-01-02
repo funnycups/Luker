@@ -158,11 +158,12 @@ test.describe.serial('independent settings onboarding prompts', () => {
     });
 
     test('switching to HarmonyOS, Android, and Mobile Web triggers only the new platform keep-alive prompt once each', async ({ browser }) => {
-        // 1. HarmonyOS native shell (no notification support; notifications already configured on account)
+        // 1. HarmonyOS native shell (notifications already configured on account)
         const harmonyContext = await browser.newContext();
         await harmonyContext.addInitScript(() => {
             window.LukerHarmony = {
                 setGenerationActive() {},
+                notifyMessageFinished() {},
                 setImmersiveModeEnabled() {},
                 openExternalUrl() {},
             };

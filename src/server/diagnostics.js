@@ -3,6 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { getCapturedLogsForExport, installLogCapture } from '../log-capture.js';
+import { getNativeBindingStatus } from '../native/binding.js';
 import { redactDebugExportValue } from '../util/redact.js';
 
 const CONSOLE_TIMESTAMP_WRAPPED = Symbol.for('luker.console.timestamp.wrapped');
@@ -155,6 +156,7 @@ export function createDebugExportHandler({
         };
 
         if (admin) {
+            const nativeStatus = getNativeBindingStatus();
             bundle.backendLogs = getBackendLogs();
             bundle.runtime = {
                 node: process.version,
@@ -163,6 +165,14 @@ export function createDebugExportHandler({
                 uptime: process.uptime(),
                 memory: process.memoryUsage(),
                 cwd: serverDirectory,
+                nativeCore: {
+                    status: nativeStatus.status,
+                    sourceKind: nativeStatus.sourceKind,
+                    packageName: nativeStatus.packageName,
+                    target: nativeStatus.target,
+                    version: nativeStatus.binding?.version ?? null,
+                    capabilities: nativeStatus.binding?.capabilities ?? null,
+                },
             };
         }
 

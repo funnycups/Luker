@@ -309,6 +309,70 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
         }
     });
 
+    test('character stats count a message and a reply that overlap', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, { scenarioId: 'stats-overlap', mockOptions: { scriptedReplies: ['Two words.'] }, stream: false });
+        // The message reads its stats before the reply is counted and gets them after.
+        let replyDone;
+        const replied = new Promise(resolveReplied => { replyDone = resolveReplied; });
+        const holdRead = async route => {
+            const response = await route.fetch();
+            await replied;
+            await route.fulfill({ response });
+        };
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+            const callStats = (action, body = {}) => page.evaluate(async ({ action, body }) => {
+                const response = await fetch(`/api/stats/${action}`, { method: 'POST', headers: window.Luker.getContext().getRequestHeaders(), body: JSON.stringify(body) });
+                return action === 'get' ? response.json() : response.ok;
+            }, { action, body });
+            const drawerIcon = page.locator('#rightNavDrawerIcon');
+            const openStats = async () => {
+                await drawerIcon.click();
+                await page.locator('.rm_stats_button').click();
+                const popup = page.locator('dialog.popup[open]').filter({ has: page.locator('.rm_stat_block') });
+                const text = await popup.innerText();
+                await popup.locator('.popup-button-ok').click();
+                await expect(popup).toHaveCount(0);
+                await drawerIcon.click();
+                await expect(drawerIcon).toHaveClass(/closedIcon/);
+                return text;
+            };
+
+            // Counters rebuilt by the server for a character without chats, next to an old avatar entry.
+            await callStats('update', {
+                default_Seraphina: {
+                    total_gen_time: 0,
+                    user_msg_count: 7,
+                    non_user_msg_count: 0,
+                    user_word_count: 0,
+                    non_user_word_count: 0,
+                    total_swipe_count: 0,
+                    date_first_chat: 0,
+                    date_last_chat: 0,
+                },
+                'default_Seraphina.png': { user_msg_count: 0 },
+            });
+            expect(await openStats()).toMatch(/First Interaction:\s+Never\s+Chat Time:[^]*User Messages:\s+7\s/);
+
+            await page.route('**/api/stats/get', holdRead, { times: 1 });
+            await sendMessageAndAwaitReply(page, 'Hello there');
+            replyDone();
+
+            await expect.poll(() => callStats('get')).toEqual({
+                timestamp: expect.any(Number),
+                default_Seraphina: expect.objectContaining({ user_msg_count: 8, user_word_count: 2, non_user_msg_count: 1, non_user_word_count: 2, date_first_chat: expect.any(Number) }),
+            });
+            expect(await openStats()).toMatch(/First Interaction:\s+a few seconds ago\s/);
+        } finally {
+            replyDone();
+            try {
+                await page.unroute('**/api/stats/get', holdRead);
+            } finally {
+                await mock.stop();
+            }
+        }
+    });
+
     test('streaming reply grows incrementally over multiple ticks', async ({ resources, page }) => {
         const slow = await startSlowStreamMock({ chunkDelayMs: 80 });
         const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'stream-on' });
@@ -1151,5 +1215,75 @@ test.describe('Mobile chat IME scroll stability', () => {
         expect(result.firstVarOpsDisplay).not.toBe('none');
         expect(result.distFromBottom).toBeLessThanOrEqual(5);
         await expect(page.locator('#chat > .mes.last_mes')).toBeInViewport({ timeout: 5_000 });
+    });
+
+    test('opening a long progressive chat lands on the latest message even when auto_scroll_chat_to_bottom is disabled', async ({ resources, page }) => {
+        const slow = await startSlowStreamMock({ chunkDelayMs: 60 });
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'open-scroll-disabled' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: slow.baseURL });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: slow.baseURL });
+        patchStreamFlag(server.dataRoot, true);
+
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const target = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                return { avatar: ctx.characters[ctx.characterId].avatar, chat: ctx.getCurrentChatId() };
+            });
+            const chatFile = resolve(server.dataRoot, 'default-user', 'chats', target.avatar.replace(/\.png$/, ''), `${target.chat}.jsonl`);
+            const headerLine = readFileSync(chatFile, 'utf8').trim().split('\n')[0];
+            const totalMessages = 40;
+            const seededLines = [
+                headerLine,
+                ...Array.from({ length: totalMessages }, (_, idx) => JSON.stringify({
+                    name: idx % 2 === 0 ? 'Seraphina' : 'User',
+                    is_user: idx % 2 === 1,
+                    is_system: false,
+                    send_date: 'December 28, 2026 12:00am',
+                    mes: `${idx % 2 === 0 ? 'Seraphina' : 'User'} log entry #${idx}: ${'Harbor beacon check along the outer breakwater. '.repeat(6)}`,
+                    extra: {},
+                })),
+            ];
+            writeFileSync(chatFile, `${seededLines.join('\n')}\n`, 'utf8');
+
+            const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
+            const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+            settings.power_user = {
+                ...(settings.power_user || {}),
+                auto_scroll_chat_to_bottom: false,
+                auto_scroll_to_new_message_top: true,
+            };
+            writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await expect(page.locator('#chat > .mes')).toHaveCount(totalMessages, { timeout: 15_000 });
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+            const landed = await page.evaluate(() => {
+                const chatEl = document.getElementById('chat');
+                return {
+                    scrollHeight: chatEl.scrollHeight,
+                    clientHeight: chatEl.clientHeight,
+                    scrollTop: chatEl.scrollTop,
+                    distFromBottom: Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop),
+                };
+            });
+            expect(landed.scrollHeight).toBeGreaterThan(landed.clientHeight * 2);
+            expect(landed.distFromBottom).toBeLessThanOrEqual(5);
+            await expect(page.locator('#chat > .mes.last_mes')).toBeInViewport({ timeout: 5_000 });
+
+            // Scroll away from bottom and send a streamed turn: disabled auto-scroll must NOT pull viewport down.
+            await page.evaluate(() => {
+                document.getElementById('chat').scrollTop = 120;
+            });
+            await sendMessageAndAwaitReply(page, 'Keep watch on the northern jetty.');
+            const afterTurnScrollTop = await page.evaluate(() => document.getElementById('chat').scrollTop);
+            expect(afterTurnScrollTop).toBeLessThan(300);
+        } finally {
+            await slow.stop();
+        }
     });
 });

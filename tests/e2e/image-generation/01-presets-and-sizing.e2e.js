@@ -5,6 +5,8 @@
 //   - Backend sizing controls (pixel budget, resolution tier, aspect-only, model-controlled),
 //     Anlas Guard warning, prompt prefix tip, and Workbench Studio status pill jump
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
@@ -28,7 +30,13 @@ async function setSteps(page, steps) {
     await input.fill(String(steps));
     await input.press('Enter');
     await input.blur();
-    await page.waitForTimeout(1500);
+    await expect(input).toHaveValue(String(steps));
+    await page.waitForFunction((expected) => {
+        const sd = window.Luker?.getContext?.()?.extensionSettings?.sd;
+        const bucket = sd?.generationPresets;
+        const current = bucket?.presets?.find(preset => preset.id === bucket.currentId);
+        return sd?.steps === expected && current?.config?.steps === expected;
+    }, steps);
 }
 
 async function openPresetDialog(page) {
@@ -106,7 +114,19 @@ test.describe('Image generation presets and sizing UX', () => {
             await page.locator('#send_but').click();
             await expect(presetSelect.locator('option:checked')).toHaveText('Default', { timeout: 15_000 });
             await expect(page.locator('#sd_steps_value')).toHaveValue('11');
-            await page.waitForTimeout(1500);
+            const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
+            await expect.poll(() => {
+                try {
+                    const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
+                    const sd = saved?.extension_settings?.sd;
+                    const bucket = sd?.generationPresets;
+                    const current = bucket?.presets?.find(preset => preset.id === bucket.currentId);
+                    const byName = Object.fromEntries((bucket?.presets || []).map(preset => [preset.name, preset.config?.steps]));
+                    return current?.name === 'Default' && sd?.steps === 11 && byName.Default === 11 && byName.Second === 22;
+                } catch {
+                    return false;
+                }
+            }, { timeout: 15_000 }).toBe(true);
 
             await server.restart();
             await awaitMainUI(page, server.baseURL);

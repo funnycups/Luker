@@ -43,6 +43,7 @@ class LukerRemoteNotificationTest {
         get() = context.getSystemService(NotificationManager::class.java)
 
     private val activityControllers = mutableListOf<ActivityController<MainActivity>>()
+    private val primedOriginActivities = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MainActivity, Boolean>())
 
     @Before
     fun setUp() {
@@ -55,6 +56,7 @@ class LukerRemoteNotificationTest {
             runCatching { controller.pause().stop().destroy() }
         }
         activityControllers.clear()
+        primedOriginActivities.clear()
         cleanState()
     }
 
@@ -94,7 +96,12 @@ class LukerRemoteNotificationTest {
         return controller
     }
 
-    private fun invokeSetBackgroundKeepAlive(activity: MainActivity, enabled: Boolean) {
+    private fun invokePrivilegedBridge(
+        activity: MainActivity,
+        methodName: String,
+        parameterTypes: Array<Class<*>>,
+        vararg args: Any?,
+    ) {
         val webView = activity.findViewById<WebView>(R.id.lukerWebView)
         val appUrl = LukerEndpointConfig.load(context).resolveBaseUrlOrNull()
         assertNotNull("Expected configured app URL", appUrl)
@@ -104,16 +111,64 @@ class LukerRemoteNotificationTest {
         }
         val secret = activity.currentPrivilegedBridgeSecret()
         assertNotNull("Expected privileged bridge secret", secret)
-        webView.webViewClient.onPageStarted(webView, appUrl, null)
+        if (primedOriginActivities.add(activity)) {
+            webView.webViewClient.onPageStarted(webView, appUrl, null)
+        }
         val bridge = shadowOf(webView).getJavascriptInterface(LukerBridgePolicy.PRIVILEGED_BRIDGE_JS_NAME)
         assertNotNull("Expected privileged LukerAndroid JS bridge", bridge)
         val method = bridge!!.javaClass.getMethod(
-            "setBackgroundKeepAliveEnabled",
+            methodName,
             String::class.java,
-            Boolean::class.javaPrimitiveType,
+            *parameterTypes,
         )
-        method.invoke(bridge, secret, enabled)
+        method.invoke(bridge, secret, *args)
         ShadowLooper.idleMainLooper()
+    }
+
+    private fun invokeSetBackgroundKeepAlive(activity: MainActivity, enabled: Boolean) {
+        invokePrivilegedBridge(
+            activity,
+            "setBackgroundKeepAliveEnabled",
+            arrayOf(Boolean::class.javaPrimitiveType!!),
+            enabled,
+        )
+    }
+
+    private fun invokeSetGenerationActive(activity: MainActivity, active: Boolean) {
+        invokePrivilegedBridge(
+            activity,
+            "setGenerationActive",
+            arrayOf(Boolean::class.javaPrimitiveType!!),
+            active,
+        )
+    }
+
+    private fun invokeNotifyMessageProgress(activity: MainActivity, title: String?, body: String?) {
+        invokePrivilegedBridge(
+            activity,
+            "notifyMessageProgress",
+            arrayOf(String::class.java, String::class.java),
+            title,
+            body,
+        )
+    }
+
+    private fun invokeClearMessageProgress(activity: MainActivity) {
+        invokePrivilegedBridge(
+            activity,
+            "clearMessageProgressNotification",
+            emptyArray(),
+        )
+    }
+
+    private fun invokeNotifyMessageFinished(activity: MainActivity, title: String?, body: String?) {
+        invokePrivilegedBridge(
+            activity,
+            "notifyMessageFinished",
+            arrayOf(String::class.java, String::class.java),
+            title,
+            body,
+        )
     }
 
     private fun notificationTexts(notification: Notification): String {
@@ -341,8 +396,146 @@ class LukerRemoteNotificationTest {
         assertNull(shadowOf(app).nextStoppedService)
     }
 
+    @Test
+    fun message_progress_and_completion_notifications_follow_native_foreground_lifecycle() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        LukerEndpointConfig.saveCustom(context, "https://notify.example:8443")
+
+        val controller = launchMainActivity()
+        val activity = controller.get()
+
+        // Starting generation while in foreground must defer the ongoing progress notification.
+        invokeNotifyMessageProgress(activity, "Luker", "Alice: Message generation is in progress...")
+        assertNull(
+            "Progress notification must not display while activity is in the foreground",
+            shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID),
+        )
+
+        // Foreground completion must be suppressed natively without posting an alert banner.
+        invokeNotifyMessageFinished(activity, "Luker", "Alice: Hello there")
+        assertEquals(
+            "Foreground completion must not post any message alert notification",
+            0,
+            messageAlertNotifications().size,
+        )
+
+        // New generation starts in foreground, then user switches to background (onPause -> onStop).
+        invokeNotifyMessageProgress(activity, "Luker", "Alice: Message generation is in progress...")
+        controller.pause().stop()
+        ShadowLooper.idleMainLooper()
+
+        val progressInBg = shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID)
+        assertNotNull("Progress notification must appear automatically on background transition", progressInBg)
+        assertTrue(notificationTexts(progressInBg!!).contains("Alice: Message generation is in progress..."))
+
+        // Returning to foreground mid-generation hides the shade progress card but keeps active state.
+        controller.start().resume()
+        ShadowLooper.idleMainLooper()
+        assertNull(
+            "Progress notification must be hidden when returning to foreground",
+            shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID),
+        )
+
+        // Leaving again while generation is still active re-displays the progress card.
+        controller.pause().stop()
+        ShadowLooper.idleMainLooper()
+        assertNotNull(
+            "Progress notification must re-appear if user backgrounds again before completion",
+            shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID),
+        )
+
+        // Consecutive background completions clear progress and post distinct alert notifications.
+        invokeNotifyMessageFinished(activity, "Luker", "Alice: First reply")
+        assertNull(
+            "Completion must clear the ongoing progress notification",
+            shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID),
+        )
+        invokeNotifyMessageFinished(activity, "Workbench", "Task finished")
+
+        val alertsInBg = messageAlertNotifications()
+        assertEquals("Consecutive background completions must post distinct notifications", 2, alertsInBg.size)
+
+        // Returning to foreground clears all delivered message completion notifications.
+        controller.start().resume()
+        ShadowLooper.idleMainLooper()
+        assertEquals(
+            "Resuming the activity must clear delivered message completion notifications",
+            0,
+            messageAlertNotifications().size,
+        )
+
+        // Explicit clear cancels progress state so subsequent background transitions post nothing.
+        invokeNotifyMessageProgress(activity, "Luker", "Alice: Thinking...")
+        invokeClearMessageProgress(activity)
+        controller.pause().stop()
+        ShadowLooper.idleMainLooper()
+        assertNull(shadowOf(notificationManager).getNotification(MESSAGE_PROGRESS_NOTIFICATION_ID))
+    }
+
+    @Test
+    fun forced_webview_visible_runs_only_while_stopped_with_active_generation_and_restores_gone_on_release() {
+        LukerEndpointConfig.saveCustom(context, "https://keepalive-vis.example:8443")
+
+        val controller = launchMainActivity()
+        val activity = controller.get()
+        val webView = activity.findViewById<WebView>(R.id.lukerWebView)
+
+        val dispatchedVisibilities = mutableListOf<Int>()
+        webView.addView(object : android.view.View(activity) {
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                super.onWindowVisibilityChanged(visibility)
+                dispatchedVisibilities.add(visibility)
+            }
+        })
+        dispatchedVisibilities.clear()
+
+        invokeSetBackgroundKeepAlive(activity, true)
+
+        // Losing window focus while still resumed (e.g. pulling down notification shade) must not force VISIBLE.
+        activity.onWindowFocusChanged(false)
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        assertTrue(
+            "Window focus loss in foreground must not dispatch forced WebView visibility: $dispatchedVisibilities",
+            dispatchedVisibilities.isEmpty(),
+        )
+
+        // Stopping in background while idle (generationActive == false) must not force VISIBLE.
+        controller.pause().stop()
+        dispatchedVisibilities.clear()
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        assertFalse(
+            "Idle background state without active generation must not force View.VISIBLE: $dispatchedVisibilities",
+            dispatchedVisibilities.contains(android.view.View.VISIBLE),
+        )
+
+        // Activating generation while stopped in background forces View.VISIBLE, and releasing restores View.GONE.
+        invokeSetGenerationActive(activity, true)
+        dispatchedVisibilities.clear()
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        assertTrue(
+            "Active generation while stopped must force View.VISIBLE: $dispatchedVisibilities",
+            dispatchedVisibilities.contains(android.view.View.VISIBLE),
+        )
+
+        dispatchedVisibilities.clear()
+        invokeSetGenerationActive(activity, false)
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        assertTrue(
+            "Releasing generation while still stopped must restore View.GONE: $dispatchedVisibilities",
+            dispatchedVisibilities.contains(android.view.View.GONE),
+        )
+    }
+
+    private fun messageAlertNotifications(): List<Notification> {
+        return shadowOf(notificationManager).allNotifications.filter {
+            it.channelId == MESSAGE_ALERT_CHANNEL_ID
+        }
+    }
+
     companion object {
         private const val RUNTIME_NOTIFICATION_ID = 1001
         private const val ENDPOINT_STATUS_NOTIFICATION_ID = 1003
+        private const val MESSAGE_PROGRESS_NOTIFICATION_ID = 12002
+        private const val MESSAGE_ALERT_CHANNEL_ID = "luker_message_alerts_v1"
     }
 }

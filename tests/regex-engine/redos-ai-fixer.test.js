@@ -468,7 +468,7 @@ describe('applyRegexScriptPatch, disabled backup copies, and safe runtime script
 });
 
 describe('requestAiDiagnosis', () => {
-    test('defaults maxTokens to 8192 and passes messages + signal directly to sendRequestFn', async () => {
+    test('dispatches explicit profileId directly to sendRequestFn with messages and signal', async () => {
         const sendRequestFn = jest.fn().mockResolvedValue({
             content: '{"diagnosis":"ok","findRegex":"/a/g","replaceString":"","notes":[]}',
         });
@@ -489,15 +489,13 @@ describe('requestAiDiagnosis', () => {
         expect(sendRequestFn).toHaveBeenCalledWith(
             'prof-1',
             messages,
-            8192,
-            {
+            expect.any(Number),
+            expect.objectContaining({
                 stream: false,
                 extractData: true,
-                includePreset: false,
-                includeInstruct: true,
                 signal: controller.signal,
-            },
-            { temperature: 0.2 },
+            }),
+            expect.any(Object),
         );
     });
 

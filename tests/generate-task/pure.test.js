@@ -466,6 +466,20 @@ describe('applyMacroSubstitution', () => {
         expect(out[0]).toEqual(toolCallMessage);
     });
 
+    test('skips role:tool messages (both string and multipart content) unconditionally', () => {
+        const toolMessages = [
+            { role: 'tool', tool_call_id: 'c1', content: '{"user":"{{user}}","re":"\\\\{\\\\{"}' },
+            {
+                role: 'tool',
+                tool_call_id: 'c2',
+                content: [{ type: 'text', text: 'raw {{char}} \\{{setvar::a::1}}' }],
+            },
+        ];
+        const out = applyMacroSubstitution(toolMessages, fakeSubstitute);
+        expect(out[0]).toEqual(toolMessages[0]);
+        expect(out[1]).toEqual(toolMessages[1]);
+    });
+
     test('returns input unchanged when substituteParamsFn is not a function', () => {
         const input = [{ role: 'user', content: 'Hi {{user}}' }];
         expect(applyMacroSubstitution(input, null)).toBe(input);

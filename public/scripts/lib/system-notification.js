@@ -5,6 +5,22 @@
 
 // downstream-limit(ui-layout): OS notification banners clip long body text; match the 180-char platform preview budget.
 const NOTIFICATION_PREVIEW_CHARS = 180;
+const NATIVE_BACKGROUND_CLASSES = ['luker-android-background', 'luker-ios-background'];
+
+export const NATIVE_BACKGROUND_EVENT = 'luker:backgroundchange';
+
+/**
+ * Returns whether a native mobile shell has explicitly marked the document as backgrounded.
+ * @param {Document | any} [doc]
+ * @returns {boolean}
+ */
+export function hasNativeBackgroundMarker(doc = globalThis.document) {
+    const classList = doc?.documentElement?.classList;
+    if (!classList || typeof classList.contains !== 'function') {
+        return false;
+    }
+    return NATIVE_BACKGROUND_CLASSES.some(cls => classList.contains(cls));
+}
 
 /**
  * Returns whether the page is currently visible and focused.
@@ -13,6 +29,9 @@ const NOTIFICATION_PREVIEW_CHARS = 180;
  */
 export function isPageForeground(doc = globalThis.document) {
     if (!doc || doc.visibilityState !== 'visible') {
+        return false;
+    }
+    if (hasNativeBackgroundMarker(doc)) {
         return false;
     }
     if (typeof doc.hasFocus === 'function') {
@@ -63,7 +82,7 @@ export function formatNotificationBody({
  * Never prompts for permission; returns `{ sent: false, channel: 'none' }` when unavailable or ungranted.
  *
  * @param {{ title: string, body: string, tag?: string, onClick?: (() => void) | null, win?: Window | any }} options
- * @returns {{ sent: boolean, channel: 'ios' | 'android' | 'browser' | 'none' | 'error', notification?: Notification }}
+ * @returns {{ sent: boolean, channel: 'ios' | 'android' | 'harmony' | 'browser' | 'none' | 'error', notification?: Notification }}
  */
 export function sendSystemNotification({
     title,
@@ -108,6 +127,15 @@ export function sendSystemNotification({
     }
 
     if (typeof win.LukerHarmony === 'object' && win.LukerHarmony !== null) {
+        if (typeof win.LukerHarmony.notifyMessageFinished === 'function') {
+            try {
+                win.LukerHarmony.notifyMessageFinished(safeTitle, safeBody);
+                return { sent: true, channel: 'harmony' };
+            } catch (err) {
+                console.error('[system-notification] Failed to send HarmonyOS notification:', err);
+                return { sent: false, channel: 'error' };
+            }
+        }
         return { sent: false, channel: 'none' };
     }
 

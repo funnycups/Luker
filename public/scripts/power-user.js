@@ -47,6 +47,7 @@ import {
     normalizeOnboardingCompleted,
     NOTIFICATION_PERMISSION_STORAGE_KEY,
 } from './lib/settings-onboarding-state.js';
+import { hasNativeBackgroundMarker } from './lib/system-notification.js';
 import { getPipViewStatus, updatePipView } from './luker-pip-view.js';
 import { installNativeSystemBarsWatchers as createNativeSystemBarsWatchers } from './shell/native-system-bars-watcher.js';
 import { DEFAULT_IMPERSONATE_SETTINGS, normalizeImpersonateSettings } from './impersonate-core.js';
@@ -1328,7 +1329,8 @@ export function playMessageSound({ force } = {}) {
         return;
     }
 
-    if (power_user.play_sound_unfocused && browser_has_focus && !force) {
+    const inForeground = browser_has_focus && document.visibilityState === 'visible' && !hasNativeBackgroundMarker(document);
+    if (power_user.play_sound_unfocused && inForeground && !force) {
         return;
     }
 
@@ -1348,6 +1350,7 @@ function canUseBrowserNotifications() {
 function canUseAndroidBridgeNotifications() {
     return typeof window !== 'undefined'
         && typeof window.LukerAndroid === 'object'
+        && window.LukerAndroid !== null
         && typeof window.LukerAndroid.notifyMessageFinished === 'function';
 }
 
@@ -1358,22 +1361,48 @@ function canUseIOSBridgeNotifications() {
         && typeof window.LukerIOS.notifyMessageFinished === 'function';
 }
 
-function notifyIOSMessageFinished(title, body) {
-    if (!canUseIOSBridgeNotifications()) {
-        return false;
-    }
-    try {
-        window.LukerIOS.notifyMessageFinished(title, body);
+function canUseHarmonyBridgeNotifications() {
+    return typeof window !== 'undefined'
+        && typeof window.LukerHarmony === 'object'
+        && window.LukerHarmony !== null
+        && typeof window.LukerHarmony.notifyMessageFinished === 'function';
+}
+
+function notifyNativeMessageFinished(title, body) {
+    if (canUseIOSBridgeNotifications()) {
+        try {
+            window.LukerIOS.notifyMessageFinished(title, body);
+        } catch (error) {
+            console.warn('Failed to show iOS notification via bridge', error);
+        }
         return true;
-    } catch (error) {
-        console.warn('Failed to show iOS notification via bridge', error);
-        return false;
     }
+    if (canUseAndroidBridgeNotifications()) {
+        try {
+            window.LukerAndroid.notifyMessageFinished(title, body);
+        } catch (error) {
+            console.warn('Failed to show Android notification via bridge', error);
+        }
+        return true;
+    }
+    if (canUseHarmonyBridgeNotifications()) {
+        try {
+            window.LukerHarmony.notifyMessageFinished(title, body);
+        } catch (error) {
+            console.warn('Failed to show HarmonyOS notification via bridge', error);
+        }
+        return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.LukerHarmony === 'object' && window.LukerHarmony !== null) {
+        return true;
+    }
+    return false;
 }
 
 function canUseAndroidBridgeProgressNotifications() {
     return typeof window !== 'undefined'
         && typeof window.LukerAndroid === 'object'
+        && window.LukerAndroid !== null
         && typeof window.LukerAndroid.notifyMessageProgress === 'function'
         && typeof window.LukerAndroid.clearMessageProgressNotification === 'function';
 }
@@ -1941,7 +1970,7 @@ async function applyMobileKeepAliveFromUser(checked) {
 }
 
 function shouldSuppressBackgroundNotification() {
-    return browser_has_focus && document.visibilityState === 'visible';
+    return browser_has_focus && document.visibilityState === 'visible' && !hasNativeBackgroundMarker(document);
 }
 
 function normalizeMessageNotificationDetailMode(value) {
@@ -2012,8 +2041,16 @@ export async function ensureMessageNotificationPermission() {
         }
     }
 
+    if (canUseAndroidBridgeNotifications() || canUseHarmonyBridgeNotifications()) {
+        return true;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.LukerHarmony === 'object' && window.LukerHarmony !== null) {
+        return false;
+    }
+
     if (!canUseBrowserNotifications()) {
-        return canUseAndroidBridgeNotifications();
+        return false;
     }
 
     if (Notification.permission === 'granted') {
@@ -2021,15 +2058,15 @@ export async function ensureMessageNotificationPermission() {
     }
 
     if (Notification.permission === 'denied') {
-        return canUseAndroidBridgeNotifications();
+        return false;
     }
 
     try {
         const permission = await Notification.requestPermission();
-        return permission === 'granted' || canUseAndroidBridgeNotifications();
+        return permission === 'granted';
     } catch (error) {
         console.warn('Failed to request notification permission', error);
-        return canUseAndroidBridgeNotifications();
+        return false;
     }
 }
 
@@ -2058,27 +2095,36 @@ function clearDisplayedMessageProgressNotification() {
     }
 }
 
-function maybeShowMessageProgressNotification() {
+function buildMessageProgressPayload() {
+    const title = t`Luker`;
+    const body = buildMessageProgressNotificationBody();
+    const speakerName = resolveNotificationSpeakerName(messageProgressSpeakerHint);
+    return {
+        title,
+        body: speakerName ? `${speakerName}: ${body}` : body,
+    };
+}
+
+function maybeShowBrowserMessageProgressNotification() {
     if (!messageGenerationInProgress) {
         return;
     }
     if (!power_user.message_complete_notification) {
         return;
     }
+    if (canUseAndroidBridgeProgressNotifications()) {
+        return;
+    }
     if (shouldSuppressBackgroundNotification()) {
         return;
     }
 
-    const title = t`Luker`;
-    const body = buildMessageProgressNotificationBody();
-    const speakerName = resolveNotificationSpeakerName(messageProgressSpeakerHint);
-    const bodyWithSpeaker = speakerName ? `${speakerName}: ${body}` : body;
-
     if (canUseBrowserNotifications() && Notification.permission === 'granted') {
+        const { title, body } = buildMessageProgressPayload();
         try {
             closeActiveMessageProgressNotification();
             const notification = new Notification(title, {
-                body: bodyWithSpeaker,
+                body,
                 tag: 'luker-generation-progress',
                 renotify: false,
                 // Status-only: the completion and failure notifications carry the alert.
@@ -2088,14 +2134,6 @@ function maybeShowMessageProgressNotification() {
             activeMessageProgressNotification = notification;
         } catch (error) {
             console.warn('Failed to show browser progress notification', error);
-        }
-    }
-
-    if (canUseAndroidBridgeProgressNotifications()) {
-        try {
-            window.LukerAndroid.notifyMessageProgress(title, bodyWithSpeaker);
-        } catch (error) {
-            console.warn('Failed to show Android progress notification via bridge', error);
         }
     }
 }
@@ -2113,7 +2151,18 @@ export function notifyMessageProgressStart(assistantName = '') {
     if (!power_user.message_complete_notification) {
         return;
     }
-    maybeShowMessageProgressNotification();
+
+    if (canUseAndroidBridgeProgressNotifications()) {
+        const { title, body } = buildMessageProgressPayload();
+        try {
+            window.LukerAndroid.notifyMessageProgress(title, body);
+        } catch (error) {
+            console.warn('Failed to show Android progress notification via bridge', error);
+        }
+        return;
+    }
+
+    maybeShowBrowserMessageProgressNotification();
 }
 
 export function notifyMessageComplete(messageText = '', assistantName = '') {
@@ -2123,16 +2172,16 @@ export function notifyMessageComplete(messageText = '', assistantName = '') {
         return;
     }
 
-    if (shouldSuppressBackgroundNotification()) {
-        return;
-    }
-
     const title = t`Luker`;
     const body = buildMessageNotificationBody(messageText);
     const speakerName = resolveNotificationSpeakerName(assistantName);
     const bodyWithSpeaker = speakerName ? `${speakerName}: ${body}` : body;
 
-    if (notifyIOSMessageFinished(title, bodyWithSpeaker)) {
+    if (notifyNativeMessageFinished(title, bodyWithSpeaker)) {
+        return;
+    }
+
+    if (shouldSuppressBackgroundNotification()) {
         return;
     }
 
@@ -2144,17 +2193,8 @@ export function notifyMessageComplete(messageText = '', assistantName = '') {
                 renotify: true,
             });
             notification.onclick = () => window.focus();
-            return;
         } catch (error) {
             console.warn('Failed to show browser notification', error);
-        }
-    }
-
-    if (canUseAndroidBridgeNotifications()) {
-        try {
-            window.LukerAndroid.notifyMessageFinished(title, bodyWithSpeaker);
-        } catch (error) {
-            console.warn('Failed to show Android notification via bridge', error);
         }
     }
 }
@@ -2166,16 +2206,16 @@ export function notifyMessageFailure(errorText = '', assistantName = '') {
         return;
     }
 
-    if (shouldSuppressBackgroundNotification()) {
-        return;
-    }
-
     const title = t`Luker`;
     const body = buildMessageFailureNotificationBody(errorText);
     const speakerName = resolveNotificationSpeakerName(assistantName);
     const bodyWithSpeaker = speakerName ? `${speakerName}: ${body}` : body;
 
-    if (notifyIOSMessageFinished(title, bodyWithSpeaker)) {
+    if (notifyNativeMessageFinished(title, bodyWithSpeaker)) {
+        return;
+    }
+
+    if (shouldSuppressBackgroundNotification()) {
         return;
     }
 
@@ -2187,17 +2227,8 @@ export function notifyMessageFailure(errorText = '', assistantName = '') {
                 renotify: true,
             });
             notification.onclick = () => window.focus();
-            return;
         } catch (error) {
             console.warn('Failed to show browser notification', error);
-        }
-    }
-
-    if (canUseAndroidBridgeNotifications()) {
-        try {
-            window.LukerAndroid.notifyMessageFinished(title, bodyWithSpeaker);
-        } catch (error) {
-            console.warn('Failed to show Android notification via bridge', error);
         }
     }
 }
@@ -4211,6 +4242,8 @@ export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
     return performFuzzySearch(fuzzySearchCategories.groups, groups, keys, searchValue, fuzzySearchCaches);
 }
 
+let storyStringSentinelSeq = 0;
+
 /**
  * Renders a story string template with the given parameters.
  * @param {object} params Template parameters.
@@ -4230,14 +4263,50 @@ export function renderStoryString(params, { customStoryString = null, customInst
         // Validate and log possible warnings/errors
         validateStoryString(storyString, params);
 
+        // Mask pre-substituted param values with collision-free sentinels before
+        // Handlebars renders the template so the subsequent substituteParams pass
+        // only evaluates macros authored in `story_string` itself, never re-running
+        // macros inside already-evaluated fields (WI, card fields, anchors, etc.).
+        const seq = ++storyStringSentinelSeq;
+        const maskedParams = {};
+        /** @type {Array<[string, string]>} */
+        const sentinelPairs = [];
+        let paramIdx = 0;
+        for (const [key, value] of Object.entries(params ?? {})) {
+            if (typeof value === 'string' && value.length > 0) {
+                const sentinel = `\u0000SS_PARAM_${seq}_${paramIdx++}\u0000`;
+                maskedParams[key] = sentinel;
+                sentinelPairs.push([sentinel, value]);
+            } else {
+                maskedParams[key] = value;
+            }
+        }
+
         // compile the story string template into a function, with no HTML escaping
         const compiledTemplate = Handlebars.compile(storyString, { noEscape: true });
 
-        // render the story string template with the given params
-        let output = compiledTemplate(params);
+        // render the story string template with masked params (preserves truthy/falsy for {{#if}})
+        let output = compiledTemplate(maskedParams);
+
+        // Defer template-level {{trim}} until after param restoration so surrounding
+        // newlines at field boundaries are trimmed identically to direct substitution.
+        const trimSentinel = `\u0000SS_TRIM_${seq}\u0000`;
+        const hasTemplateTrim = /\{\{trim\}\}/i.test(output);
+        if (hasTemplateTrim) {
+            output = output.replace(/(?<!\\)((?:\\\\)*)\{\{trim\}\}/gi, (_, slashes) => `${'\\'.repeat(slashes.length / 2)}${trimSentinel}`);
+        }
 
         // substitute {{macro}} params that are not defined in the story string
-        output = substituteParams(output, params.user, params.char);
+        output = substituteParams(output, { name1Override: params?.user, name2Override: params?.char });
+
+        for (const [sentinel, originalValue] of sentinelPairs) {
+            if (output.includes(sentinel)) {
+                output = output.split(sentinel).join(originalValue);
+            }
+        }
+        if (hasTemplateTrim && output.includes(trimSentinel)) {
+            output = output.replace(new RegExp(`(?:\\r?\\n)*${trimSentinel}(?:\\r?\\n)*`, 'g'), '');
+        }
 
         // remove leading newlines
         output = output.replace(/^\n+/, '');
@@ -6308,6 +6377,9 @@ jQuery(() => {
 
     $('#message_complete_notification').on('input', async function () {
         const enabled = !!$(this).prop('checked');
+        if (!enabled) {
+            clearDisplayedMessageProgressNotification();
+        }
         await applyMessageNotificationPreference({
             enabled,
             markCompleted: true,
@@ -6994,20 +7066,20 @@ jQuery(() => {
 
     $(window).on('focus', function () {
         browser_has_focus = true;
-        clearDisplayedMessageProgressNotification();
+        closeActiveMessageProgressNotification();
     });
 
     $(window).on('blur', function () {
         browser_has_focus = false;
-        maybeShowMessageProgressNotification();
+        maybeShowBrowserMessageProgressNotification();
     });
 
     $(document).on('visibilitychange', function () {
-        if (document.visibilityState === 'visible') {
-            clearDisplayedMessageProgressNotification();
+        if (document.visibilityState === 'visible' && !hasNativeBackgroundMarker(document)) {
+            closeActiveMessageProgressNotification();
             return;
         }
-        maybeShowMessageProgressNotification();
+        maybeShowBrowserMessageProgressNotification();
     });
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({

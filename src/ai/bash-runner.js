@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads';
 import { serverDirectory } from '../server-directory.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { isVfsBashPythonAvailable } from './bash-capabilities.js';
 import { computeBashExecutionLimits } from './memory-limits.js';
 import { normalizeVfsPath } from './vfs/path-utils.js';
 
@@ -364,6 +365,7 @@ function runBashInWorker({ vfs, proxy, command, cwd, executionLimits, signal }) 
                 executionLimits,
                 capabilities,
                 initialAllPaths,
+                python: isVfsBashPythonAvailable(),
             });
         } catch (err) {
             settle(reject, err);
@@ -389,6 +391,7 @@ function runBashInWorker({ vfs, proxy, command, cwd, executionLimits, signal }) 
  *   callId?: string,
  *   signal?: AbortSignal | null,
  *   executionLimits?: import('just-bash').ExecutionLimits | null,
+ *   spill?: boolean,
  * }} options
  * @returns {Promise<{
  *   exitCode: number,
@@ -407,6 +410,7 @@ export async function executeVfsBash({
     callId,
     signal = null,
     executionLimits = null,
+    spill = true,
 } = {}) {
     if (!vfs || typeof vfs.readFile !== 'function') {
         throw new TypeError('executeVfsBash: vfs implementing IFileSystem is required');
@@ -452,7 +456,7 @@ export async function executeVfsBash({
     const logicalLines = splitLogicalLines(combined);
     const totalLines = logicalLines.length;
 
-    if (totalBytes > SPILL_MAX_BYTES || totalLines > SPILL_MAX_LINES) {
+    if (spill !== false && (totalBytes > SPILL_MAX_BYTES || totalLines > SPILL_MAX_LINES)) {
         const safeId = sanitizeCallId(callId);
         const spilledPath = `/scratch/tool-outputs/${safeId}.txt`;
         if (scratchFs && typeof scratchFs.mkdir === 'function' && typeof scratchFs.writeFile === 'function') {

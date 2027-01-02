@@ -43,7 +43,7 @@ Use `luker-cli` to inspect, create, edit, debug, and profile data on a running L
   - Writing to `/worldbooks/all/<new_book>/entries/new.json` automatically creates the worldbook and initializes `meta.json`.
   - Character V3 `card.json` mirrors several fields at both top level and `data.*` (`name`, `description`, `personality`, `scenario`, `first_mes`, `mes_example`, `tags`); when using `edit`, pass `--replace-all` or include surrounding JSON indentation context to avoid `multiple_matches`.
 - **Sync local host files & directories** (avatars, fonts, sprites, CardApp trees, local JSON exports): use `luker-cli cp` with `vfs:/...` paths (`-r` for directories, `-` for stdin/stdout; trailing `/` or existing target directories append the source basename).
-- **Cross-resource search or remote query pushdown**: use `luker-cli bash` (prefer stdin/heredoc to avoid nested shell quoting; search `/worldbooks/all/*/entries` to avoid duplicate hits against aggregated `book.json`):
+- **Cross-resource search or remote query pushdown**: use `luker-cli bash` (prefer stdin/heredoc to avoid nested shell quoting; search `/worldbooks/all/*/entries` to avoid duplicate hits against aggregated `book.json`). When `luker-cli env --json` reports `bashPython: true`, sandboxed CPython 3.13 (`python3` stdlib) is available inside `luker-cli bash` for complex server-side JSON/JSONL/regex transforms without round-tripping large files over the network:
   ```bash
   luker-cli bash <<'EOF'
   rg -n "keyword" /worldbooks/all/*/entries /character/by-avatar
@@ -87,6 +87,6 @@ luker-cli undo <turnId>
 ## Avoid
 
 - Never edit Luker's on-disk `data/` files or SQLite database directly while the server is running; always talk to the running server via `luker-cli`.
-- Never truncate VFS JSON files in place inside `luker-cli bash` (`jq . f.json > f.json`); pipe to `/scratch/` first or use `luker-cli edit` / `luker-cli write`.
+- Never truncate VFS JSON files in place inside `luker-cli bash` (`jq . f.json > f.json` or Python `open(path, "w")`); write to `/scratch/` first then `cp` to the target, or use `luker-cli edit` / `luker-cli write`.
 - Never use `page app_evaluate` to mutate persistent data (`characters`, `chat`, `extensionSettings`) in memory when a VFS path exists.
 - Respect multi-user boundaries: backend server diagnostics (`/runtime/perf/server.json`, `/runtime/logs/server.log`, `/runtime/code/server/`, `/admin/config.yaml`, `/api/debug/capture/*`) require admin or single-user privileges.

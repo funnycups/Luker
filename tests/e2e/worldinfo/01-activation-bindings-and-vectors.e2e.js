@@ -143,7 +143,7 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
     test.beforeAll(async ({ workerResources }) => {
         scope = await workerResources.child({ kind: 'scenario', label: 'worldinfo/activation-strategies' });
         mock = await startMockLLM({
-            scriptedReplies: Array.from({ length: 8 }, (_, i) =>
+            scriptedReplies: Array.from({ length: 12 }, (_, i) =>
                 `*Ash answers measuredly, eyes still on the chart.* Reply ${i + 1} acknowledged.`,
             ),
         });
@@ -164,6 +164,48 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
             avatarFile: 'ash-strategies.png',
             name: 'Ash Strategies',
             worldBook: bookName,
+        });
+
+        const escapeBookName = writeWorldBook({
+            dataRoot: server.dataRoot,
+            name: 'macro-escape-book',
+            entries: [
+                {
+                    key: [],
+                    comment: 'escape-before',
+                    content: 'WI_BEFORE_RULE: emit \\{{setvar::wi_before_hp::11}} and keep {"re":"\\\\{\\\\{"}',
+                    constant: true,
+                    position: 0,
+                    order: 100,
+                },
+                {
+                    key: [],
+                    comment: 'escape-depth',
+                    content: 'WI_DEPTH_RULE: emit \\{{setvar::wi_depth_hp::22}} and keep {"re":"\\\\{\\\\{"}',
+                    constant: true,
+                    position: 4,
+                    depth: 0,
+                    order: 110,
+                },
+                {
+                    key: [],
+                    comment: 'escape-an-top',
+                    content: 'WI_AN_RULE: emit \\{{setvar::wi_an_hp::33}} and keep {"re":"\\\\{\\\\{"}',
+                    constant: true,
+                    position: 2,
+                    order: 120,
+                },
+            ],
+        });
+
+        writeCharacterWithBinding({
+            dataRoot: server.dataRoot,
+            avatarFile: 'ash-macro-escape.png',
+            name: 'Ash MacroEscape',
+            worldBook: escapeBookName,
+            extras: {
+                first_mes: '*Ash nods to {{user}}.* Note example: \\{{setvar::greeting_hp::44}}',
+            },
         });
     });
 
@@ -241,6 +283,80 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
 
         const body = await sendAndCaptureBody(page, mock, 'The kelp on the south reef looked thinner today than last week.');
         expect(body, 'vectorized entry should still inject via keyword path when its primary key is matched').toContain('VECTOR_LORE');
+    });
+
+    test('escaped macro teaching examples across WI positions & tool JSON survive single-pass evaluation losslessly', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Ash MacroEscape');
+
+        await page.waitForFunction(() => {
+            const ctx = window.Luker?.getContext?.();
+            if (!ctx) return false;
+            const id = ctx.characterId;
+            if (typeof id !== 'number' && typeof id !== 'string') return false;
+            return ctx.characters?.[id]?.data?.extensions?.world === 'macro-escape-book'
+                && Array.isArray(ctx.chat) && ctx.chat.length >= 1;
+        }, { timeout: 10_000 });
+
+        // First chat send: inspect exact outbound messages received by the mock LLM.
+        const beforeCount = mock.requests.length;
+        await sendMessageAndAwaitReply(page, 'Check the tide ledger and report status.');
+        const chatReq = mock.requests.slice(beforeCount).find(r => r.url.includes('chat/completions'));
+        expect(chatReq, 'expected chat-completion request').toBeTruthy();
+
+        const serializedMessages = JSON.stringify(chatReq.body.messages);
+        const joinedContents = chatReq.body.messages
+            .map(m => (typeof m.content === 'string' ? m.content : ''))
+            .join('\n');
+
+        // Teaching examples in before_char, atDepth, ANTop, and opening greeting arrive unescaped (literal {{...}})
+        expect(joinedContents).toContain('WI_BEFORE_RULE: emit {{setvar::wi_before_hp::11}} and keep {"re":"\\\\{\\\\{"}');
+        expect(joinedContents).toContain('WI_DEPTH_RULE: emit {{setvar::wi_depth_hp::22}} and keep {"re":"\\\\{\\\\{"}');
+        expect(joinedContents).toContain('WI_AN_RULE: emit {{setvar::wi_an_hp::33}} and keep {"re":"\\\\{\\\\{"}');
+        expect(joinedContents).toContain('Note example: {{setvar::greeting_hp::44}}');
+        expect(serializedMessages).not.toContain('\\{{setvar::');
+
+        // None of the escaped teaching examples fired as side-effect macros, and chat[0].mes was not mutated in place
+        const postChatState = await page.evaluate(() => {
+            const ctx = window.Luker.getContext();
+            return {
+                vars: { ...(ctx.chatMetadata?.variables || {}) },
+                firstMes: ctx.chat?.[0]?.mes || '',
+            };
+        });
+        expect(postChatState.vars.wi_before_hp).toBeUndefined();
+        expect(postChatState.vars.wi_depth_hp).toBeUndefined();
+        expect(postChatState.vars.wi_an_hp).toBeUndefined();
+        expect(postChatState.vars.greeting_hp).toBeUndefined();
+        expect(postChatState.firstMes).toContain('{{user}}');
+        expect(postChatState.firstMes).toContain('\\{{setvar::greeting_hp::44}}');
+
+        // Tool messages carrying JSON regex escapes reach the backend as valid, lossless JSON
+        const toolPayload = JSON.stringify({ pattern: '(?:\\{\\{setvar::x::1\\}\\})', macro: '{{user}}' });
+        const beforeTaskCount = mock.requests.length;
+        await page.evaluate(async (payload) => {
+            const ctx = window.Luker.getContext();
+            await ctx.generateTask({
+                taskMessages: [
+                    { role: 'user', content: 'Inspect tool output' },
+                    {
+                        role: 'assistant',
+                        content: '',
+                        tool_calls: [{ id: 'call_macro_json_1', type: 'function', function: { name: 'inspect', arguments: '{}' } }],
+                    },
+                    { role: 'tool', tool_call_id: 'call_macro_json_1', content: payload },
+                ],
+                includeCharacterCard: false,
+                worldInfoSource: 'none',
+                substituteMacros: true,
+            });
+        }, toolPayload);
+        const taskReq = mock.requests.slice(beforeTaskCount).find(r => r.url.includes('chat/completions'));
+        expect(taskReq, 'expected generateTask chat-completion request').toBeTruthy();
+        const outboundToolMsg = taskReq.body.messages.find(m => m.role === 'tool');
+        expect(outboundToolMsg, 'expected outbound role:tool message').toBeTruthy();
+        expect(outboundToolMsg.content).toBe(toolPayload);
+        expect(() => JSON.parse(outboundToolMsg.content)).not.toThrow();
     });
 });
 

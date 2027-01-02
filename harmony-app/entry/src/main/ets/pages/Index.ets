@@ -1323,6 +1323,7 @@ struct Index {
               name: 'LukerHarmony',
               methodList: [
                 'setGenerationActive',
+                'notifyMessageFinished',
                 'setImmersiveModeEnabled',
                 'setPageBackgroundColor',
                 'setSystemBarsColor',

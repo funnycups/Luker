@@ -580,6 +580,7 @@ export async function applyPresetPack(ctx, rawPack, {
                 lines: appliedModules.map(k => presetPackKindLabel(k, registry)),
                 from: i18n('Preset Packs'),
             });
+            await history.flush?.();
         }
 
         registry?.notify?.();

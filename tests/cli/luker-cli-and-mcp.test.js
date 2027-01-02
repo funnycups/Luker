@@ -334,13 +334,20 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(await runCli(['cp', '-r', 'vfs:/tmp', symDownDir, '--url', srv.baseUrl, '--json'], { ...symDown.io, configPath })).toBe(0);
             expect(fs.readFileSync(path.join(symDownDir, 'posix-test.txt'), 'utf8')).toBe('posix-payload');
 
-            // searchSkills reads full output from spilledPath when bash output spills (>400 lines / >32KB) and cleans up
+            // CLI bash & searchSkills default to spill=false so >400 lines / >32KB returns complete output without spilling to /scratch
             const bigSkillLines = ['---', 'name: spill-probe', 'description: Spill probe skill', '---'];
             for (let i = 1; i <= 500; i += 1) {
                 bigSkillLines.push(`SPILL_NEEDLE_TOKEN line number ${i} padding ${'x'.repeat(40)}`);
             }
             const writeBigSkill = createCaptureIo(bigSkillLines.join('\n'));
             expect(await runCli(['write', '/skills/global/spill-probe/SKILL.md', '--url', srv.baseUrl], { ...writeBigSkill.io, configPath })).toBe(0);
+
+            const bigBashRun = createCaptureIo();
+            expect(await runCli(['bash', 'cat /skills/global/spill-probe/SKILL.md', '--url', srv.baseUrl, '--json'], { ...bigBashRun.io, configPath })).toBe(0);
+            const bigBashOut = JSON.parse(bigBashRun.getOut());
+            expect(bigBashOut.spilledPath).toBeUndefined();
+            expect(bigBashOut.stdout).not.toContain('[Output spilled to ');
+            expect(bigBashOut.totalLines).toBe(504);
 
             const spilledHitsRun = createCaptureIo();
             expect(await runCli(['skill', 'search', 'SPILL_NEEDLE_TOKEN', '--url', srv.baseUrl, '--json'], { ...spilledHitsRun.io, configPath })).toBe(0);
@@ -349,9 +356,9 @@ describe('luker-cli and MCP Server end-to-end', () => {
             expect(spilledHits[0].line).toBe(5);
             expect(spilledHits[499].line).toBe(504);
 
-            const toolOutList = createCaptureIo();
-            expect(await runCli(['ls', '/scratch/tool-outputs', '--url', srv.baseUrl, '--json'], { ...toolOutList.io, configPath })).toBe(0);
-            expect(JSON.parse(toolOutList.getOut()).entries).toEqual([]);
+            const scratchRootList = createCaptureIo();
+            expect(await runCli(['ls', '/scratch', '--url', srv.baseUrl, '--json'], { ...scratchRootList.io, configPath })).toBe(0);
+            expect(JSON.parse(scratchRootList.getOut()).entries.some((e) => e.name === 'tool-outputs')).toBe(false);
 
             // Recursive cp -r into a persistent VFS directory batches all files into one atomic undoable turn
             const skillBundleDir = path.join(localTmp, 'cp-skill-bundle');

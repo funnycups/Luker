@@ -15,6 +15,7 @@ import {
     deleteChatState,
     getChat,
     getChatState,
+    getRecentChats,
     listChatStateNamespaces,
     renameChatAtomic,
     saveChat,
@@ -1703,8 +1704,32 @@ export function createChatMount(ctx) {
 }
 
 export function createChatsMount(ctx) {
+    async function readRecentChatsCatalog() {
+        return await cachedVfsRead(ctx, 'chats:recent', async () => {
+            const items = await getRecentChats(ctx.owner);
+            return items.map((entry) => {
+                const chat = String(entry.file_id || stripJsonlExt(entry.file_name || '')).trim();
+                const isGroup = Boolean(entry.group);
+                const vfsPath = isGroup
+                    ? `/chats/by-group/${entry.group}/${chat}`
+                    : `/chats/by-character/${entry.avatar}/${chat}`;
+                return {
+                    kind: isGroup ? 'group' : 'character',
+                    ...(isGroup ? { group: entry.group } : { avatar: entry.avatar }),
+                    chat,
+                    path: vfsPath,
+                    messages: Number(entry.chat_items) || 0,
+                    size: entry.file_size || '',
+                    lastMessageAt: entry.last_mes || '',
+                    sortTime: Number(entry.sort_time) || 0,
+                };
+            });
+        });
+    }
+
     function parseChatsRoute(segs) {
         if (segs.length === 0) return { kind: 'root' };
+        if (segs.length === 1 && segs[0] === 'recent.json') return { kind: 'recent_index' };
         if (segs[0] === 'by-character') {
             if (segs.length === 1) return { kind: 'by_char_root' };
             const avatar = segs[1];
@@ -1747,6 +1772,10 @@ export function createChatsMount(ctx) {
             if (route.kind === 'root' || route.kind === 'by_char_root' || route.kind === 'by_group_root') {
                 return makeDirStat();
             }
+            if (route.kind === 'recent_index') {
+                const catalog = await readRecentChatsCatalog();
+                return makeFileStat(Buffer.byteLength(formatJson(catalog), 'utf8'));
+            }
             if (route.kind === 'char_dir') {
                 const avatars = await listAllChatCharacterAvatars(ctx);
                 if (!avatars.includes(route.avatar)) {
@@ -1770,6 +1799,7 @@ export function createChatsMount(ctx) {
             if (!route) throw vfsError('ENOENT', `Not found: /chats/${segs.join('/')}`);
             if (route.kind === 'root') {
                 return [
+                    makeDirent('recent.json', 'file'),
                     makeDirent('by-character', 'directory'),
                     makeDirent('by-group', 'directory'),
                 ];
@@ -1807,7 +1837,14 @@ export function createChatsMount(ctx) {
 
         async readFile(segs) {
             const route = parseChatsRoute(segs);
-            if (!route || route.kind !== 'chat_entry') {
+            if (!route) {
+                throw vfsError('ENOENT', `File not found: /chats/${segs.join('/')}`);
+            }
+            if (route.kind === 'recent_index') {
+                const catalog = await readRecentChatsCatalog();
+                return formatJson(catalog);
+            }
+            if (route.kind !== 'chat_entry') {
                 throw vfsError('ENOENT', `File not found: /chats/${segs.join('/')}`);
             }
             return await chatEntryReadFile(ctx, route.binding, route.subSegs, route.basePath, {

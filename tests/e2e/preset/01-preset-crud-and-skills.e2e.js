@@ -567,8 +567,17 @@ test.describe.serial('#66 — preset export drops stored bundled skills unless I
         const dialog = page.locator('dialog.popup[open]', { has: page.locator('.luker_skill_import_dialog') });
         await expect(dialog).toBeVisible({ timeout: 15_000 });
         await expect(dialog.locator(`tr[data-skill-import-name="${BUNDLED_SKILL}"]`)).toHaveAttribute('data-skill-import-conflict', 'new');
+        const extractDone = decision === 'install'
+            ? page.waitForResponse(
+                res => new URL(res.url()).pathname === '/api/skills/extract-embed/execute' && res.request().method() === 'POST',
+                { timeout: 15_000 },
+            )
+            : null;
         await dialog.locator(decision === 'install' ? '.popup-button-ok' : '.popup-button-cancel').click();
         await expect(dialog).toBeHidden({ timeout: 15_000 });
+        if (extractDone) {
+            expect((await extractDone).ok()).toBe(true);
+        }
         await expect.poll(() => {
             try { return storedPreset(name).extensions?.luker?.embedded_skills_source?.items?.length; } catch { return 0; }
         }, { timeout: 15_000 }).toBe(1);
@@ -648,7 +657,13 @@ test.describe.serial('#66 — preset export drops stored bundled skills unless I
         const preset = 'offline-harbour-watch';
         await awaitMainUI(page, server.baseURL);
         await importPreset(page, preset, 'install');
-        await expect.poll(() => readFileSync(resolve(server.dataRoot, 'default-user', 'skills', 'preset', preset, BUNDLED_SKILL, 'SKILL.md'), 'utf8')).toBe(BUNDLED_MD);
+        await expect.poll(() => {
+            try {
+                return readFileSync(resolve(server.dataRoot, 'default-user', 'skills', 'preset', preset, BUNDLED_SKILL, 'SKILL.md'), 'utf8');
+            } catch {
+                return '';
+            }
+        }, { timeout: 15_000 }).toBe(BUNDLED_MD);
         await selectPresetByName(page, preset);
         await openAiResponseConfigDrawer(page);
         const download = page.waitForEvent('download');

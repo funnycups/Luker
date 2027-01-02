@@ -782,11 +782,14 @@ export function createLukerClient({
         });
     }
 
-    async function bash(command, { cwd = '/', callId, ...opts } = {}) {
+    async function bash(command, { cwd = '/', callId, spill, ...opts } = {}) {
+        const effectiveSource = opts.source !== undefined ? opts.source : defaultSource;
+        const resolvedSpill = typeof spill === 'boolean' ? spill : effectiveSource !== 'cli';
         return await requestJson('POST', '/api/ai/vfs/bash', {
             jsonBody: scopedPayload({
                 command,
                 cwd,
+                spill: resolvedSpill,
                 ...(callId ? { callId } : {}),
             }, opts),
             signal: opts.signal,
@@ -964,7 +967,7 @@ export function createLukerClient({
             throw new Error('Search query must be non-empty');
         }
         const cmd = `rg -i -F --json -- ${shellSingleQuote(q)} /skills`;
-        const res = await bash(cmd, { cwd: '/', signal: opts.signal });
+        const res = await bash(cmd, { cwd: '/', spill: false, signal: opts.signal });
         if (res.exitCode !== 0 && res.exitCode !== 1) {
             throw new Error(`Skill search failed (exit ${res.exitCode}): ${(res.stderr || '').trim() || 'unknown error'}`);
         }

@@ -129,6 +129,70 @@ function parseJsonArg(raw, label) {
     }
 }
 
+function formatOptionalIsoTime(value, fallback = '-') {
+    if (value === null || value === undefined || value === '') {
+        return fallback;
+    }
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value)) return fallback;
+        return new Date(value).toISOString();
+    }
+    const str = String(value).trim();
+    return str || fallback;
+}
+
+function formatChangeActionCode(action) {
+    const lower = String(action || '').toLowerCase();
+    if (lower === 'add') return 'A';
+    if (lower === 'modify') return 'M';
+    if (lower === 'delete') return 'D';
+    return lower ? lower.toUpperCase() : '?';
+}
+
+function formatTurnListText(turns, { verbose = false } = {}) {
+    if (!Array.isArray(turns) || turns.length === 0) {
+        return '';
+    }
+    const blocks = [];
+    for (const turn of turns) {
+        const changes = Array.isArray(turn?.changes) ? turn.changes : [];
+        const revertedIds = new Set(Array.isArray(turn?.revertedResourceIds) ? turn.revertedResourceIds : []);
+        let status = String(turn?.status || '-');
+        if (revertedIds.size > 0 && status !== 'reverted') {
+            status = `${status}(reverted:${revertedIds.size}/${changes.length})`;
+        }
+        const ts = formatOptionalIsoTime(turn?.finalizedAt || turn?.updatedAt || turn?.startedAt);
+        const source = String(turn?.source || '').trim() || '-';
+        const countLabel = `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`;
+        const lines = [`${turn?.turnId || '-'}\t${status}\t${ts}\t${source}\t${countLabel}`];
+        if (verbose) {
+            for (const change of changes) {
+                const code = formatChangeActionCode(change?.action);
+                const target = change?.path || change?.resourceId || '-';
+                const revertedMark = change?.resourceId && revertedIds.has(change.resourceId) ? ' [reverted]' : '';
+                lines.push(`  ${code} ${target}${revertedMark}`);
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+    return blocks.join('\n');
+}
+
+function formatTokenListText(tokens) {
+    if (!Array.isArray(tokens) || tokens.length === 0) {
+        return '';
+    }
+    return tokens.map((tok) => {
+        const id = tok?.id || '-';
+        const prefix = tok?.prefix || '-';
+        const label = String(tok?.label || '').replace(/[\r\n\t]+/g, ' ').trim() || '-';
+        const created = formatOptionalIsoTime(tok?.createdAt);
+        const lastUsed = formatOptionalIsoTime(tok?.lastUsedAt, 'never');
+        const expires = formatOptionalIsoTime(tok?.expiresAt, 'never');
+        return `${id}\t${prefix}\t${label}\tcreated=${created}\tlastUsed=${lastUsed}\texpires=${expires}`;
+    }).join('\n');
+}
+
 /**
  * Execute `luker-cli` with explicit `argv` and injectable I/O streams for
  * deterministic integration testing.
@@ -499,7 +563,13 @@ export async function runCli(argv, io = {}) {
         async (args) => {
             const { client } = makeClientFromArgs(args, clientIo);
             if (args.op === 'list') {
-                printOut(outIo, await client.listTokens({ signal }), { json: args.json });
+                const res = await client.listTokens({ signal });
+                if (args.json) {
+                    printOut(outIo, res, { json: true });
+                } else {
+                    const text = formatTokenListText(res?.tokens);
+                    if (text) printOut(outIo, text);
+                }
             } else if (args.op === 'create') {
                 if (!args.label) throw new Error('--label is required to create a token');
                 printOut(outIo, await client.createToken({ label: args.label, expiresInDays: args.expiresInDays ?? null }, { signal }), { json: args.json });
@@ -710,7 +780,7 @@ export async function runCli(argv, io = {}) {
         }
     });
 
-    parser.command('bash [command]', 'Execute a sandboxed Bash pipeline on the server over LukerVfs (reads stdin when command is omitted)', (y) => y
+    parser.command('bash [command]', 'Execute a sandboxed Bash pipeline on the server over LukerVfs, including python3 when env reports bashPython (reads stdin when command is omitted)', (y) => y
         .positional('command', { type: 'string' })
         .option('cwd', { type: 'string', default: '/' }),
     async (args) => {
@@ -827,9 +897,17 @@ export async function runCli(argv, io = {}) {
     // ── tx & undo ──
     parser.command('tx', 'Inspect recorded TurnLedger change history (list|diff)', (y) => {
         y.demandCommand(1, 'Specify a tx subcommand (list|diff).').strictCommands();
-        y.command('list', 'List recorded TurnLedger turns', {}, async (args) => {
+        y.command('list', 'List recorded TurnLedger turns', (sub) => sub
+            .option('verbose', { alias: 'v', type: 'boolean', default: false, describe: 'List every changed path under each turn' }),
+        async (args) => {
             const { client } = makeClientFromArgs(args, clientIo);
-            printOut(outIo, await client.listTurns({ signal }), { json: args.json });
+            const res = await client.listTurns({ signal });
+            if (args.json) {
+                printOut(outIo, res, { json: true });
+                return;
+            }
+            const text = formatTurnListText(res?.turns, { verbose: Boolean(args.verbose) });
+            if (text) printOut(outIo, text);
         });
         y.command('diff <turnId>', 'Show unified diff summary for a recorded turn', (sub) => sub
             .positional('turnId', { type: 'string', describe: 'Turn identifier returned by a write operation or tx list' }),
@@ -1102,6 +1180,12 @@ function isDirectCliEntrypoint() {
 }
 
 if (isDirectCliEntrypoint()) {
+    process.stdout.on('error', (err) => {
+        if (err?.code === 'EPIPE') {
+            process.exit(0);
+        }
+        throw err;
+    });
     const ac = new AbortController();
     const onSignal = () => ac.abort();
     process.once('SIGINT', onSignal);

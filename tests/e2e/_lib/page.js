@@ -168,7 +168,7 @@ export async function approveCardAppTrustPopup(page) {
     expect((await saved).ok()).toBe(true);
 }
 
-async function setDrawerState(drawer, open) {
+export async function setDrawerState(drawer, open) {
     const content = drawer.locator('> .drawer-content');
     const icon = drawer.locator('> .drawer-toggle > .drawer-icon');
     const wanted = open ? /\bopenDrawer\b/ : /\bclosedDrawer\b/;
@@ -179,6 +179,20 @@ async function setDrawerState(drawer, open) {
     }
     await expect(content).toHaveClass(wanted, { timeout: 5000 });
     await expect(icon).toHaveClass(open ? /\bopenIcon\b/ : /\bclosedIcon\b/, { timeout: 5000 });
+    if (open) {
+        const handle = await content.elementHandle();
+        if (handle) {
+            try {
+                await drawer.page().waitForFunction((el) => {
+                    if (!el || !el.classList.contains('openDrawer')) return false;
+                    const animations = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+                    return animations.every((anim) => anim.playState !== 'running');
+                }, handle, { timeout: 5000 });
+            } finally {
+                await handle.dispose();
+            }
+        }
+    }
 }
 
 export async function openExtensionsDrawer(page) {
@@ -248,7 +262,9 @@ export async function openInlineDrawer(page, hostId) {
         return false;
     });
     if (!isHidden) return;
-    await drawer.locator('> .inline-drawer-toggle').first().click();
+    const toggle = drawer.locator('> .inline-drawer-toggle').first();
+    const icon = toggle.locator('.inline-drawer-icon').first();
+    await ((await icon.count()) > 0 ? icon : toggle).click();
     await content.waitFor({ state: 'visible', timeout: 15_000 });
 }
 
@@ -302,11 +318,7 @@ export async function selectCharacterByName(page, name) {
 
 /** Open the top bar drawer whose `.drawer` wrapper has id `drawerId` if it's closed. */
 export async function openTopDrawer(page, drawerId) {
-    const content = page.locator(`#${drawerId} > .drawer-content`);
-    if (await content.evaluate(el => el.classList.contains('closedDrawer'))) {
-        await page.locator(`#${drawerId} > .drawer-toggle`).click();
-    }
-    await content.waitFor({ state: 'visible', timeout: 5000 });
+    await setDrawerState(page.locator(`#${drawerId}`), true);
 }
 
 /** Close the top bar drawer whose `.drawer` wrapper has id `drawerId` if it's open. */

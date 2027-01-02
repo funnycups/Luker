@@ -127,6 +127,10 @@ describe('server app factory and lifecycle', () => {
             expect(bundle.scope).toBe('admin');
             expect(bundle.backendLogs).toBeDefined();
             expect(bundle.runtime).toBeDefined();
+            expect(bundle.runtime.nativeCore).toEqual(expect.objectContaining({
+                status: expect.any(String),
+                target: expect.any(String),
+            }));
             expect(factory.inFlightRequests.size).toBe(0);
         } finally {
             factory.dispose();
@@ -205,9 +209,12 @@ describe('server app factory and lifecycle', () => {
     test('createServerLifecycle orders loadPlugins, storageErrorHandler, and apply404Middleware and isolates cleanupPlugins errors', async () => {
         const order = [];
         const errors = [];
+        const infos = [];
+        const warnings = [];
         const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
+        const consoleInfoSpy = jest.spyOn(console, 'info').mockImplementation((...args) => infos.push(args));
         const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-        const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation((...args) => warnings.push(args));
 
         const cliArgs = makeMinimalCliArgs(tempDataRoot);
         const factory = await createServerApp({
@@ -346,6 +353,9 @@ describe('server app factory and lifecycle', () => {
 
             expect(errors.some(args => String(args[0]).includes('Failed to clean up server plugins before shutdown:'))).toBe(true);
             expect(order.indexOf('cleanupPlugins')).toBeGreaterThan(-1);
+            expect(
+                [...infos, ...warnings].some(args => args.some(arg => String(arg).includes('[Native Core]'))),
+            ).toBe(true);
             expect(lanDispose).toHaveBeenCalledTimes(1);
             expect(stopScheduler).toHaveBeenCalledTimes(1);
             expect(startRestoreSweeper).toHaveBeenCalledWith(path.join(tempDataRoot, UPLOADS_DIRECTORY));
@@ -357,6 +367,7 @@ describe('server app factory and lifecycle', () => {
         } finally {
             factory.dispose();
             consoleErrorSpy.mockRestore();
+            consoleInfoSpy.mockRestore();
             consoleLogSpy.mockRestore();
             consoleWarnSpy.mockRestore();
         }
