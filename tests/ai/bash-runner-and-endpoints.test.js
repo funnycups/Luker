@@ -204,14 +204,30 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         expect(rgRes.exitCode).toBe(0);
         expect(rgRes.stdout).toContain('Ancient crystal of the spire.');
 
+        const redirected = '/skills/global/notes/redirect.md';
+        const note = '/skills/global/notes/usage.md';
+        const nonAsciiText = 'notes\ncafé 世界 🌸\n';
+        await vfs.mkdir('/skills/global/notes', { recursive: true });
+        await vfs.writeFile('/skills/global/notes/SKILL.md', '---\nname: notes\ndescription: notes\n---\n');
+        await scratchFs.writeFile('/note.md', nonAsciiText);
+
         const mvRes = await executeVfsBash({
             vfs,
             scratchFs,
-            command: 'echo "hello" > /scratch/src.txt && mv /scratch/src.txt /scratch/dst.txt && cat /scratch/dst.txt',
+            command: [
+                'echo "hello" > /scratch/src.txt',
+                'mv /scratch/src.txt /scratch/dst.txt',
+                'cat /scratch/dst.txt',
+                `cat /scratch/note.md > ${redirected}`,
+                `cat /scratch/note.md | tee ${note} > /dev/null`,
+                `tail -n 1 /scratch/note.md >> ${note}`,
+            ].join(' && '),
             callId: 'c3',
         });
         expect(mvRes.exitCode).toBe(0);
         expect(mvRes.stdout.trim()).toBe('hello');
+        expect(await vfs.readFile(redirected)).toBe(nonAsciiText);
+        expect(await vfs.readFile(note)).toBe(`${nonAsciiText}café 世界 🌸\n`);
 
         const curlRes = await executeVfsBash({
             vfs,
@@ -221,35 +237,6 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         });
         expect(curlRes.exitCode).not.toBe(0);
         expect(curlRes.stderr).toMatch(/command not found/i);
-    });
-
-    test('executeVfsBash keeps non-ASCII text when redirecting and piping into LukerVfs', async () => {
-        const scratchFs = new InMemoryFs();
-        const vfs = createLukerVfs({ owner, sessionId: 's-bytes', scratchFs });
-        const note = '/skills/global/notes/usage.md';
-        const text = 'notes\ncafé 世界 🌸\n';
-        await vfs.mkdir('/skills/global/notes', { recursive: true });
-        await vfs.writeFile('/skills/global/notes/SKILL.md', '---\nname: notes\ndescription: notes\n---\n');
-        await scratchFs.writeFile('/note.md', text);
-
-        for (const command of [
-            `cat /scratch/note.md > ${note}`,
-            `cat /scratch/note.md | tee ${note} > /dev/null`,
-        ]) {
-            await vfs.writeFile(note, 'old');
-            const result = await executeVfsBash({ vfs, scratchFs, command, callId: 'bytes' });
-            expect(result.exitCode).toBe(0);
-            expect(await vfs.readFile(note)).toBe(text);
-        }
-
-        const result = await executeVfsBash({
-            vfs,
-            scratchFs,
-            command: `tail -n 1 /scratch/note.md >> ${note}`,
-            callId: 'bytes-append',
-        });
-        expect(result.exitCode).toBe(0);
-        expect(await vfs.readFile(note)).toBe(`${text}café 世界 🌸\n`);
     });
 
     test('executeVfsBash honors AbortSignal and spills 600-line output to /scratch/tool-outputs/<id>.txt', async () => {
