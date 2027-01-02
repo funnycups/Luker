@@ -54,6 +54,7 @@ import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
+import { isDirectoryRequiringInPlaceSnapshot } from '../storage/restore-snapshots.js';
 import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntryName } from '../sync/staging.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
@@ -567,27 +568,13 @@ async function updateWithIsomorphic(extensionPath, { ensureStagedWorkPath, commi
     };
 }
 
-async function forceUpdateWithIsomorphic(extensionPath) {
-    const rawRemoteUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
-    if (!rawRemoteUrl) {
-        throw createGitUpdateConflictError('Cannot determine extension remote URL.');
-    }
-    const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
-
-    const currentBranch = String(await isomorphicGit.currentBranch({
-        fs,
-        dir: extensionPath,
-        fullname: false,
-    }).catch(() => '') || '').trim();
-
-    fs.rmSync(extensionPath, { recursive: true, force: true });
-
+async function forceUpdateWithIsomorphic(targetPath, { remoteUrl, currentBranch }) {
     let resolvedCloneUrl = '';
     let usedBranch = currentBranch;
     try {
         resolvedCloneUrl = await cloneWithIsomorphicRetry({
             url: remoteUrl,
-            extensionPath,
+            extensionPath: targetPath,
             branch: usedBranch || undefined,
         });
     } catch (error) {
@@ -597,14 +584,14 @@ async function forceUpdateWithIsomorphic(extensionPath) {
         usedBranch = '';
         resolvedCloneUrl = await cloneWithIsomorphicRetry({
             url: remoteUrl,
-            extensionPath,
+            extensionPath: targetPath,
             branch: undefined,
         });
     }
 
     const currentCommitHash = await isomorphicGit.resolveRef({
         fs,
-        dir: extensionPath,
+        dir: targetPath,
         ref: 'HEAD',
     }).catch(() => '');
 
@@ -864,20 +851,12 @@ router.post('/install', async (request, response, next) => {
             return response.status(409).send(`Directory already exists at ${extensionPath}`);
         }
 
-        // Per-user extensions are synced data: clone into a staging
-        // sibling without a write-gate slot, then swap the finished
-        // checkout into place under the gate. Global extensions are not synced.
-        const synced = !global;
-        let clonePath = extensionPath;
-        if (synced) {
-            stagedClonePath = await makeStagingPath(extensionPath, 'extension');
-            await fs.promises.rmdir(stagedClonePath);
-            clonePath = stagedClonePath;
-        } else {
-            if (fs.existsSync(extensionPath)) {
-                await fs.promises.rm(extensionPath, { recursive: true, force: true });
-            }
-        }
+        // Clone into a staging sibling without a write-gate slot, then swap the
+        // finished checkout into place, so that a failed clone keeps the version
+        // that is already installed.
+        stagedClonePath = await makeStagingPath(extensionPath, 'extension');
+        await fs.promises.rmdir(stagedClonePath);
+        const clonePath = stagedClonePath;
 
         const cloneOptions = { depth: 1 };
         if (branch) {
@@ -922,7 +901,10 @@ router.post('/install', async (request, response, next) => {
             throw manifestError;
         }
 
-        if (synced) {
+        // Only per-user extensions are synced data that needs the write gate.
+        if (global) {
+            await swapDirectoryInto(clonePath, extensionPath);
+        } else {
             const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
             await runGatedWrite(syncOwner, () => swapDirectoryInto(clonePath, extensionPath));
         }
@@ -996,21 +978,24 @@ router.post('/update', async (request, response, next) => {
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
         }
 
-        // Per-user extensions are synced data. Staging is created lazily only when
-        // an update or cache compaction actually mutates disk, then swapped back
-        // under the gate only if the live directory did not change meanwhile.
-        const synced = !global;
+        // Staging is created lazily only when an update or cache compaction
+        // actually mutates disk, then swapped back only if the live directory did
+        // not change meanwhile. A regular update stays in place only when the
+        // directory itself is a symbolic link or crosses a filesystem mount
+        // boundary. Only per-user extensions are synced data that needs the write gate.
+        const updateInPlace = !forceUpdate && (await isDirectoryRequiringInPlaceSnapshot(extensionPath)).inPlace;
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
+        const accessLive = global ? (task) => task() : (task, options) => runGatedWrite(syncOwner, task, options);
         let fingerprint = null;
         let workPath = extensionPath;
         const ensureStagedWorkPath = async () => {
-            if (!synced || stagedWorkPath) {
+            if (updateInPlace || stagedWorkPath) {
                 return workPath;
             }
             stagedWorkPath = await makeStagingPath(extensionPath, 'extension');
             await fs.promises.rmdir(stagedWorkPath);
             workPath = stagedWorkPath;
-            fingerprint = await runGatedWrite(syncOwner, async () => {
+            fingerprint = await accessLive(async () => {
                 await fs.promises.cp(extensionPath, workPath, { recursive: true, verbatimSymlinks: true });
                 return fingerprintDirectory(extensionPath);
             }, { dirty: false });
@@ -1020,8 +1005,11 @@ router.post('/update', async (request, response, next) => {
             if (hasSymbolicLinks(workPath)) {
                 throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
             }
-            if (!synced || !stagedWorkPath) return;
-            await runGatedWrite(syncOwner, async () => {
+            if (!stagedWorkPath) {
+                await accessLive(async () => {}, { dirty });
+                return;
+            }
+            await accessLive(async () => {
                 if (await fingerprintDirectory(extensionPath) !== fingerprint) {
                     const changed = new Error('The extension directory changed during the update.');
                     changed.code = 'EXTENSION_CHANGED_DURING_UPDATE';
@@ -1033,8 +1021,24 @@ router.post('/update', async (request, response, next) => {
         };
 
         if (forceUpdate) {
-            const targetPath = await ensureStagedWorkPath();
-            const result = await forceUpdateWithIsomorphic(targetPath);
+            const { rawRemoteUrl, currentBranch } = await accessLive(async () => {
+                const originUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
+                const branch = String(await isomorphicGit.currentBranch({
+                    fs,
+                    dir: extensionPath,
+                    fullname: false,
+                }).catch(() => '') || '').trim();
+                fingerprint = await fingerprintDirectory(extensionPath);
+                return { rawRemoteUrl: originUrl, currentBranch: branch };
+            }, { dirty: false });
+            if (!rawRemoteUrl) {
+                throw createGitUpdateConflictError('Cannot determine extension remote URL.');
+            }
+            const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
+            stagedWorkPath = await makeStagingPath(extensionPath, 'extension');
+            await fs.promises.rmdir(stagedWorkPath);
+            workPath = stagedWorkPath;
+            const result = await forceUpdateWithIsomorphic(workPath, { remoteUrl, currentBranch });
             await commit({ dirty: true });
             const shortCommitHash = result.currentCommitHash ? result.currentCommitHash.slice(0, 7) : '';
             console.info(`Extension has been force-updated with isomorphic-git at ${extensionPath}`);

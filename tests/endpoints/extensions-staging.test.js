@@ -1,7 +1,8 @@
 /**
  * Behavioral tests for the staged extension install and update paths:
- * per-user extensions are cloned or updated in a `.luker-staging-*`
- * sibling and swapped into place under the sync write gate.
+ * extensions are cloned or updated in a `.luker-staging-*` sibling and
+ * swapped into place. The swap of a per-user extension takes the sync
+ * write gate; global extensions are not synced.
  *
  * The origin is a local repository served over smart HTTP by
  * `git http-backend` behind a loopback http.Server, so no outside network
@@ -88,12 +89,12 @@ describe('staged extension install and update', () => {
     let originalGlobalExtensionsDir;
     let userRoot;
     let extensionsDir;
+    let isGlobal;
     let dirtyCalls;
 
     beforeAll(async () => {
         constants = await import('../../src/constants.js');
         originalGlobalExtensionsDir = constants.PUBLIC_DIRECTORIES.globalExtensions;
-        constants.setGlobalExtensionsDirectory(path.join(scratch, 'global-extensions'));
         ({ router } = await import('../../src/endpoints/extensions.js'));
         gate = await import('../../src/sync/in-progress-gate.js');
     });
@@ -104,10 +105,13 @@ describe('staged extension install and update', () => {
     });
 
     let caseDir;
-    function setUpCase(name) {
+    function setUpCase(name, { global = false } = {}) {
         caseDir = path.join(scratch, name);
         userRoot = path.join(caseDir, 'user');
-        extensionsDir = path.join(userRoot, 'extensions');
+        isGlobal = global;
+        constants.setGlobalExtensionsDirectory(path.join(caseDir, 'global-extensions'));
+        extensionsDir = isGlobal ? constants.PUBLIC_DIRECTORIES.globalExtensions : path.join(userRoot, 'extensions');
+        fs.mkdirSync(path.join(userRoot, 'extensions'), { recursive: true });
         fs.mkdirSync(extensionsDir, { recursive: true });
         dirtyCalls = [];
         gate.setDirtyListener(info => { dirtyCalls.push(info); });
@@ -122,8 +126,8 @@ describe('staged extension install and update', () => {
         app.use(express.json());
         app.use((req, _res, next) => {
             req.user = {
-                profile: { handle: 'test-user', admin: false },
-                directories: { root: userRoot, extensions: extensionsDir },
+                profile: { handle: 'test-user', admin: isGlobal },
+                directories: { root: userRoot, extensions: path.join(userRoot, 'extensions') },
             };
             next();
         });
@@ -172,22 +176,59 @@ describe('staged extension install and update', () => {
             expect(dirtyCalls).toEqual([{ handle: 'test-user', userRoot: path.resolve(userRoot) }]);
         });
 
-        test('replace: true swaps the new checkout over the existing directory', async () => {
-            setUpCase('install-replace');
+        test.each([
+            ['per-user', false],
+            ['global', true],
+        ])('replace: true swaps the new checkout over the existing directory (%s)', async (scope, global) => {
+            setUpCase(`install-replace-${scope}`, { global });
             const live = path.join(extensionsDir, 'ext');
             fs.mkdirSync(live);
             fs.writeFileSync(path.join(live, 'manifest.json'), JSON.stringify({ version: '1.0.0' }));
             fs.writeFileSync(path.join(live, 'old-only.js'), 'old');
 
-            const refused = await request(buildApp()).post('/install').send({ url: repoUrl });
+            const refused = await request(buildApp()).post('/install').send({ url: repoUrl, global });
             expect(refused.status).toBe(409);
 
-            const res = await request(buildApp()).post('/install').send({ url: repoUrl, replace: true });
+            const res = await request(buildApp()).post('/install').send({ url: repoUrl, global, replace: true });
             expect(res.status).toBe(200);
             expect(JSON.parse(fs.readFileSync(path.join(live, 'manifest.json'), 'utf8')).version).toBe('2.0.0');
             expect(fs.existsSync(path.join(live, 'old-only.js'))).toBe(false);
             expect(stagingEntries(extensionsDir)).toEqual([]);
-            expect(dirtyCalls).toHaveLength(1);
+            expect(dirtyCalls).toHaveLength(global ? 0 : 1);
+        });
+
+        test.each([
+            ['per-user', false],
+            ['global', true],
+        ])('a failed replace or force update keeps the installed extension (%s)', async (scope, global) => {
+            setUpCase(`install-failed-${scope}`, { global });
+            const live = path.join(extensionsDir, 'ext');
+            await gitRunAsync(caseDir, 'clone', '-q', repoUrl, live);
+            const head = gitRun(live, 'rev-parse', 'HEAD');
+            fs.writeFileSync(path.join(live, 'local-only.txt'), 'local bytes');
+            const missingUrl = repoUrl.replace('/ext.git', '/missing/ext.git');
+            gitRun(live, 'remote', 'set-url', 'origin', missingUrl);
+
+            const app = buildApp();
+            const responses = [
+                await request(app).post('/install').send({ url: missingUrl, global, replace: true }),
+                await request(app).post('/update').send({ extensionName: 'ext', global, force: true }),
+            ];
+            for (const res of responses) {
+                expect(res.status).toBeGreaterThanOrEqual(400);
+            }
+            expect(gitRun(live, 'rev-parse', 'HEAD')).toBe(head);
+            expect(fs.readFileSync(path.join(live, 'local-only.txt'), 'utf8')).toBe('local bytes');
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+            expect(dirtyCalls).toEqual([]);
+
+            gitRun(live, 'remote', 'set-url', 'origin', repoUrl);
+            const forced = await request(app).post('/update').send({ extensionName: 'ext', global, force: true });
+            expect(forced.status).toBe(200);
+            expect(gitRun(live, 'rev-parse', 'HEAD')).toBe(head);
+            expect(fs.existsSync(path.join(live, 'local-only.txt'))).toBe(false);
+            expect(stagingEntries(extensionsDir)).toEqual([]);
+            expect(dirtyCalls).toHaveLength(global ? 0 : 1);
         });
 
         test('overlapping installs of the same target leave a complete checkout', async () => {
@@ -206,29 +247,45 @@ describe('staged extension install and update', () => {
         let origin;
         let live;
 
-        function setUpUpdateCase(name) {
-            setUpCase(name);
+        function setUpUpdateCase(name, { global = false, linked = false } = {}) {
+            setUpCase(name, { global });
             origin = path.join(caseDir, 'origin');
             makeSourceRepo(origin, '1.0.0');
             live = path.join(extensionsDir, 'ext');
-            gitRun(caseDir, 'clone', '-q', origin, live);
+            if (linked) {
+                const checkout = path.join(caseDir, 'checkout');
+                gitRun(caseDir, 'clone', '-q', origin, checkout);
+                fs.symlinkSync(checkout, live, 'junction');
+            } else {
+                gitRun(caseDir, 'clone', '-q', origin, live);
+            }
         }
 
-        test('pulls the new commit into the live directory with no staging left and marks dirty once', async () => {
-            setUpUpdateCase('update-ok');
+        test.each([
+            ['per-user', false],
+            ['per-user-linked', false],
+            ['global', true],
+            ['global-linked', true],
+        ])('pulls the new commit into the live directory with no staging left (%s)', async (scope, global) => {
+            const linked = scope.endsWith('-linked');
+            setUpUpdateCase(`update-ok-${scope}`, { global, linked });
             const newHead = addCommit(origin, '1.1.0');
 
-            const res = await request(buildApp()).post('/update').send({ extensionName: 'ext' });
+            const res = await request(buildApp()).post('/update').send({ extensionName: 'ext', global });
             expect(res.status).toBe(200);
             expect(res.body).toEqual(expect.objectContaining({ isUpToDate: false, shortCommitHash: newHead.slice(0, 7) }));
             expect(gitRun(live, 'rev-parse', 'HEAD')).toBe(newHead);
             expect(JSON.parse(fs.readFileSync(path.join(live, 'manifest.json'), 'utf8')).version).toBe('1.1.0');
+            expect(fs.lstatSync(live).isSymbolicLink()).toBe(linked);
             expect(stagingEntries(extensionsDir)).toEqual([]);
-            expect(dirtyCalls).toEqual([{ handle: 'test-user', userRoot: path.resolve(userRoot) }]);
+            expect(dirtyCalls).toEqual(global ? [] : [{ handle: 'test-user', userRoot: path.resolve(userRoot) }]);
         });
 
-        test('returns 409 and keeps the live directory when it changes during the update', async () => {
-            setUpCase('update-changed');
+        test.each([
+            ['per-user', false],
+            ['global', true],
+        ])('returns 409 and keeps the live directory when it changes during the update (%s)', async (scope, global) => {
+            setUpCase(`update-changed-${scope}`, { global });
             const srcDir = path.join(caseDir, 'http-src');
             const httpRoot = path.join(caseDir, 'http-root');
             const bareDir = path.join(httpRoot, 'ext.git');
@@ -254,7 +311,7 @@ describe('staged extension install and update', () => {
                 gitRun(srcDir, 'push', '-q', bareDir, 'main:main');
                 armed = true;
 
-                const res = await request(buildApp()).post('/update').send({ extensionName: 'ext' });
+                const res = await request(buildApp()).post('/update').send({ extensionName: 'ext', global });
                 expect(res.status).toBe(409);
                 expect(res.text).toBe('The extension changed while it was updating. Retry the update.');
                 expect(fs.readFileSync(path.join(liveDir, 'touched-mid-update.txt'), 'utf8').trim()).toBe('changed');
