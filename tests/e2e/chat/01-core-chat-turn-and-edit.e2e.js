@@ -339,7 +339,19 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             };
 
             // Counters rebuilt by the server for a character without chats, next to an old avatar entry.
-            await callStats('update', { default_Seraphina: { user_msg_count: 7, date_first_chat: 0, date_last_chat: 0 }, 'default_Seraphina.png': { user_msg_count: 0 } });
+            await callStats('update', {
+                default_Seraphina: {
+                    total_gen_time: 0,
+                    user_msg_count: 7,
+                    non_user_msg_count: 0,
+                    user_word_count: 0,
+                    non_user_word_count: 0,
+                    total_swipe_count: 0,
+                    date_first_chat: 0,
+                    date_last_chat: 0,
+                },
+                'default_Seraphina.png': { user_msg_count: 0 },
+            });
             expect(await openStats()).toMatch(/First Interaction:\s+Never\s+Chat Time:[^]*User Messages:\s+7\s/);
 
             await page.route('**/api/stats/get', holdRead, { times: 1 });
@@ -353,8 +365,11 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
             expect(await openStats()).toMatch(/First Interaction:\s+a few seconds ago\s/);
         } finally {
             replyDone();
-            await mock.stop();
-            await page.unroute('**/api/stats/get', holdRead);
+            try {
+                await page.unroute('**/api/stats/get', holdRead);
+            } finally {
+                await mock.stop();
+            }
         }
     });
 
