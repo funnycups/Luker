@@ -26,19 +26,18 @@ describe('extractLocalMediaPaths', () => {
     test.each(['Jeanne d\'Arc', 'Tom & Jerry'])('finds images of %s in fields and escaped markup', (name) => {
         const escaped = name.replaceAll('&', '&amp;').replaceAll('\'', '&#39;');
         const raw = JSON.stringify({
-            mes: `<img src="/user/images/${escaped}/marked.png" alt="x"> ![x](${encodeURI(`/user/images/${name}/linked.png`)})`,
+            mes: `/user/images/Ash/a.png isn't as nice as <img src="/user/images/${escaped}/marked.png" alt="x"> <img src='/user/images/Ash/single.png'> &quot;/user/images/Ash/entity.png&quot; ![x](${encodeURI(`/user/images/${name}/linked.png`)})`,
             swipe_info: [{ extra: { media: [{ url: `/user/images/${name}/field.png` }] } }],
         });
-        expect(extractLocalMediaPaths(raw)).toEqual(expect.arrayContaining([
+        const paths = extractLocalMediaPaths(raw);
+        expect(paths).toEqual(expect.arrayContaining([
             `/user/images/${name}/marked.png`,
             `/user/images/${name}/linked.png`,
             `/user/images/${name}/field.png`,
+            '/user/images/Ash/single.png',
+            '/user/images/Ash/entity.png',
         ]));
-    });
-
-    test('an apostrophe after a bare path does not hide later references', () => {
-        const raw = JSON.stringify({ mes: '/user/images/Ash/a.png isn\'t as nice as ![b](/user/images/Ash/b.png)' });
-        expect(extractLocalMediaPaths(raw)).toContain('/user/images/Ash/b.png');
+        expect(paths.some(p => p.includes('/single.png\''))).toBe(false);
     });
 
     test('ignores external and data URIs', () => {
