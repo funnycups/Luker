@@ -162,7 +162,7 @@ describe('Layer 2 chat-persistence', () => {
                 const savedMsg = lines.at(-1);
                 expect(savedMsg.mes).toBe('Hello world');
                 expect(savedMsg.extra).toMatchObject({
-                    luker_server_persisted: true,
+                    luker_pending_client_finalize: true,
                     reasoning: 'thinking...',
                     finish_reason: 'end_turn',
                 });
