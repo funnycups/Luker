@@ -11,6 +11,7 @@ import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { getChatRepo, getStatsRepo, setReadOnly } from '../../src/storage/index.js';
 import { ChatRepo } from '../../src/storage/repositories/chat-repo.js';
+import { withWriterLock } from '../../src/sync/in-progress-gate.js';
 import { initUserStorage, toKey } from '../../src/users.js';
 import { router as statsRouter } from '../../src/endpoints/stats.js';
 import * as statsEndpoint from '../../src/endpoints/stats.js';
@@ -29,12 +30,6 @@ import {
 } from '../../src/stats/service.js';
 
 const HEADER = { user_name: 'tester', character_name: 'Alice', chat_metadata: {} };
-
-async function waitNextMillisecond(previousTimestamp) {
-    while (Date.now() <= previousTimestamp) {
-        await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-}
 
 describe('stats service lifecycle and bounded recreation', () => {
     const touchedHandles = new Set();
@@ -72,6 +67,161 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Alice.user_word_count).toBe(10);
     });
 
+    testWithResources('updates in the same millisecond as a flush are saved exactly once', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'same-tick', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const saves = jest.spyOn(getStatsRepo(), 'save');
+        jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 1 } });
+        await flushStatsForHandle(owner);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 2 } });
+        await flushStatsForHandle(owner);
+        await flushStatsForHandle(owner);
+
+        expect((await getStatsRepo().get(handle)).Alice.user_word_count).toBe(2);
+        expect(saves).toHaveBeenCalledTimes(2);
+    });
+
+    /** Runs each save through `hook` first and records how many ran at the same time. */
+    function trackSaves(hook = async () => {}) {
+        const repo = getStatsRepo();
+        const save = repo.save.bind(repo);
+        const tracked = { words: [], active: 0, maxActive: 0 };
+        jest.spyOn(repo, 'save').mockImplementation(async (handle, stats) => {
+            tracked.maxActive = Math.max(tracked.maxActive, ++tracked.active);
+            tracked.words.push(stats.Alice?.user_word_count);
+            try {
+                await hook(tracked.words.length, stats);
+                await save(handle, stats);
+            } finally {
+                tracked.active--;
+            }
+        });
+        return tracked;
+    }
+
+    testWithResources('overlapping flushes run one at a time and save each update once', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'overlap', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const firstSave = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        const saves = trackSaves(async (call) => {
+            if (call !== 1) return;
+            started.resolve();
+            await firstSave.promise;
+        });
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 1 } });
+        const flushes = [flushStatsForHandle(owner), flushStatsForHandle(owner, { dirty: false })];
+        await started.promise;
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 2 } });
+        flushes.push(flushStatsForHandle(owner), flushStatsForHandle(owner));
+        await new Promise(resolve => setImmediate(resolve));
+        firstSave.reject(new Error('disk full'));
+        const results = await Promise.allSettled(flushes);
+
+        // A failed save does not stop the ones queued behind it.
+        expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled', 'fulfilled']);
+        expect(saves).toMatchObject({ words: [1, 2], maxActive: 1 });
+        expect((await getStatsRepo().get(handle)).Alice.user_word_count).toBe(2);
+    });
+
+    testWithResources('a flush waiting for the gate does not block a flush made under the writer lock', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'writer-overlap', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const firstSave = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        const saves = trackSaves(async (call) => {
+            started.resolve();
+            if (call === 1) await firstSave.promise;
+        });
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 1 } });
+        const running = flushStatsForHandle(owner);
+        await started.promise;
+        // A storage migration flushes the stats while it holds the writer lock.
+        const migration = withWriterLock(dirs.root, () => flushStatsForHandle(owner));
+        const waiting = flushStatsForHandle(owner);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 2 } });
+        firstSave.resolve();
+        await Promise.all([running, migration, waiting]);
+
+        expect(saves).toMatchObject({ words: [1, 2], maxActive: 1 });
+    });
+
+    testWithResources('recreated stats are saved after a flush that is already running', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'recreate-overlap', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        fs.writeFileSync(path.join(dirs.characters, 'Alice.png'), 'stub');
+        const firstSave = Promise.withResolvers();
+        const collected = Promise.withResolvers();
+        jest.spyOn(ChatRepo.prototype, 'listForCharacter').mockImplementation(async () => {
+            collected.resolve();
+            return [];
+        });
+        const saves = trackSaves(call => (call === 1 ? firstSave.promise : undefined));
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 5 } });
+        const flush = flushStatsForHandle(owner);
+        const recreate = recreateStats(handle, dirs.chats, dirs.characters);
+        await collected.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        firstSave.resolve();
+        await Promise.all([flush, recreate]);
+        await flushStatsForHandle(owner);
+
+        expect(saves).toMatchObject({ words: [5, 0], maxActive: 1 });
+        expect((await getStatsRepo().get(handle)).Alice.user_word_count).toBe(0);
+        expect(getStatsForHandle(handle).Alice.user_word_count).toBe(0);
+    });
+
+    testWithResources('changing and re-submitting the cached object during a save keeps the change pending', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'same-reference', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const saves = trackSaves(async (call) => {
+            if (call !== 1) return;
+            const cached = getStatsForHandle(handle);
+            cached.Alice.user_word_count = 9;
+            cached.Bob = { user_word_count: 3 };
+            updateCharStatsForHandle(handle, cached);
+        });
+
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 4 } });
+        await flushStatsForHandle(owner);
+        const stored = await getStatsRepo().get(handle);
+        expect(stored.Alice.user_word_count).toBe(4);
+        expect(stored.Bob).toBeUndefined();
+
+        // Bob was never saved, so a synced file without Bob must not remove him.
+        await reloadStatsForHandle(handle);
+        expect(getStatsForHandle(handle).Bob).toEqual({ user_word_count: 3 });
+
+        await flushStatsForHandle(owner);
+        expect(saves.words).toEqual([4, 9]);
+        expect(await getStatsRepo().get(handle)).toMatchObject({ Alice: { user_word_count: 9 }, Bob: { user_word_count: 3 } });
+    });
+
+    testWithResources('an update after a future-dated restore stays pending if saving fails', async (scope) => {
+        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'clock-skew', mount: mountStats });
+        touchedHandles.add(handle);
+        const owner = { handle, userRoot: dirs.root };
+        const repo = getStatsRepo();
+        await repo.save(handle, { timestamp: Date.now() + 60_000 });
+        await replaceStatsFromStorage(handle);
+        updateCharStatsForHandle(handle, { Alice: { user_word_count: 7 } });
+
+        jest.spyOn(repo, 'save').mockRejectedValueOnce(new Error('disk full'));
+        await expect(flushStatsForHandle(owner)).rejects.toThrow('disk full');
+        await flushStatsForHandle(owner);
+        expect((await repo.get(handle)).Alice.user_word_count).toBe(7);
+    });
+
     testWithResources('replaceStatsFromStorage overwrites unsaved in-memory stats and prevents stale flush', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'replace-user', mount: mountStats });
         touchedHandles.add(harness.handle);
@@ -106,7 +256,7 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(await getStatsRepo().get(harness.handle)).toBeNull();
     });
 
-    testWithResources('evictStatsForHandle clears STATS, TIMESTAMPS, and SAVED so get returns empty object', async (scope) => {
+    testWithResources('evictStatsForHandle clears cached, pending and saved stats so get returns empty object', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'evict-user', mount: mountStats });
         touchedHandles.add(harness.handle);
         const owner = { handle: harness.handle, userRoot: harness.dirs.root };
@@ -140,7 +290,6 @@ describe('stats service lifecycle and bounded recreation', () => {
         // 1. Saved baseline + newer unsaved update -> merge over incoming storage doc.
         updateCharStatsForHandle(harness.handle, { Alice: { user_word_count: 1 }, Dropped: { user_word_count: 3 } });
         await flushStatsForHandle(owner);
-        await waitNextMillisecond(Date.now());
 
         updateCharStatsForHandle(harness.handle, { Alice: { user_word_count: 7 }, Added: { user_word_count: 2 } });
         await getStatsRepo().save(harness.handle, { Alice: { user_word_count: 4 }, Remote: { user_word_count: 8 }, timestamp: 10 });
@@ -328,7 +477,7 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle).Existing.user_word_count).toBe(55);
     });
 
-    testWithResources('init seeds TIMESTAMPS for persisted stats so reloadStatsForHandle with null evicts cleanly', async (scope) => {
+    testWithResources('init treats future-dated stats as clean so a reload with null evicts them', async (scope) => {
         const prevDataRoot = globalThis.DATA_ROOT;
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'init-seed', mount: mountStats });
         touchedHandles.add(harness.handle);
