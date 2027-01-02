@@ -98,7 +98,7 @@ function makeStore() {
             return { ok: true, state: part.get(k) ?? null, updated: true };
         },
         _clear() { partitions.clear(); },
-        get _raw() { return partitionFor(undefined); },
+        _rawFor(target) { return partitionFor(target); },
     };
 }
 
@@ -153,6 +153,7 @@ function makeMainContext(chatRef) {
         eventSource,
         event_types,
         getChat: () => chatRef.value,
+        getTarget: () => ({ avatar_url: 'a.png', file_name: context.chatId }),
     };
     const context = {
         eventSource,
@@ -177,7 +178,7 @@ function makeMainContext(chatRef) {
         patchChatState: fsDeps.patchChatState,
         updateChatState: fsDeps.updateChatState,
         deleteChatState: async (ns) => {
-            store._raw.delete(String(ns ?? '').trim().toLowerCase());
+            store._rawFor(fsDeps.getTarget()).delete(String(ns ?? '').trim().toLowerCase());
             return { ok: true };
         },
         buildObjectPatchOperationsAsync,
@@ -195,6 +196,7 @@ function makeMainContext(chatRef) {
         eventSource,
         books,
         store,
+        fsDeps,
         reset() {
             store._clear();
             for (const key of Object.keys(books)) delete books[key];
@@ -323,75 +325,61 @@ describe('shared lorebook follows the stored entry set', () => {
         expect(managedEntryIds(harness.books)).toEqual(['second']);
     });
 
-    test.each([null, 'group'])('a run that ends after another chat was opened leaves the entries of that chat alone (group: %s)', async (groupId) => {
-        harness.context.groupId = groupId;
-        chatRef.value = [userMsg('u1'), asstMsg('a1')];
-        await primeLorebook();
-
-        const result = { mutationCount: 1, managedEntries: [entrySpec('first', 'first body')] };
-        const stored = mod.storeCompletedSearchAgentSnapshot(harness.context, { chatIndex: 0, hash: 'hash' }, result);
-        harness.context.chatId = 'chat2';
+    test('a load that is stopped by a reload of the chat is not reported as an error', async () => {
+        const { fsDeps, eventSource } = harness;
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        fsDeps.isChatTransitionInProgress = () => true;
         try {
-            expect(await stored).toBeNull();
-            await mod.syncSharedLorebookForCurrentChat(harness.context);
-            expect(managedEntryIds(harness.books)).toEqual([]);
+            await eventSource.emit(event_types.CHAT_CHANGED);
+            await flush();
+            expect(error).not.toHaveBeenCalled();
         } finally {
-            harness.context.chatId = 'chat1';
-            delete harness.context.groupId;
+            delete fsDeps.isChatTransitionInProgress;
+            error.mockRestore();
         }
     });
 
-    test('an old chat lorebook that arrives after another chat was opened is ignored', async () => {
-        const { context, books } = harness;
-        const { loadWorldInfo } = context;
+    test.each([
+        ['getChatState', null],
+        ['getChatState', 'group'],
+        ['loadWorldInfo', null],
+    ])('a load that ends after another chat was opened changes nothing (%s, group: %s)', async (method, groupId) => {
+        const { context, books, eventSource, store } = harness;
+        context.groupId = groupId;
         chatRef.value = [userMsg('u1'), asstMsg('a1')];
-        await commitManagedEntries(context, { chatIndex: 0 }, [entrySpec('old', 'old body')]);
+        await commitManagedEntries(context, { chatIndex: 0 }, [entrySpec('first', 'first body')]);
         await primeLorebook();
-        books.old = books['__SEARCH_TOOLS__'];
-        delete books['__SEARCH_TOOLS__'];
-        harness.store._clear();
+        expect(managedEntryIds(books)).toEqual(['first']);
+        if (method === 'loadWorldInfo') {
+            // The chat still keeps its entries in a lorebook of its own.
+            books.old = structuredClone(books['__SEARCH_TOOLS__']);
+            context.chatMetadata = { world_info: 'old' };
+            store._clear();
+        }
 
+        const source = method === 'getChatState' ? harness.fsDeps : context;
+        const original = source[method];
         let release;
         const arrival = new Promise((resolve) => { release = resolve; });
-        context.loadWorldInfo = async (name) => {
-            if (name === 'old') await arrival;
-            return loadWorldInfo(name);
+        source[method] = async (...args) => {
+            if (method === 'getChatState' ? args[1].target.file_name === 'chat1' : args[0] === 'old') await arrival;
+            return original(...args);
         };
-        context.chatMetadata = { world_info: 'old' };
         try {
-            await harness.eventSource.emit(event_types.CHAT_CHANGED);
+            await eventSource.emit(event_types.CHAT_CHANGED);
             await flush();
             context.chatId = 'chat2';
             context.chatMetadata = {};
-            await harness.eventSource.emit(event_types.CHAT_CHANGED);
+            await eventSource.emit(event_types.CHAT_CHANGED);
             await flush();
+            expect(managedEntryIds(books)).toEqual([]);
             release();
             await flush();
             expect(managedEntryIds(books)).toEqual([]);
         } finally {
             context.chatId = 'chat1';
-            context.loadWorldInfo = loadWorldInfo;
-        }
-    });
-
-    test('opening another chat during the load is not reported as an error', async () => {
-        const originalToastr = globalThis.toastr;
-        globalThis.toastr = { error: jest.fn() };
-        let reason = 'VALIDATION_TARGET';
-        harness.context.createFloorState = async () => ({
-            ready: async () => {},
-            get: async () => ({ ok: false, state: null, reason, hint: 'hint' }),
-        });
-        try {
-            await primeLorebook();
-            expect(globalThis.toastr.error).not.toHaveBeenCalled();
-
-            reason = 'HTTP_ERROR';
-            await harness.eventSource.emit(event_types.CHAT_CHANGED);
-            await flush();
-            expect(globalThis.toastr.error).toHaveBeenCalled();
-        } finally {
-            globalThis.toastr = originalToastr;
+            context.groupId = null;
+            source[method] = original;
         }
     });
 });

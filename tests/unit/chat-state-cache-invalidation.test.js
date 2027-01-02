@@ -163,6 +163,7 @@ describe('chat state request cache invalidation and FloorState lifecycle', () =>
             invalidateChatStateCache: (opts) => client.invalidateChatStateCache(opts),
             buildObjectPatchOperationsAsync: async () => [],
             getChat: () => liveChat,
+            getTarget: () => client.resolveChatStateTarget(),
             getCurrentChatId: () => 'chat-a',
         });
 

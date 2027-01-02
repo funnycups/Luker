@@ -469,7 +469,7 @@ readFloorStateSnapshot(options: { namespace: string }): Promise<
 获取当前聊天指定楼层状态命名空间的纯只读快照。该函数读取 `<namespace>__floor_log` 并在内存中按当前聊天的活动 swipe 回放幸存提交。
 
 - 提交日志为空时返回 `{ ok: true, state: null }`。
-- 失败时返回 `{ ok: false, state: null, reason, hint? }`，`reason` 取值来自 `STATE_ERROR_REASONS`，涵盖 `VALIDATION_ARGS`、无活动聊天或读取期间打开另一个聊天时的 `VALIDATION_TARGET`、`REPLAY_BROKEN`、`TRANSPORT_ERROR` 与 `HTTP_ERROR`。
+- 失败时返回 `{ ok: false, state: null, reason, hint? }`，`reason` 取值来自 `STATE_ERROR_REASONS`，涵盖 `VALIDATION_ARGS`、无活动聊天或读取期间打开、重新加载聊天时的 `VALIDATION_TARGET`、`REPLAY_BROKEN`、`TRANSPORT_ERROR` 与 `HTTP_ERROR`。
 
 ```js
 const ctx = Luker.getContext();
@@ -570,7 +570,7 @@ context.buildObjectPatchOperationsAsync(
 | Reason | 触发时机 | 建议处理 |
 |---|---|---|
 | `VALIDATION_ARGS` | 参数错误（命名空间为空、updater 非函数、reducer 抛错） | 修正调用方 —— 这是程序员 bug |
-| `VALIDATION_TARGET` | 无活动聊天，或操作完成前已打开另一个聊天（已发出的写入仍会在原聊天中完成） | 静默跳过写入；无活动聊天时，等用户打开聊天后再试 |
+| `VALIDATION_TARGET` | 无活动聊天，或操作完成前打开、重新加载了聊天。已发出的写入仍会在原聊天中完成 | 静默跳过写入；无活动聊天时，等用户打开聊天后再试 |
 | `VALIDATION_COMMIT` | 仅楼层状态：override 违反单调性、提交结构非法、floor 越界 | 调用方的 `floor` 参数有误，重新计算后再发 |
 | `INSTANCE_DESTROYED` | 楼层状态实例已被销毁 | 重新加载聊天或重建实例 |
 | `CONFLICT` | 重试后仍是 HTTP 409 | 重新读取当前状态后再试 |

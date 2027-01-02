@@ -65,6 +65,7 @@ function makeDeps() {
             return compare(prev ?? {}, next ?? {});
         },
         getChat: () => chat,
+        getTarget: () => ({ avatar_url: 'alice.png', file_name: 'chat' }),
     };
     return { raw, deps };
 }

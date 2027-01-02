@@ -357,6 +357,23 @@ describe('memory-graph activity guard leases', () => {
         expect(toastrErrors).toEqual([]);
     });
 
+    test.each([
+        ['runRebuildGraph', []],
+        ['runRebuildRecent', [1]],
+        ['runFillGraph', []],
+    ])('%s does not report a graph as saved when another chat was opened', async (name, args) => {
+        const { context } = makeHarness(makeSampleChat(), async () => {
+            currentChatFile = 'other chat';
+            return doneEventResponse();
+        });
+        await main.ensureMemoryStoreLoaded(context);
+
+        await main[name](context, ...args, extensionSettingsMock.memory_graph);
+
+        expect(toastrSuccesses).toEqual([]);
+        expect(toastrErrors).toEqual([expect.stringContaining('another chat was opened')]);
+    });
+
     test('runFillGraph holds memory-graph:update chat lease and aborts on cancel', async () => {
         const entered = deferred();
         const gate = deferred();

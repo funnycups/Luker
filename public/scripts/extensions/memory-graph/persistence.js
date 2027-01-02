@@ -184,6 +184,8 @@ async function runMigrateLegacyMemoryGraphState(
     isExtractableAssistantMessage,
     applyMemoryLogEntryToStore,
 ) {
+    // Floors belong to these messages. Opening another chat replaces the live ones.
+    const chat = Array.isArray(context?.chat) ? [...context.chat] : [];
     const targetOption = target ? { target } : undefined;
     const targetWriteOption = target
         ? { target, maxOperations: 16000 }
@@ -212,7 +214,7 @@ async function runMigrateLegacyMemoryGraphState(
     const log = logRead?.ok ? logRead.state : null;
 
     const ctx = {
-        chat: Array.isArray(context?.chat) ? context.chat : [],
+        chat,
         isExtractableAssistantMessage,
         applyMemoryLogEntryToStore,
         buildObjectPatchOperationsAsync: context.buildObjectPatchOperationsAsync,

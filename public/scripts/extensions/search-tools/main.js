@@ -43,6 +43,7 @@ import {
 import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import { isAbortSignalLike, isStrictAbortError as isAbortError, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
+import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
@@ -338,6 +339,12 @@ function abortActiveSearchAgentRun() {
     }
 }
 
+/** Stop a load whose result belongs to a chat that is no longer open. */
+function assertSameChat(context, chatKey) {
+    if (getChatKey(context) === chatKey) return;
+    throw Object.assign(new Error('another chat was opened during the load'), { reason: STATE_ERROR_REASONS.VALIDATION_TARGET });
+}
+
 async function loadSearchToolsChatState(context, { force = false } = {}) {
     const chatKey = getChatKey(context);
     if (!chatKey) {
@@ -351,6 +358,7 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
     }
 
     const loadedEntries = fromEntriesMap(await loadManagedEntries(context));
+    assertSameChat(context, chatKey);
     loadedChatStateKey = chatKey;
     latestManagedEntries = loadedEntries;
     // Reuse of the previous run is decided in memory, so a reload always
@@ -360,7 +368,8 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
     if (latestManagedEntries.length === 0) {
         // Bootstrap from a pre-existing chat lorebook on a never-touched chat.
         const existingEntries = await loadLegacyManagedEntries(context);
-        if (existingEntries.length > 0 && getChatKey(context) === chatKey) {
+        assertSameChat(context, chatKey);
+        if (existingEntries.length > 0) {
             latestManagedEntries = existingEntries;
         }
     }
@@ -1510,6 +1519,7 @@ async function storeCompletedSearchAgentSnapshot(context, anchor, result) {
 }
 
 async function applyManualManagedEntriesUpdate(context, nextEntries) {
+    const chatKey = getChatKey(context);
     const snapshotBackup = latestSearchAgentSnapshot;
     const entriesBackup = latestManagedEntries;
     try {
@@ -1546,9 +1556,11 @@ async function applyManualManagedEntriesUpdate(context, nextEntries) {
     } catch (err) {
         // Restore in-memory state so the UI and storage stay aligned with
         // what the user sees. The snapshotBackup / entriesBackup pair was
-        // captured before any mutation in this call.
-        latestSearchAgentSnapshot = snapshotBackup;
-        latestManagedEntries = entriesBackup;
+        // captured before any mutation in this call. Another chat has its own entries.
+        if (getChatKey(context) === chatKey) {
+            latestSearchAgentSnapshot = snapshotBackup;
+            latestManagedEntries = entriesBackup;
+        }
         throw err;
     }
 }
@@ -2211,7 +2223,7 @@ function registerSearchToolsChatChangedSync(context = getContext()) {
             .then(() => syncSharedLorebookForCurrentChat(liveContext))
             .catch((error) => {
                 // Another chat was opened meanwhile and loads its own state.
-                if (error?.reason === 'VALIDATION_TARGET') return;
+                if (error?.reason === STATE_ERROR_REASONS.VALIDATION_TARGET) return;
                 const detail = String(error?.message || error);
                 console.error(`[${MODULE_NAME}] Failed to reload search chat state on chat change`, error);
                 toastr?.error?.(i18nFormat('Failed to load search state: ${0}', detail));
@@ -2365,5 +2377,4 @@ export {
     registerSearchToolsStructuralSync,
     resolveSearchAgentAi,
     runPreRequestSearchAgent,
-    storeCompletedSearchAgentSnapshot,
 };

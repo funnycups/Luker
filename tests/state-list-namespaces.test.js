@@ -294,6 +294,7 @@ describe('invalidateFloorStateCache', () => {
             }),
             buildObjectPatchOperationsAsync: jest.fn(async () => []),
             getChat: () => chat,
+            getTarget: () => ({ avatar_url: 'alice.png', file_name: 'chat-1' }),
             getCurrentChatId: () => 'chat-1',
         };
 

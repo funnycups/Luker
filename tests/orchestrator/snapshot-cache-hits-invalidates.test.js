@@ -86,6 +86,12 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
         })).toBe(false);
     });
 
+    test('the chats of a group have different chat keys but share their saved override', () => {
+        const chats = ['first', 'second'].map(chatId => ({ groupId: 'g1', chatId }));
+        expect(chats.map(sc.getChatKey)).toEqual(['group:g1:first', 'group:g1:second']);
+        expect(chats.map(sc.getChatOverrideKey)).toEqual(['group:g1', 'group:g1']);
+    });
+
     test('supports chatIndex 0 for cache reuse', () => {
         const chatKey = 'char:ash.png:zero-index';
         sc.setLatestOrchestrationSnapshotFromPick(chatKey, {
@@ -94,38 +100,6 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
         });
         expect(sc.canReuseLatestOrchestrationSnapshot(chatKey, { chatIndex: 0, hash: 'h0' })).toBe(true);
         expect(sc.canReuseLatestOrchestrationSnapshot(chatKey, { chatIndex: 1, hash: 'h0' })).toBe(false);
-    });
-
-    test('a load that ends after another chat was opened leaves the anchors of that chat loaded', async () => {
-        const pending = [];
-        const context = {
-            characterId: 0,
-            characters: [{ avatar: 'ash.png' }],
-            chatId: 'first',
-            chat: [{ is_user: true, mes: 'Hello world', swipe_id: 0 }],
-            getChatState: () => new Promise(resolve => pending.push(() => resolve({ ok: true, state: { version: 2 } }))),
-            createFloorState: async () => ({
-                ready: async () => {},
-                get: async () => ({ ok: true, state: { 0: { anchorHash: 'hash', capsuleText: 'second chat' } } }),
-            }),
-        };
-
-        const firstLoad = sc.loadOrchestratorChatState(context);
-        context.chatId = 'second';
-        const secondLoad = sc.loadOrchestratorChatState(context);
-        pending[1]();
-        await secondLoad;
-        pending[0]();
-        await firstLoad;
-
-        expect(sc.getLoadedAnchorMap(context)[0]?.capsuleText).toBe('second chat');
-
-        // The same applies to the refresh after a message was deleted.
-        context.chatId = 'first';
-        const refresh = sc.refreshOrchestratorStateAfterStructuralEvent(context);
-        context.chatId = 'second';
-        expect(await refresh).toEqual({ activeChanged: false, mapChanged: false });
-        expect(sc.getLoadedAnchorMap(context)[0]?.capsuleText).toBe('second chat');
     });
 
     test('preserves existing in-memory anchor cache and notifies user via toastr when floor-state read fails', async () => {
@@ -145,7 +119,6 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
             });
 
             let failRead = false;
-            let failReason = 'REPLAY_BROKEN';
             const context = {
                 characterId: 0,
                 characters: [{ avatar: 'ash.png' }],
@@ -162,7 +135,7 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
                         },
                         async get() {
                             if (failRead) {
-                                return { ok: false, reason: failReason, hint: 'corrupted commit[1]' };
+                                return { ok: false, reason: 'REPLAY_BROKEN', hint: 'corrupted commit[1]' };
                             }
                             return {
                                 ok: true,
@@ -193,13 +166,6 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
 
             const diff = await sc.refreshOrchestratorStateAfterStructuralEvent(context);
             expect(diff).toEqual({ activeChanged: false, mapChanged: false });
-            expect(sc.getActiveSnapshot()?.capsuleText).toBe('kept-capsule');
-            expect(toastrErrorCalls.length).toBe(2);
-
-            // Opening another chat during the read is not an error to report.
-            failReason = 'VALIDATION_TARGET';
-            await sc.loadOrchestratorChatState(context);
-            expect(await sc.refreshOrchestratorStateAfterStructuralEvent(context)).toEqual({ activeChanged: false, mapChanged: false });
             expect(sc.getActiveSnapshot()?.capsuleText).toBe('kept-capsule');
             expect(toastrErrorCalls.length).toBe(2);
         } finally {

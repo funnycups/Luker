@@ -78,6 +78,7 @@ import {
     clearCacheForChatChange,
     getActiveSnapshot,
     getChatKey,
+    getChatOverrideKey,
     getCurrentAvatar,
     getLatestOrchestrationEntry,
     getLoadedOrchestrationHistoryAnchors,
@@ -668,7 +669,7 @@ export function getEffectiveProfile(context) {
         };
     }
     if (executionMode === ORCH_EXECUTION_MODE_AGENDA) {
-        const chatKey = getChatKey(context);
+        const chatKey = getChatOverrideKey(context);
         const chatOverride = settings.chatOverrides?.[chatKey];
         if (chatOverride?.agenda?.enabled) {
             const p = sanitizeAgendaWorkingProfile(chatOverride.agenda);

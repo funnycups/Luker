@@ -69,8 +69,10 @@ function makeContext(chatRef) {
         deleteChatState: store.deleteChatState.bind(store),
         buildObjectPatchOperationsAsync,
         getChat: () => chatRef.value,
+        getTarget: () => ({ avatar_url: 'alice.png', file_name: 'chat-issue-88' }),
     };
     const context = {
+        resolveChatStateTarget: fsDeps.getTarget,
         characterId: 0,
         characters: [{ avatar: 'alice.png' }],
         chatId: 'chat-issue-88',

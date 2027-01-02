@@ -48,7 +48,7 @@ const customLukerCtx = {
     saveSettingsDebounced: () => {},
     extensionSettings: extensionSettingsMock,
     download: () => {},
-    getFileText: () => Promise.resolve(''),
+    getFileText: file => file.text(),
     getStringHash: () => '',
     worldInfoEntry: {
         template: {},
@@ -87,6 +87,9 @@ let ensureMemoryStoreLoaded;
 let commitGraphUiMutation;
 let getChatKey;
 let getRawGraphJson;
+let importMemoryGraphFile;
+let runFillGraph;
+let commitSessionMutation;
 let stopMemoryExtraction;
 
 beforeAll(async () => {
@@ -117,6 +120,9 @@ beforeAll(async () => {
     commitGraphUiMutation = main.commitGraphUiMutation;
     getChatKey = main.getChatKey;
     getRawGraphJson = main.getRawGraphJson;
+    importMemoryGraphFile = main.importMemoryGraphFile;
+    runFillGraph = main.runFillGraph;
+    commitSessionMutation = main.commitSessionMutation;
     stopMemoryExtraction = main.stopMemoryExtraction;
 });
 
@@ -206,13 +212,15 @@ function makeFloorStateHarness(chat, generateTaskImpl) {
         patchChatState,
         updateChatState,
         buildObjectPatchOperationsAsync,
-        createFloorState: async ({ namespace }) => {
+        createFloorState: async ({ namespace }, transitionDeps = {}) => {
             floorStateInstance = createFloorStateWithDeps({ namespace }, {
                 getChatState,
                 patchChatState: (...args) => context.patchChatState(...args),
                 updateChatState: (...args) => context.updateChatState(...args),
                 buildObjectPatchOperationsAsync,
                 getChat: () => context.chat,
+                getTarget: () => customLukerCtx.resolveChatStateTarget(),
+                ...transitionDeps,
             });
             return floorStateInstance;
         },
@@ -871,6 +879,42 @@ describe('runManualCompression workingStore isolation & fail-loud commits', () =
         };
     }
 
+    test.each([
+        ['another chat is open once the summary is written', 'switch'],
+        ['the chat is reloaded before the result is saved', 'reload'],
+    ])('fails without saving anything when %s', async (_name, kind) => {
+        configureEventSchema();
+        const ownChat = activeChatFile;
+        const otherChat = `${ownChat} 2`;
+        const { context } = makeFloorStateHarness(makeChatForTurns(4), async () => {
+            if (kind === 'switch') activeChatFile = otherChat;
+            return { toolCalls: [{ name: 'luker_rpg_summary', args: { summary: 'Arc' } }] };
+        });
+        const factory = context.createFloorState;
+        let isLoading = false;
+        context.createFloorState = options => factory(options, { isChatTransitionInProgress: () => isLoading });
+        activeChatFile = otherChat;
+        await ensureMemoryStoreLoaded(context, { force: true });
+        activeChatFile = ownChat;
+        await ensureMemoryStoreLoaded(context, { force: true });
+        await commitGraphUiMutation(context, getChatKey(context), { afterStore: makeSeededManualCompressionStore(), replaceGraph: true, seq: 4 });
+        const build = context.buildObjectPatchOperationsAsync;
+        context.buildObjectPatchOperationsAsync = (...args) => {
+            isLoading = kind === 'reload';
+            return build(...args);
+        };
+
+        await runManualCompression(context, extensionSettingsMock.memory_graph, { selectedTypeIds: ['event'], scope: 'all', mode: 'force', maxRoundsPerType: 5 });
+
+        expect(toastrErrors).toEqual([expect.stringContaining('compress')]);
+        expect(toastrSuccesses).toEqual([]);
+        const commits = await Promise.all([ownChat, otherChat].map(async (file_name) => {
+            const { state } = await context.getChatState('memory_graph__floor_log', { target: { avatar_url: 'avatar.png', file_name } });
+            return state?.commits?.length ?? 0;
+        }));
+        expect(commits).toEqual([1, 0]);
+    });
+
     test('fails on round 1 (completedRounds === 0): calls toastr.error, never toastr.success, leaves cached store untouched', async () => {
         configureEventSchema();
         const chat = makeChatForTurns(4);
@@ -1115,6 +1159,149 @@ describe('runManualCompression workingStore isolation & fail-loud commits', () =
 
         const persisted = await getFloorState().get();
         expect(Object.values(persisted.state.nodes).filter(isRollupNode)).toHaveLength(2);
+    });
+});
+
+describe('opening another chat while the graph is loaded or saved', () => {
+    const LOG = 'memory_graph__floor_log';
+    const META = 'memory_graph__meta';
+    const graph = (...ids) => ({ ...createEmptyStore(), nodes: Object.fromEntries(ids.map(id => [id, { id, type: 'event', title: id, fields: {}, seqTo: 1 }])) });
+    const makeGraphContext = () => makeFloorStateHarness(makeChatForTurns(1), async () => null).context;
+    const targetOf = file_name => ({ target: { avatar_url: 'avatar.png', file_name } });
+
+    /** Opens another chat as soon as `method` is called for `namespace`, before its result arrives. */
+    function openOtherChatDuring(context, method, namespace) {
+        const original = context[method];
+        context[method] = async (ns, ...args) => {
+            const result = await original(ns, ...args);
+            if (namespace === undefined || ns === namespace) activeChatFile = 'other chat';
+            return result;
+        };
+        return () => { context[method] = original; };
+    }
+    async function seedGraph(context, file_name, id) {
+        const patches = [{ op: 'add', path: '/nodes', value: graph(id).nodes }, { op: 'add', path: '/coveredAssistantSeq', value: 1 }];
+        await context.updateChatState(LOG, () => ({ version: 1, commits: [{ floor: 1, swipeId: 0, patches }] }), targetOf(file_name));
+        await context.updateChatState(META, () => ({ schemaVersion: 2 }), targetOf(file_name));
+    }
+    const nodesInLog = async (context, file_name) => {
+        const { state } = await context.getChatState(LOG, targetOf(file_name));
+        return [...new Set(JSON.stringify(state?.commits ?? []).match(/n_\d/g))];
+    };
+
+    test('the upgrade of an old graph does not write into that chat', async () => {
+        const context = makeGraphContext();
+        await context.updateChatState('memory_graph', () => ({ version: 1, opLog: [{ seq: 1, ops: [{ type: 'upsert_node', node: graph('n_1').nodes.n_1 }] }] }), targetOf(activeChatFile));
+        openOtherChatDuring(context, 'getChatState', 'memory_graph');
+
+        expect(await ensureMemoryStoreLoaded(context, { skipMigration: true })).toBeNull();
+        expect(await nodesInLog(context, 'other chat')).toEqual([]);
+    });
+
+    test('a load does not keep the graph of that chat for its own chat', async () => {
+        const context = makeGraphContext();
+        const file_name = activeChatFile;
+        await seedGraph(context, file_name, 'n_1');
+        await seedGraph(context, 'other chat', 'n_2');
+        const stop = openOtherChatDuring(context, 'getChatState', META);
+
+        expect(await ensureMemoryStoreLoaded(context, { skipMigration: true })).toBeNull();
+        stop();
+        activeChatFile = file_name;
+        expect(Object.keys((await ensureMemoryStoreLoaded(context)).nodes)).toEqual(['n_1']);
+    });
+
+    test('a load requested after a reload of the chat does not end with the one the reload stopped', async () => {
+        const context = makeGraphContext();
+        await seedGraph(context, activeChatFile, 'n_1');
+        const factory = context.createFloorState;
+        let isLoading = true;
+        context.createFloorState = options => factory(options, { isChatTransitionInProgress: () => isLoading });
+        const stopped = ensureMemoryStoreLoaded(context, { skipMigration: true });
+        const requested = ensureMemoryStoreLoaded(context, { skipMigration: true }).then((store) => store);
+        expect(await stopped).toBeNull();
+        isLoading = false;
+        expect(Object.keys((await requested).nodes)).toEqual(['n_1']);
+    });
+
+    test.each([
+        ['diff', 'buildObjectPatchOperationsAsync', undefined, []],
+        ['diff', 'updateChatState', LOG, ['n_1']],
+        ['replacement', 'buildObjectPatchOperationsAsync', undefined, []],
+        ['replacement', 'updateChatState', LOG, ['n_1']],
+    ])('a saved %s keeps the graphs of both chats apart (%s)', async (kind, method, namespace, savedNodes) => {
+        const context = makeGraphContext();
+        const file_name = activeChatFile;
+        await ensureMemoryStoreLoaded(context, { force: true });
+        openOtherChatDuring(context, method, namespace);
+
+        await commitGraphUiMutation(context, getChatKey(context), { beforeStore: graph(), afterStore: graph('n_1'), replaceGraph: kind === 'replacement', seq: 1 });
+
+        expect(await nodesInLog(context, file_name)).toEqual(savedNodes);
+        expect(await nodesInLog(context, 'other chat')).toEqual([]);
+        expect(getRawGraphJson(context)).toBe('');
+    });
+
+    test('a fill does not keep the graph of that chat for its own chat', async () => {
+        const context = makeGraphContext();
+        const file_name = activeChatFile;
+        await seedGraph(context, 'other chat', 'n_2');
+        await ensureMemoryStoreLoaded(context, { force: true });
+        context.generateTask = async () => ({
+            toolCalls: [
+                { name: 'luker_rpg_extract_event_create', args: { summary: 'own event', links: [], no_link_reason: 'root' } },
+                { name: 'luker_rpg_extract_done', args: {} },
+            ],
+        });
+        openOtherChatDuring(context, 'updateChatState', LOG);
+
+        await runFillGraph(context);
+
+        activeChatFile = file_name;
+        expect(getRawGraphJson(context)).not.toContain('n_2');
+        const { state } = await context.getChatState(LOG, targetOf(file_name));
+        expect(JSON.stringify(state.commits)).toContain('own event');
+    });
+
+    test('a replacement stays with the reply it was made for when the chat is reloaded meanwhile', async () => {
+        const context = makeGraphContext();
+        const messages = context.chat;
+        messages[1].swipe_id = 2;
+        await ensureMemoryStoreLoaded(context, { force: true });
+        const build = context.buildObjectPatchOperationsAsync;
+        context.buildObjectPatchOperationsAsync = (...args) => { context.chat = messages; return build(...args); };
+
+        const saving = commitGraphUiMutation(context, getChatKey(context), { beforeStore: graph(), afterStore: graph('n_1'), replaceGraph: true, seq: 1 });
+        context.chat = [];
+        await saving;
+
+        const { state } = await context.getChatState(LOG, targetOf(activeChatFile));
+        expect(state.commits).toMatchObject([{ floor: 1, swipeId: 2 }]);
+    });
+
+    test('an edit by a tool that was not saved fails', async () => {
+        const context = makeGraphContext();
+        await ensureMemoryStoreLoaded(context, { force: true });
+        openOtherChatDuring(context, 'buildObjectPatchOperationsAsync');
+
+        await expect(commitSessionMutation(context, getChatKey(context), graph(), graph('n_1'))).rejects.toThrow('another chat was opened');
+        expect(await nodesInLog(context, 'other chat')).toEqual([]);
+    });
+
+    test('an import that was not saved is not reported as done', async () => {
+        const context = makeGraphContext();
+        Object.assign(context, {
+            POPUP_TYPE: {},
+            POPUP_RESULT: { CUSTOM1: 'latest' },
+            callGenericPopup: async (_content, _type, _value, { onClosing }) => { await onClosing({ result: 'latest' }); return 'latest'; },
+        });
+        await ensureMemoryStoreLoaded(context, { force: true });
+        openOtherChatDuring(context, 'buildObjectPatchOperationsAsync');
+
+        await importMemoryGraphFile(context, new Blob([JSON.stringify(graph('n_1'))]));
+
+        expect(toastrErrors).toEqual(['Import failed: another chat was opened']);
+        expect(toastrSuccesses).toEqual([]);
     });
 });
 

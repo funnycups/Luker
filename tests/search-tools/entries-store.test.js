@@ -41,9 +41,11 @@ import {
     constants as bindingConstants,
 } from '../../public/scripts/extensions/search-tools/persistence.js';
 
+const CURRENT_CHAT = { avatar_url: 'alice.png', file_name: 'chat' };
+
 function makeStore() {
     const partitions = new Map();
-    function partitionFor(target) {
+    function partitionFor(target = CURRENT_CHAT) {
         const key = target && typeof target === 'object'
             ? (target.is_group ? `g:${target.id ?? ''}` : `c:${target.avatar_url ?? ''}/${target.file_name ?? ''}`)
             : '';
@@ -133,6 +135,7 @@ function makeContext(chatRef) {
         eventSource,
         event_types: EVENT_TYPES,
         getChat: () => chatRef.value,
+        getTarget: () => CURRENT_CHAT,
     };
     const context = {
         getChatState: fsDeps.getChatState,

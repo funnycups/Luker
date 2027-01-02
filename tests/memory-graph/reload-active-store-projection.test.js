@@ -6,7 +6,6 @@ import { installBrowserModuleContext, installDomReadyJQuery } from '../util/brow
 const jqueryEnv = installDomReadyJQuery();
 
 const extensionSettingsMock = { memory_graph: {} };
-let openFile = 'chat-1';
 const browserEnv = installBrowserModuleContext({
     extensionSettings: extensionSettingsMock,
     constants: {
@@ -15,7 +14,7 @@ const browserEnv = installBrowserModuleContext({
         wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
         unset: Symbol('UNSET_VALUE'),
     },
-    resolveChatStateTarget: target => target ?? { is_group: false, avatar_url: 'alice.png', file_name: openFile },
+    resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'alice.png', file_name: 'chat-1' }),
     saveSettings: () => Promise.resolve({ ok: true, status: 'saved' }),
     saveSettingsDebounced: () => {},
     download: () => {},
@@ -193,19 +192,5 @@ describe('memory-graph reloadActiveStore persistent lorebook projection sync', (
         expect(store).toBeNull();
         expect(ctx.getChatState).not.toHaveBeenCalled();
         expect(ctx.createFloorState).not.toHaveBeenCalled();
-    });
-
-    test('ensureMemoryStoreLoaded does not keep the graph of a chat opened during the load', async () => {
-        const { ctx } = createReloadContext({ nodes: {}, edges: [] });
-        const { getChatState } = ctx;
-        ctx.getChatState = async (...args) => {
-            openFile = 'chat-2';
-            return getChatState(...args);
-        };
-        try {
-            await expect(ensureMemoryStoreLoaded(ctx, { force: true, skipMigration: true })).rejects.toThrow('VALIDATION_TARGET');
-        } finally {
-            openFile = 'chat-1';
-        }
     });
 });

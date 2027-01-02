@@ -815,7 +815,6 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy, chatTarget) {
             committed += 1;
             continue;
         }
-        assertChatLoaded(context, chatTarget); // refused only because the messages are gone?
         if (result.reason === STATE_ERROR_REASONS.REPLAY_BROKEN
             || result.reason === STATE_ERROR_REASONS.INSTANCE_DESTROYED
             || result.reason === STATE_ERROR_REASONS.LOG_WRITE_FAILED
@@ -882,7 +881,6 @@ async function migrateV1FloorLogToChatIndexKeys(context, target) {
 
     const resetResult = await fs.reset(migratedCommits);
     if (!resetResult.ok) {
-        assertChatLoaded(context, target);
         console.warn(`[orchestrator] v1→v2 floor-log reset failed (reason=${resetResult.reason}, hint=${resetResult.hint})`);
         const error = new Error(`[orchestrator] v1→v2 floor-log reset failed: ${resetResult.hint || resetResult.reason}`);
         throw Object.assign(error, { reason: resetResult.reason });
@@ -902,6 +900,7 @@ async function migrateV1FloorLogToChatIndexKeys(context, target) {
  */
 export async function migrateLegacyAnchorsIfNeeded(context) {
     const target = context?.resolveChatStateTarget?.() ?? null;
+    if (!target) return { migrated: false, reason: 'no-active-chat' };
     const currentVersion = await readSchemaVersion(context, target);
     if (currentVersion >= SCHEMA_VERSION) {
         return { migrated: false, reason: 'already-migrated' };
