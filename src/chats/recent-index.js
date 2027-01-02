@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { stripJsonlExt } from '../storage/name-validation.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { formatBytes } from '../util.js';
 import { normalizeChatTimestampMs, normalizeRecentChatSortTime } from './transforms.js';
@@ -111,7 +112,7 @@ function createGroupIdResolver(handle) {
     let next = 0;
 
     return async function resolveGroupId(chatId) {
-        const name = String(chatId || '').trim();
+        const name = stripJsonlExt(String(chatId ?? '').trim());
         if (!name) return '';
 
         const groupRepo = getGroupRepo();
@@ -125,7 +126,7 @@ function createGroupIdResolver(handle) {
             const owner = String(group.id || id);
             const chats = Array.isArray(group.chats) ? group.chats : [];
             for (const chat of [...chats, group.chat_id]) {
-                const key = String(chat || '');
+                const key = stripJsonlExt(String(chat ?? '').trim());
                 if (key && !owners.has(key)) owners.set(key, owner);
             }
         }
