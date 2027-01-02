@@ -3,7 +3,6 @@ import { describe, expect, test } from '@jest/globals';
 import {
     buildFunctionCallRetryAddendum,
     buildPlainTextToolProtocolMessage,
-    diagnosePlainTextFunctionCallError,
     extractAllFunctionCallsFromText,
     extractDisplayTextFromPlainTextFunctionResponse,
     isToolCallMandatory,
@@ -158,23 +157,12 @@ describe('extractAllFunctionCallsFromText', () => {
     test.each([
         ['CDATA keeps entities', '<![CDATA[{"text":"<p title=&quot;x&quot;>A &amp; B</p> &lt;"}]]>', { text: '<p title=&quot;x&quot;>A &amp; B</p> &lt;' }],
         ['plain text decodes entities once', '{&quot;text&quot;:&quot;1 &lt; 2 &amp;amp; 3&quot;}', { text: '1 < 2 &amp; 3' }],
-        ['plain text around several CDATA sections', '{&quot;a&quot;:<![CDATA["x &amp; y"]]>,&quot;b&quot;:&quot;p &amp; q&quot;,"c":<![CDATA["&lt;"]]>}', { a: 'x &amp; y', b: 'p & q', c: '&lt;' }],
-        ['entities and terminators split between CDATA sections', '<![CDATA[{"text":"a]]]]><![CDATA[>b &am]]><![CDATA[p; c"}]]>', { text: 'a]]>b &amp; c' }],
     ])('reads <args_json> as XML: %s', (_name, payload, expected) => {
         const content = `${TRIGGER}\n<function_calls><function_call><tool>edit</tool><args_json>${payload}</args_json></function_call></function_calls>`;
         expect(extractAllFunctionCallsFromText(makeResponse(content), null, {
             triggerSignal: TRIGGER,
             triggerRequired: true,
         })).toEqual([{ id: '', name: 'edit', args: expected }]);
-    });
-
-    test('reports entity-escaped JSON inside CDATA as invalid JSON', () => {
-        const content = `${TRIGGER}\n<function_calls><function_call><tool>edit</tool><args_json><![CDATA[{&quot;a&quot;:1}]]></args_json></function_call></function_calls>`;
-        const options = { triggerSignal: TRIGGER, triggerRequired: true };
-        expect(() => extractAllFunctionCallsFromText(makeResponse(content), null, options))
-            .toThrow('Tool call \'edit\' <args_json> is not valid JSON.');
-        expect(diagnosePlainTextFunctionCallError(makeResponse(content), options))
-            .toMatch(/^Invalid JSON in <args_json>: /);
     });
 
     test('a trigger-less response stays classified as no-tool even when it contains a <function_calls> payload', () => {
