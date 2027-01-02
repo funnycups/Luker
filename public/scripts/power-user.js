@@ -37,6 +37,7 @@ import {
     getThumbnailUrl,
 } from '../script.js';
 import { hasActiveSource, hasKeepAliveHold, subscribeActivityGuard } from './activity-guard.js';
+import { containsBlacklistedWords } from './lib/auto-swipe-blacklist.js';
 import { createMobileKeepAliveController, selectRandomCharacter } from './lib/mobile-keep-alive-controller.js';
 import { accountLocalStorage } from './lens-shared/current-account.js';
 import {
@@ -5677,19 +5678,6 @@ export function flushEphemeralStoppingStrings() {
  * @returns {boolean} If the generated text should be filtered
  */
 export function generatedTextFiltered(text) {
-    /**
-     * Checks if the given text contains any of the blacklisted words.
-     * @param {string} text The text to check
-     * @param {string[]} blacklist The list of blacklisted words
-     * @param {number} threshold The number of blacklisted words that need to be present to trigger the check
-     * @returns {boolean} Whether the text contains blacklisted words
-     */
-    function containsBlacklistedWords(text, blacklist, threshold) {
-        const regex = new RegExp(`\\b(${blacklist.join('|')})\\b`, 'gi');
-        const matches = text.match(regex) || [];
-        return matches.length >= threshold;
-    }
-
     // Make sure a generated text is non-empty
     // Otherwise we might get in a loop with a broken API
     text = text.trim();
