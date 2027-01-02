@@ -27,6 +27,7 @@ import {
     chat,
     scrollLock,
     setLastAutoScrollTop,
+    setScrollLock,
     systemUserName,
     this_edit_mes_id,
 } from '../state/chat-session-store.js';
@@ -61,6 +62,7 @@ export function createMessageRenderer(host) {
     let requestId = null;
     let activeProgressiveRender = null;
     let progressiveRenderSeq = 0;
+    let printMessagesSeq = 0;
 
     function cancelProgressiveRender() {
         progressiveRenderSeq++;
@@ -619,14 +621,21 @@ export function createMessageRenderer(host) {
         return { timerValue, timerTitle };
     }
 
+    function resolveScrollToMessageTop(powerUser) {
+        return powerUser.auto_scroll_chat_to_bottom
+            ? shouldAutoScrollToNewMessageTop(powerUser)
+            : Boolean(powerUser.waifuMode);
+    }
+
     /**
-     * Scrolls the chat to the bottom if configured to do so.
+     * Scrolls the chat to the bottom if configured to do so, or unconditionally when forced (e.g. initial chat open).
      * @param {object} [options] Options
      * @param {boolean} [options.waitForFrame] If true, waits for the animation frame before scrolling
+     * @param {boolean} [options.force=false] If true, scrolls even when `auto_scroll_chat_to_bottom` is disabled
      */
-    function scrollChatToBottom({ waitForFrame } = {}) {
+    function scrollChatToBottom({ waitForFrame, force = false } = {}) {
         const power_user = host.getPowerUser();
-        if (!power_user.auto_scroll_chat_to_bottom) {
+        if (!force && !power_user.auto_scroll_chat_to_bottom) {
             return;
         }
 
@@ -637,7 +646,7 @@ export function createMessageRenderer(host) {
                 return;
             }
 
-            const scrollToMessageTop = shouldAutoScrollToNewMessageTop(power_user);
+            const scrollToMessageTop = resolveScrollToMessageTop(power_user);
             const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
             const position = computeChatAutoScrollTarget({
                 scrollHeight: container.scrollHeight,
@@ -1013,6 +1022,7 @@ export function createMessageRenderer(host) {
         snapshotMessages,
         snapshotOffset,
         startedAt,
+        pinInitialBottom = false,
     }) {
         const container = chatElement[0];
         if (!container || !earliestElement || rangeEnd <= rangeStart || typeof globalThis.requestAnimationFrame !== 'function') {
@@ -1130,7 +1140,7 @@ export function createMessageRenderer(host) {
                 }
 
                 const powerUser = host.getPowerUser();
-                const scrollToMessageTop = shouldAutoScrollToNewMessageTop(powerUser);
+                const scrollToMessageTop = resolveScrollToMessageTop(powerUser);
                 const afterScrollHeight = container.scrollHeight;
                 const afterLastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
                 const scrollAdjustment = resolvePrependScrollTop({
@@ -1138,7 +1148,7 @@ export function createMessageRenderer(host) {
                     beforeScrollHeight,
                     afterScrollHeight,
                     clientHeight,
-                    autoScrollToBottom: Boolean(powerUser.auto_scroll_chat_to_bottom),
+                    autoScrollToBottom: Boolean(powerUser.auto_scroll_chat_to_bottom || pinInitialBottom),
                     scrollLock,
                     scrollToMessageTop,
                     afterLastMessageTop,
@@ -1187,8 +1197,9 @@ export function createMessageRenderer(host) {
      * @param {Array<object>} [options.targetChat] All messages in chat before startIndex will remain unchanged.
      * @param {number} [options.startIndex=0] Everything including and after startIndex will be replaced.
      * @param {boolean} [options.fade=true] When false, the swipe chevrons will not fade in.
+     * @param {boolean} [options.pinInitialBottom=false] When true, keep progressive prepends pinned to the latest message unless the user scrolls up.
      */
-    async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true } = {}) {
+    async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true, pinInitialBottom = false } = {}) {
         cancelProgressiveRender();
 
         const chatElement = host.getChatElement();
@@ -1253,6 +1264,7 @@ export function createMessageRenderer(host) {
                 snapshotMessages: targetChat.slice(plan.remainingStart, plan.initialStart + 1),
                 snapshotOffset: plan.remainingStart,
                 startedAt: t1,
+                pinInitialBottom,
             });
             return;
         }
@@ -1260,8 +1272,11 @@ export function createMessageRenderer(host) {
         console.info(`Rendered ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
     }
 
-    function scrollOnMediaLoad() {
+    function scrollOnMediaLoad({ force = false } = {}) {
         const started = Date.now();
+        const mediaSeq = printMessagesSeq;
+        const mediaChat = chat;
+        const mediaChatLength = chat.length;
         const media = host.getChatElement().find('.mes_block img, .mes_block video, .mes_block audio').toArray();
         let mediaLoaded = 0;
 
@@ -1292,7 +1307,19 @@ export function createMessageRenderer(host) {
             }
             mediaLoaded++;
             if (mediaLoaded === media.length) {
-                scrollChatToBottom({ waitForFrame: true });
+                if (
+                    force
+                    && (
+                        scrollLock
+                        || mediaSeq !== printMessagesSeq
+                        || mediaChat !== chat
+                        || mediaChatLength !== chat.length
+                        || host.getChatElement().children('.mes').length === 0
+                    )
+                ) {
+                    return;
+                }
+                scrollChatToBottom({ waitForFrame: true, force });
             }
         }
     }
@@ -1300,6 +1327,7 @@ export function createMessageRenderer(host) {
     async function showMoreMessages(messagesToLoad = null) {
         const pendingTargetStartIndex = activeProgressiveRender ? activeProgressiveRender.targetStartIndex : null;
         cancelProgressiveRender();
+        printMessagesSeq++;
 
         manualTruncationOverride = true;
         const chatElement = host.getChatElement();
@@ -1369,7 +1397,11 @@ export function createMessageRenderer(host) {
 
     async function printMessages() {
         cancelProgressiveRender();
+        const openSeq = ++printMessagesSeq;
+        const openedChat = chat;
+        const openedChatLength = chat.length;
         manualTruncationOverride = false;
+        setScrollLock(false);
         const chatElement = host.getChatElement();
         const power_user = host.getPowerUser();
         let startIndex = 0;
@@ -1383,10 +1415,22 @@ export function createMessageRenderer(host) {
             }
         }
 
-        await redisplayChat({ startIndex, fade: false });
+        await redisplayChat({ startIndex, fade: false, pinInitialBottom: true });
 
-        scrollChatToBottom({ waitForFrame: true });
-        host.delay(debounce_timeout.short).then(() => scrollOnMediaLoad());
+        // Opening/reopening a chat should always land on the latest message even
+        // when streaming auto-scroll (`auto_scroll_chat_to_bottom`) is disabled.
+        scrollChatToBottom({ waitForFrame: true, force: true });
+        host.delay(debounce_timeout.short).then(() => {
+            if (
+                openSeq !== printMessagesSeq
+                || openedChat !== chat
+                || openedChatLength !== chat.length
+                || host.getChatElement().children('.mes').length === 0
+            ) {
+                return;
+            }
+            scrollOnMediaLoad({ force: true });
+        });
     }
 
     return {
