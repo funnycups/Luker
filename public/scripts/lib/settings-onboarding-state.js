@@ -88,7 +88,7 @@ function unmarkOnboardingCompleted(powerUser, id) {
  * @param {Window | any} [win]
  * @returns {{
  *   supported: boolean,
- *   kind: 'ios' | 'android' | 'browser' | 'unsupported',
+ *   kind: 'ios' | 'android' | 'harmony' | 'browser' | 'unsupported',
  *   browserPermission: 'default' | 'granted' | 'denied' | null,
  * }}
  */
@@ -120,6 +120,13 @@ export function getNotificationEnvironment(win = globalThis.window) {
     }
 
     if (win && typeof win.LukerHarmony === 'object' && win.LukerHarmony !== null) {
+        if (typeof win.LukerHarmony.notifyMessageFinished === 'function') {
+            return {
+                supported: true,
+                kind: 'harmony',
+                browserPermission: null,
+            };
+        }
         return {
             supported: false,
             kind: 'unsupported',

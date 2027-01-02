@@ -76,6 +76,12 @@ describe('getNotificationEnvironment', () => {
         })).toEqual({ supported: true, kind: 'android', browserPermission: null });
 
         expect(getNotificationEnvironment({
+            LukerHarmony: { setGenerationActive() {}, notifyMessageFinished() {} },
+            Notification: Object.assign(function Notification() {}, { permission: 'default' }),
+            isSecureContext: true,
+        })).toEqual({ supported: true, kind: 'harmony', browserPermission: null });
+
+        expect(getNotificationEnvironment({
             LukerHarmony: { setGenerationActive() {} },
             Notification: Object.assign(function Notification() {}, { permission: 'default' }),
             isSecureContext: true,

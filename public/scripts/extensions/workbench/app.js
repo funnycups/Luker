@@ -8,6 +8,7 @@ import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../../lib/p
 import {
     formatNotificationBody,
     isPageForeground,
+    NATIVE_BACKGROUND_EVENT,
     readGlobalNotificationSettings,
     sendSystemNotification,
 } from '../../lib/system-notification.js';
@@ -390,6 +391,7 @@ export function mountWorkbench({
     }
 
     hostDocForNotices?.addEventListener?.('visibilitychange', flushPendingNotices);
+    hostDocForNotices?.addEventListener?.(NATIVE_BACKGROUND_EVENT, flushPendingNotices);
     hostWinForNotices?.addEventListener?.('focus', flushPendingNotices);
 
     function notifyBackgroundResult(payload = {}) {
@@ -1384,6 +1386,7 @@ export function mountWorkbench({
         closeFloatingDialogs();
         clearTimeout(toastTimer);
         hostDocForNotices?.removeEventListener?.('visibilitychange', flushPendingNotices);
+        hostDocForNotices?.removeEventListener?.(NATIVE_BACKGROUND_EVENT, flushPendingNotices);
         hostWinForNotices?.removeEventListener?.('focus', flushPendingNotices);
         pendingNotices.clear();
         for (const active of activeNotices.values()) {
