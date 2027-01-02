@@ -215,7 +215,7 @@ describe('chat backups via saveChat + FsEngine', () => {
             force: true,
         });
 
-        const aliceFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_alice_'));
+        const aliceFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_alice_')).sort();
         expect(aliceFiles).toEqual([expect.stringMatching(/^chat_alice_\d{8}-\d{6}\.jsonl$/), siblingBackup]);
         expect(aliceFiles).not.toContain(ownBackup);
     });

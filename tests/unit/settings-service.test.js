@@ -132,7 +132,7 @@ describe('settings domain service', () => {
         }
 
         const names = (await listSettingsSnapshots(owner)).map(snapshot => snapshot.name).sort();
-        expect(names).toEqual([expect.stringMatching(new RegExp(`^${prefix}\\d{8}-\\d{6}\\.json$`)), ...manual].sort());
+        expect(names).toEqual([expect.stringMatching(new RegExp(`^${prefix}\\d{8}-\\d{6}\\.json$`)), ...manual]);
         expect(names).not.toContain(oldAutomatic);
         expect(await loadSettingsSnapshot(owner, manual[1])).toBe(JSON.stringify(settings, null, 4));
     });
