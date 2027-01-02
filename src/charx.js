@@ -419,10 +419,11 @@ export class CharXParser {
         }
 
         const separator = useHyphens ? '-' : '_';
-        // Convert to lowercase, collapse non-alphanumeric runs to separator, trim edges
+        // Preserve Unicode letters and digits while collapsing punctuation runs to separator
         const base = cleaned
+            .normalize('NFC')
             .toLowerCase()
-            .replace(/[^a-z0-9]+/g, separator)
+            .replace(/[^\p{L}\p{N}]+/gu, separator)
             .replace(new RegExp(`^${separator}|${separator}$`, 'g'), '');
 
         if (!base) {
@@ -434,7 +435,7 @@ export class CharXParser {
     }
 
     mapCharXAssetsForStorage(assets) {
-        return assets.reduce((acc, asset) => {
+        const mapped = assets.reduce((acc, asset) => {
             if (!asset?.zipPath) {
                 return acc;
             }
@@ -471,6 +472,44 @@ export class CharXParser {
 
             return acc;
         }, []);
+        return this.numberEqualBaseNames(mapped);
+    }
+
+    /**
+     * Disambiguates colliding normalized base names with numeric suffixes (e.g. joy-1.png)
+     * and drops duplicate references to the same archive entry under the same target key.
+     * @param {CharXAsset[]} assets - Mapped assets
+     * @returns {CharXAsset[]} Deduplicated assets with unique storage keys
+     */
+    numberEqualBaseNames(assets) {
+        // Misc assets only replace each other when the extension is the same too.
+        const toKey = ({ storageCategory, ext }, name) => `${storageCategory}/${name}${storageCategory === 'misc' ? `.${ext}` : ''}`;
+        const usedKeys = new Set(assets.map(asset => toKey(asset, asset.baseName)));
+        /** @type {Map<string, number>} */
+        const nextNumbers = new Map();
+        /** @type {Set<string>} */
+        const seenFileKeys = new Set();
+        /** @type {CharXAsset[]} */
+        const result = [];
+        for (const asset of assets) {
+            const { baseName, storageCategory } = asset;
+            const key = toKey(asset, baseName);
+            const fileKey = `${key}/${asset.zipPath}`;
+            if (seenFileKeys.has(fileKey)) {
+                continue;
+            }
+            seenFileKeys.add(fileKey);
+            let number = nextNumbers.get(key) ?? 0;
+            if (number > 0) {
+                const separator = storageCategory === 'sprite' ? '-' : '_';
+                while (usedKeys.has(toKey(asset, `${baseName}${separator}${number}`))) number++;
+                asset.baseName = `${baseName}${separator}${number}`;
+                usedKeys.add(toKey(asset, asset.baseName));
+            }
+            nextNumbers.set(key, number + 1);
+            result.push(asset);
+        }
+        return result;
     }
 }
 
