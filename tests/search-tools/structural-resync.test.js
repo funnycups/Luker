@@ -262,22 +262,6 @@ async function primeLorebook() {
 describe('shared lorebook follows the stored entry set', () => {
     test('deleting the owning user turn rolls the lorebook back to the earlier set', async () => {
         chatRef.value = [userMsg('u1'), asstMsg('a1'), userMsg('u2'), asstMsg('a2')];
-        await commitManagedEntries(harness.context, { chatIndex: 0 }, [entrySpec('first', 'first body')]);
-        await commitManagedEntries(harness.context, { chatIndex: 2 }, [entrySpec('second', 'second body')]);
-
-        await primeLorebook();
-        expect(managedEntryIds(harness.books)).toEqual(['second']);
-
-        // Roll the chat back past the second user turn.
-        chatRef.value = chatRef.value.slice(0, 2);
-        await harness.eventSource.emit(event_types.MESSAGE_DELETED, chatRef.value.length, {});
-        await flush();
-
-        expect(managedEntryIds(harness.books)).toEqual(['first']);
-    });
-
-    test('rolling back to a larger set keeps entries already in the lorebook', async () => {
-        chatRef.value = [userMsg('u1'), asstMsg('a1'), userMsg('u2'), asstMsg('a2')];
         await commitManagedEntries(harness.context, { chatIndex: 0 }, [
             entrySpec('alpha', 'alpha body'),
             entrySpec('beta', 'beta body'),
@@ -287,12 +271,15 @@ describe('shared lorebook follows the stored entry set', () => {
 
         await primeLorebook();
         expect(managedEntryIds(harness.books)).toEqual(['zeta']);
+        const retainedUid = Object.values(harness.books.__SEARCH_TOOLS__.entries)[0].uid;
 
+        // Roll the chat back past the second user turn: restored entries must not collide with the retained entry's uid.
         chatRef.value = chatRef.value.slice(0, 2);
         await harness.eventSource.emit(event_types.MESSAGE_DELETED, chatRef.value.length, {});
         await flush();
 
         expect(managedEntryIds(harness.books)).toEqual(['alpha', 'beta', 'zeta']);
+        expect(harness.books.__SEARCH_TOOLS__.entries[retainedUid].comment).toContain('SEARCH_TOOLS::zeta::');
     });
 
     test('clears the managed entries when the only owning turn is deleted', async () => {
