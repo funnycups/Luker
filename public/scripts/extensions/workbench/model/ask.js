@@ -371,7 +371,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- `/env.json` [RO]: active character/group/chat/preset context, main API, enabled extensions, tab status.',
     '- `/character/` [RW]: `catalog.json` [RO], `current -> by-avatar/<av>`, `by-avatar/<av|new>/{card.json,avatar.png,aux_worlds.json,card-app/**,bound-presets/<name>.json,bound-preset-state/<name>/<ns>.json,state/<ns>.json}` (supports create, `mv` rename, `rm -r` Trash-backed delete).',
     '- `/groups/` [RW]: `catalog.json` [RO], `by-id/<id|new>.json` (`rm` Trash-backed delete).',
-    '- `/chats/` [RW]: `by-character/<av>/<chat>/` & `by-group/<gid>/<chat>/` (headless multi-chat tree with `metadata.json`, `floors.jsonl` [RW], `floors/<idx>.json`, `state/`, `floor-state/`, `floor-state-logs/`, `memory-graph/`; supports `mkdir`, `mv` rename, `rm -r` Trash-backed delete).',
+    '- `/chats/` [RW]: `recent.json` [RO], `by-character/<av>/<chat>/` & `by-group/<gid>/<chat>/` (headless multi-chat tree with `metadata.json`, `floors.jsonl` [RW], `floors/<idx>.json`, `state/`, `floor-state/`, `floor-state-logs/`, `memory-graph/`; supports `mkdir`, `mv` rename, `rm -r` Trash-backed delete).',
     '- `/chat/` [RW]: active-chat shortcut (`metadata.json`, `group.json`, `floors.jsonl` [RW], `floors/<idx>.json`, `state/<ns>.json`, `floor-state/<ns>.json`, `floor-state-logs/<ns>.json`).',
     '- `/preset/` [RW]: `current.json`, `<apiId>/<name>.json`, `state/<apiId>/<name>/<ns>.json`.',
     '- `/worldbooks/` [RW]: `bound.json` [RO], `bound/<book>` symlinks, `all/<book>/{book.json,meta.json,entries/<uid|new>.json}` (supports `mv` atomic rename).',

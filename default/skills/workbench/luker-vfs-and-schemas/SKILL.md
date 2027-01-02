@@ -22,6 +22,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 | `/character/by-avatar/<avatar>/bound-preset-state/<name>/<ns>.json` | RW | Preset State for character-bound preset `<name>` |
 | `/character/by-avatar/<avatar>/state/<ns>.json` | RW | Character State per namespace |
 | `/groups/{catalog.json,by-id/<id\|new>.json}` | RO / RW | Group catalog and per-group definitions (`new.json` creates a group; `rm` deletes atomically via Trash-backed Undo) |
+| `/chats/recent.json` | RO | Most recently active chats sorted newest-first (`kind`, `avatar`/`group`, `chat`, `path`, `messages`, `size`, `lastMessageAt`, `sortTime`) |
 | `/chats/by-character/<avatar>/<chat>/` & `/chats/by-group/<gid>/<chat>/` | RW | Headless multi-chat access (no active browser tab required): `metadata.json`, `floors.jsonl` [RW], `floors/<idx>.json` [RW], `state/`, `floor-state/`, `floor-state-logs/`, `memory-graph/` (plus `group.json` on group chats); supports `mkdir`, `mv` atomic rename, `rm -r` Trash-backed delete |
 | `/chat/{metadata.json,group.json,floors.jsonl,floors/<idx>.json}` | RW | Active-chat shortcut; `floors.jsonl` accepts NDJSON rewrites and `floors/<idx>.json` allows deleting any floor index |
 | `/chat/state/<ns>.json`, `/chat/floor-state/<ns>.json`, `/chat/floor-state-logs/<ns>.json` | RW | Plain Chat State, replayed Floor State snapshot, and raw `<ns>__floor_log` `{ version, commits[] }` log |
