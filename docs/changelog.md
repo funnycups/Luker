@@ -14,6 +14,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Client Apps
 
 - Fixed text input prompts failing to open in the desktop app.
+- Added Generation Complete Notification support to the HarmonyOS app across chat replies, AI Assistant, and Image Studio, clearing delivered alerts automatically when returning to the app.
+- Fixed Android background keep-alive prematurely clearing ongoing progress notifications, suppressing background completion and failure alerts, and keeping idle background pages active, and clear delivered completion notifications automatically when returning to the Android and iOS apps.
 
 ### Connections & Models
 
