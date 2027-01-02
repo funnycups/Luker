@@ -2099,18 +2099,31 @@ describe('convertGooglePrompt', () => {
         expect(inlineData.inlineData.data).toBe('/9j/abc');
     });
 
-    test('converts tool_calls to functionCall parts', () => {
+    test('converts tool_calls to functionCall parts and normalizes non-object or malformed arguments to empty object', () => {
         const messages = [
             { role: 'user', content: 'search cats' },
             { role: 'assistant', tool_calls: [
                 { id: 'tc1', function: { name: 'search', arguments: '{"q":"cats"}' } },
+                { id: 'tc_empty', function: { name: 'noop_empty', arguments: '' } },
+                { id: 'tc_ws', function: { name: 'noop_ws', arguments: '   ' } },
+                { id: 'tc_arr', function: { name: 'noop_arr', arguments: '[1,2]' } },
+                { id: 'tc_null', function: { name: 'noop_null', arguments: 'null' } },
+                { id: 'tc_cut', function: { name: 'noop_cut', arguments: '{"q":"cats' } },
+                { id: 'tc_bad', function: { name: 'noop_bad', arguments: 'not json' } },
             ] },
         ];
         const result = mod.convertGooglePrompt(messages, 'gemini-2.0-flash', false, names);
-        const modelParts = result.contents.find(c => c.role === 'model')?.parts;
-        const funcCall = modelParts?.find(p => p.functionCall);
-        expect(funcCall).toBeDefined();
-        expect(funcCall.functionCall.name).toBe('search');
+        const modelParts = result.contents.find(c => c.role === 'model')?.parts ?? [];
+        const funcCalls = modelParts.filter(p => p.functionCall).map(p => p.functionCall);
+        expect(funcCalls).toEqual([
+            { id: 'tc1', name: 'search', args: { q: 'cats' } },
+            { id: 'tc_empty', name: 'noop_empty', args: {} },
+            { id: 'tc_ws', name: 'noop_ws', args: {} },
+            { id: 'tc_arr', name: 'noop_arr', args: {} },
+            { id: 'tc_null', name: 'noop_null', args: {} },
+            { id: 'tc_cut', name: 'noop_cut', args: {} },
+            { id: 'tc_bad', name: 'noop_bad', args: {} },
+        ]);
     });
 
     test('converts tool_call_id to functionResponse parts', () => {
