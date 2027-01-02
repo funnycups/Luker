@@ -23,6 +23,7 @@ import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/impor
 import { getStringHash } from './lib/string-hash.js';
 import { listActivePersonas } from './lib/active-personas.js';
 import { ensureLegacySelect2Loaded } from './lib/legacy-select2-loader.js';
+import { extractAllWords } from './lib/name-mentions.js';
 import { regexFromString } from './lib/regex-from-string.js';
 import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
@@ -35,6 +36,7 @@ import {
 export {
     areLookupNamesEqual,
     escapeHtml,
+    extractAllWords,
     findCanonicalIndexInList,
     findCanonicalNameInList,
     getStringHash,
@@ -1456,27 +1458,6 @@ export function getCharaFilename(chid = null, { manualAvatarKey = null } = {}) {
     const fileName = manualAvatarKey ?? context.characters[chid ?? context.characterId]?.avatar;
 
     return fileName?.replace(/\.[^/.]+$/, '') ?? null;
-}
-
-/**
- * Extracts words from a string.
- * @param {string} value The string to extract words from.
- * @returns {string[]} The extracted words.
- * @example
- * extractAllWords('Hello, world!'); // ['hello', 'world']
- */
-export function extractAllWords(value) {
-    const words = [];
-
-    if (!value) {
-        return words;
-    }
-
-    const matches = value.matchAll(/\b\w+\b/gim);
-    for (let match of matches) {
-        words.push(match[0].toLowerCase());
-    }
-    return words;
 }
 
 /**
