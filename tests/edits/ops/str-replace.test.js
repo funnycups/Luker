@@ -34,22 +34,13 @@ describe('str_replace op — apply', () => {
         expect(result.newLive.text).toBe('Y-Y-Y');
     });
 
-    test('handles regex-special characters literally', () => {
+    test('handles regex-special and dollar replacement characters literally', () => {
         const engine = makeEngine();
         const result = engine.applyEdits(
-            [{ op: 'str_replace', path: 'text', find: 'a.b', replace: 'a_b' }],
+            [{ op: 'str_replace', path: 'text', find: 'a.b', replace: '$$ $& $` $\'' }],
             { text: 'foo a.b bar' },
         );
-        expect(result.newLive.text).toBe('foo a_b bar');
-    });
-
-    test('inserts dollar signs literally', () => {
-        const engine = makeEngine();
-        const result = engine.applyEdits(
-            [{ op: 'str_replace', path: 'text', find: 'OLD', replace: '$$ $& $\'' }],
-            { text: 'before OLD after' },
-        );
-        expect(result.newLive.text).toBe('before $$ $& $\' after');
+        expect(result.newLive.text).toBe('foo $$ $& $` $\' bar');
     });
 });
 
