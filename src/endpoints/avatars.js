@@ -158,7 +158,7 @@ router.post('/upload', uploadAvatarMiddleware, getFileNameValidationFunction('ov
         return response.send({ path: filename });
     } catch (err) {
         if (pathToUpload) {
-            fs.promises.unlink(pathToUpload).catch(() => {});
+            await fs.promises.unlink(pathToUpload).catch(() => {});
         }
         if (err instanceof StorageReadOnlyError) {
             return next(err);
