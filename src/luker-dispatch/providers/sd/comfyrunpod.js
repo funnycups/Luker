@@ -14,7 +14,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • POST prompt to `${baseUrl}/run`; unwrap/rewrap payload to
 //     `{input: {workflow}}` shape expected by RunPod.
 //   • Poll `${baseUrl}/status/${jobId}` every 500ms until
-//     `status.output.images[0]` is present.
+//     `status.output.images[0]` is present or the job has ended.
 //   • Return `{format, data}` where format is derived from
 //     `path.extname(item.filename)`.
 //   • On abort, fire-and-forget POST to `${baseUrl}/cancel/${jobId}`
@@ -33,6 +33,9 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
 import { handleSdDispatchError } from './sd-auth.js';
+
+/** Job states without a result: https://docs.runpod.io/serverless/endpoints/job-states */
+const FAILED_JOB_STATES = new Set(['FAILED', 'CANCELLED', 'TIMED_OUT']);
 
 /**
  * @param {object} ctx DispatchContext
@@ -132,10 +135,15 @@ export async function dispatchSdComfyRunPod(ctx) {
             }
             /** @type {any} */
             const status = await result.json();
-            if (status.output) {
-                item = status.output.images[0];
-            }
+            // A running job can hold any progress value in `output`.
+            item = status.output?.images?.[0];
             if (item) break;
+            if (FAILED_JOB_STATES.has(status.status)) {
+                throw new Error('RunPod could not finish the ComfyUI job.', { cause: status.error || status.status });
+            }
+            if (status.status === 'COMPLETED') {
+                throw new Error('The RunPod ComfyUI job returned no image.');
+            }
             await abortableDelay(500, ctx.signal);
         }
 

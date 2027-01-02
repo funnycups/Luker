@@ -40,6 +40,17 @@ function fakeCtx({ body = {}, onFetch, secret = 'sk-runpod-x', signal } = {}) {
     };
 }
 
+/** Answers /run with job-1, each /status poll with the next entry, and /cancel. Rejects any further poll. */
+function jobFetch(...statuses) {
+    return jest.fn(async (url) => {
+        const s = String(url);
+        if (s.endsWith('/run')) return Response.json({ id: 'job-1', status: 'IN_QUEUE' });
+        if (s.endsWith('/status/job-1') && statuses.length > 0) return Response.json({ id: 'job-1', ...statuses.shift() });
+        if (s.endsWith('/cancel/job-1')) return Response.json({ id: 'job-1', status: 'CANCELLED' });
+        throw new Error(`unexpected: ${s}`);
+    });
+}
+
 const chunkToStr = (c) => Buffer.from(c.data).toString('utf8');
 
 describe('dispatchSdComfyRunPod', () => {
@@ -77,6 +88,7 @@ describe('dispatchSdComfyRunPod', () => {
             }
             if (s.includes('/status/')) {
                 statusCalls++;
+                if (statusCalls === 1) return Response.json({ status: 'IN_PROGRESS', output: 'step 1 of 20' });
                 if (statusCalls < 3) return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
                 return new Response(JSON.stringify({ output: { images: [{ filename: 'x.jpg', data: 'aGVsbG8=' }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
             }
@@ -88,6 +100,25 @@ describe('dispatchSdComfyRunPod', () => {
         const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
         const payload = JSON.parse(chunkToStr(chunks[0]));
         expect(payload.format).toBe('jpg');
+    });
+
+    test.each([
+        ['FAILED with a message', { status: 'FAILED', error: 'CUDA out of memory' }, 'RunPod could not finish the ComfyUI job.', 'CUDA out of memory'],
+        ['FAILED with other output', { status: 'FAILED', error: 'Job failed', output: { details: ['x'] } }, 'RunPod could not finish the ComfyUI job.', 'Job failed'],
+        ['FAILED without a message', { status: 'FAILED' }, 'RunPod could not finish the ComfyUI job.', 'FAILED'],
+        ['CANCELLED', { status: 'CANCELLED' }, 'RunPod could not finish the ComfyUI job.', 'CANCELLED'],
+        ['TIMED_OUT', { status: 'TIMED_OUT' }, 'RunPod could not finish the ComfyUI job.', 'TIMED_OUT'],
+        ['COMPLETED without images', { status: 'COMPLETED', output: { status: 'success_no_images', images: [] } }, 'The RunPod ComfyUI job returned no image.', undefined],
+        ['COMPLETED without output', { status: 'COMPLETED' }, 'The RunPod ComfyUI job returned no image.', undefined],
+    ])('a job that ends as %s → emit.error, no further polls', async (_name, finalStatus, message, cause) => {
+        const ctx = fakeCtx({ onFetch: jobFetch({ status: 'IN_QUEUE' }, finalStatus) });
+        await dispatchSdComfyRunPod(ctx);
+
+        expect(ctx._emitted.map(e => e.kind)).toEqual(['head', 'error']);
+        expect(ctx._emitted[1].error.message).toBe(message);
+        expect(ctx._emitted[1].error.cause).toBe(cause);
+        expect(ctx.fetch.mock.calls.map(([url]) => String(url).split('/xyz')[1])).toEqual(['/run', '/status/job-1', '/status/job-1']);
+        expect(ctx.inspection.failImage).toHaveBeenCalledTimes(1);
     });
 
     test('/run HTTP 500 → head+chunk+end with raw error body (no emit.error)', async () => {
@@ -125,5 +156,23 @@ describe('dispatchSdComfyRunPod', () => {
         await p;
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
         expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
+    });
+
+    test('abort while polling: cancels the job on RunPod and stops', async () => {
+        const answer = jobFetch({ status: 'IN_PROGRESS' });
+        const ctx = fakeCtx({
+            onFetch: jest.fn(async (url) => {
+                if (String(url).includes('/status/')) setImmediate(() => ctx._abortController.abort());
+                return answer(url);
+            }),
+        });
+        await dispatchSdComfyRunPod(ctx);
+
+        expect(ctx._emitted.map(e => e.kind)).toEqual(['head', 'error']);
+        const [cancelUrl, cancelInit] = ctx.fetch.mock.calls.at(-1);
+        expect(String(cancelUrl)).toBe('https://api.runpod.ai/v2/xyz/cancel/job-1');
+        expect(cancelInit).toEqual({ method: 'POST', headers: { Authorization: 'Bearer sk-runpod-x' } });
+        expect(ctx.fetch).toHaveBeenCalledTimes(3);
+        expect(ctx.inspection.failImage).not.toHaveBeenCalled();
     });
 });
