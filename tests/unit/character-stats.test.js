@@ -6,10 +6,11 @@ import {
     ensureCharacterStats,
     getCharacterStatsKey,
     getMessageCounts,
-    LEGACY_NO_CHAT_TIMESTAMP,
     mergeCharacterStats,
     normalizeStats,
 } from '../../public/scripts/lib/character-stats.js';
+
+const LEGACY_NO_CHAT = 253402300799999;
 
 describe('character statistics', () => {
     test.each([
@@ -40,8 +41,7 @@ describe('character statistics', () => {
     });
 
     test('the date that used to mean "no chat yet" becomes 0 wherever it is read', () => {
-        expect(LEGACY_NO_CHAT_TIMESTAMP).toBe(new Date('9999-12-31T23:59:59.999Z').getTime());
-        const legacy = Object.freeze({ user_msg_count: 0, date_first_chat: LEGACY_NO_CHAT_TIMESTAMP });
+        const legacy = Object.freeze({ user_msg_count: 0, date_first_chat: LEGACY_NO_CHAT });
         const empty = { user_msg_count: 0, date_first_chat: 0 };
         const chatted = { user_msg_count: 1, date_first_chat: 1000 };
 
@@ -71,7 +71,7 @@ describe('character statistics', () => {
         }
     });
 
-    test.each([[0], [-1], [null], [undefined], [LEGACY_NO_CHAT_TIMESTAMP]])('a first chat date of %s is unset until the first message', date => {
+    test.each([[0], [-1], [null], [undefined], [LEGACY_NO_CHAT]])('a first chat date of %s is unset until the first message', date => {
         const entry = { user_msg_count: 0, date_first_chat: date };
         addMessageCounts(entry, getMessageCounts({ is_user: true, mes: 'Hello there' }, 'user', ''), 1000);
         // Counters missing from older entries start at zero.

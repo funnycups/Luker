@@ -5,7 +5,6 @@ import { afterEach, describe, expect, jest } from '@jest/globals';
 import storage from 'node-persist';
 import request from 'supertest';
 
-import { LEGACY_NO_CHAT_TIMESTAMP } from '../../public/scripts/lib/character-stats.js';
 import { testWithResources } from '../harness/jest.js';
 import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
@@ -315,16 +314,18 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(getStatsForHandle(harness.handle)).toEqual({});
     });
 
-    testWithResources('recreateStats accumulates UTF-8 chat_size bytes for non-ASCII messages', async (scope) => {
+    testWithResources('recreateStats accumulates UTF-8 chat_size bytes and keeps a character named timestamp apart', async (scope) => {
         const harness = await makeEndpointHarness({ scope, mode: 'fs', handle: 'utf8-user', mount: mountStats });
         touchedHandles.add(harness.handle);
 
         fs.writeFileSync(path.join(harness.dirs.characters, 'Alice.png'), 'stub');
+        fs.writeFileSync(path.join(harness.dirs.characters, 'timestamp.png'), 'stub');
         const body = [
             { name: 'User', is_user: true, mes: '你好世界，这是一个多字节测试 🌍' },
             { name: 'Alice', is_user: false, mes: 'こんにちは！テストメッセージ ✨' },
         ];
         await getChatRepo().save(harness.handle, 'Alice', 'utf8-chat', HEADER, body, null);
+        await getChatRepo().save(harness.handle, 'timestamp', 'chat-1', HEADER, [{ name: 'User', is_user: true, mes: 'hello' }], null);
 
         await recreateStats(harness.handle, harness.dirs.chats, harness.dirs.characters);
 
@@ -337,17 +338,6 @@ describe('stats service lifecycle and bounded recreation', () => {
         expect(expectedBytes).toBeGreaterThan(jsLength);
         expect(stats.Alice.chat_size).toBe(expectedBytes);
         expect(stats.Alice.chat_size).toBeGreaterThan(0);
-    });
-
-    testWithResources('recreateStats keeps a character named timestamp apart from the document timestamp', async (scope) => {
-        const { handle, dirs } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'timestamp-user', mount: mountStats });
-        touchedHandles.add(handle);
-        fs.writeFileSync(path.join(dirs.characters, 'timestamp.png'), 'stub');
-        await getChatRepo().save(handle, 'timestamp', 'chat-1', HEADER, [{ name: 'User', is_user: true, mes: 'hello' }], null);
-
-        await recreateStats(handle, dirs.chats, dirs.characters);
-
-        const stats = await getStatsRepo().get(handle);
         expect(stats.timestamp).toEqual(expect.any(Number));
         expect(stats['timestamp.png'].user_msg_count).toBe(1);
     });
@@ -356,7 +346,7 @@ describe('stats service lifecycle and bounded recreation', () => {
         const { handle, dirs, server } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'legacy-user', mount: mountStats });
         touchedHandles.add(handle);
         const legacy = Object.freeze({
-            'Alice.png': { user_msg_count: 7, date_first_chat: LEGACY_NO_CHAT_TIMESTAMP },
+            'Alice.png': { user_msg_count: 7, date_first_chat: 253402300799999 },
             Alice: { user_msg_count: 2, date_first_chat: 0 },
             timestamp: 10,
         });
