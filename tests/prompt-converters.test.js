@@ -793,6 +793,37 @@ describe('convertXAIMessages', () => {
         // Starts with group name, so charName prefix should not be added
         expect(result[0].content).toBe('Alice: speaking as Alice');
     });
+
+    test('labels every assistant message with its own speaker in group chats, like the other converters', () => {
+        const groupNames = makeNames('Alice', 'Player', ['Alice', 'Bob']);
+        const messages = [
+            { role: 'assistant', name: 'Bob', content: 'I hid the key.' },
+            { role: 'user', content: 'Who hid it?' },
+            { role: 'assistant', name: 'Alice', content: 'I saw nothing.' },
+            { role: 'user', content: 'Really?' },
+            { role: 'assistant', name: 'Bob', content: 'Bob: It was me.' },
+            { role: 'user', content: 'Why?' },
+            { role: 'assistant', content: 'No name here.' },
+        ];
+        const expected = [
+            'Bob: I hid the key.', 'Who hid it?', 'Alice: I saw nothing.', 'Really?', 'Bob: It was me.', 'Why?', 'No name here.',
+        ];
+        expect(mod.convertXAIMessages(structuredClone(messages), groupNames).map(m => m.content)).toEqual(expected);
+        expect(mod.convertMistralMessages(structuredClone(messages), groupNames).map(m => m.content)).toEqual(expected);
+    });
+
+    test.each([
+        ['solo chat', 'Ana María', [], 'Ana_Mar_a', 'Ana María: Hi'],
+        ['solo chat with a longer name', 'x y'.repeat(30), [], 'x_y'.repeat(30).substring(0, 64), `${'x y'.repeat(30)}: Hi`],
+        ['current speaker of a group', 'Ana María', ['Ana María', 'Bob'], 'Ana_Mar_a', 'Ana María: Hi'],
+        ['other group member', 'Ana', ['Ana', 'Dr. Bob'], 'Dr__Bob', 'Dr. Bob: Hi'],
+        ['name outside the group', 'Ana', ['Ana', 'Bob'], 'Old_Name', 'Old_Name: Hi'],
+        ['names that differ only in replaced characters', '小明', ['小明', '小红'], '__', 'Hi'],
+        ['example message with the assistant role', 'Ana María', [], 'example_assistant', 'Ana María: Hi'],
+    ])('restores the character name that the completion name stands for: %s', (_case, charName, groupNames, name, expected) => {
+        const result = mod.convertXAIMessages([{ role: 'assistant', name, content: 'Hi' }], makeNames(charName, 'Player', groupNames));
+        expect(result[0].content).toBe(expected);
+    });
 });
 
 

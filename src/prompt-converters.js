@@ -1891,6 +1891,24 @@ export function convertMistralMessages(messages, names, options = {}) {
 }
 
 /**
+ * Finds the character that a completion name stands for. The frontend replaces every character
+ * that is not allowed in a completion name (see PromptManager.sanitizeName), so "Dr. Bob" arrives
+ * as "Dr__Bob". The name is returned unchanged when no character or more than one matches, unless
+ * nothing but replaced characters is left of it.
+ * @param {string} completionName Name from the message object
+ * @param {PromptNames} names Prompt names
+ * @returns {string} Name to show in front of the message, or an empty string for no name
+ */
+function resolveSpeakerName(completionName, names) {
+    const matches = [...new Set([names.charName, ...names.groupNames])]
+        .filter(name => name.replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 64) === completionName);
+    if (matches.length === 1) {
+        return matches[0];
+    }
+    return /^_+$/.test(completionName) ? '' : completionName;
+}
+
+/**
  * Convert a prompt from the messages objects to the format used by xAI.
  * @param {object[]} messages Array of messages
  * @param {PromptNames} names Prompt names
@@ -1909,7 +1927,8 @@ export function convertXAIMessages(messages, names, options = {}) {
         }
 
         if (msg.role === 'assistant' || (msg.role === 'system' && msg.name === 'example_assistant')) {
-            prependNamePrefixToMessage(msg, names.charName, text => names.startsWithGroupName(text));
+            const speaker = msg.name === 'example_assistant' ? names.charName : resolveSpeakerName(msg.name, names);
+            prependNamePrefixToMessage(msg, speaker, text => names.startsWithGroupName(text));
         } else if (msg.role === 'system' && msg.name === 'example_user') {
             prependNamePrefixToMessage(msg, names.userName);
         }
