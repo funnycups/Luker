@@ -203,6 +203,10 @@ let backgroundDrawerOpenFrame = null;
 let chatBackgroundsDirty = false;
 let systemRenderGeneration = 0;
 let chatRenderGeneration = 0;
+/** @type {string | null} */
+let lastRenderedSystemSignature = null;
+/** @type {string | null} */
+let lastRenderedFolderSignature = null;
 const BG_RENDER_FRAME_BUDGET_MS = 8;
 
 export let background_settings = {
@@ -770,6 +774,9 @@ async function onDeleteBackgroundClick(e) {
         }
 
         bgToDelete.remove();
+        if (!isCustom) {
+            lastRenderedSystemSignature = null;
+        }
 
         if (url === chat_metadata[BG_METADATA_KEY]) {
             removeBackgroundMetadata();
@@ -954,26 +961,78 @@ function renderThumbnailsInFrames({ containerEl, items, createItem, token, getTo
 }
 
 /**
+ * Builds a deterministic fingerprint for the current system backgrounds render
+ * inputs so reopening the drawer can skip clearing and rebuilding unchanged DOM.
+ * @param {string[]} sortedList
+ * @param {Map<string, {filename: string, isAnimated: boolean}>} metadataByFilename
+ * @returns {string}
+ */
+function buildSystemBackgroundsRenderSignature(sortedList, metadataByFilename) {
+    const items = sortedList.map((filename) => {
+        const bg = metadataByFilename.get(filename);
+        const meta = METADATA_CACHE.get(`backgrounds/${filename}`);
+        return [
+            filename,
+            Boolean(bg?.isAnimated),
+            meta?.dominantColor ?? '',
+            meta?.aspectRatio ?? '',
+        ];
+    });
+    return JSON.stringify({
+        animation: Boolean(background_settings.animation),
+        thumbnailConfig: THUMBNAIL_CONFIG,
+        items,
+    });
+}
+
+/**
  * Renders the system backgrounds gallery.
  * @param {Array<{filename: string, isAnimated: boolean}>} [backgrounds] - Optional filtered list of backgrounds with metadata.
+ * @param {{ force?: boolean }} [options]
  */
-function renderSystemBackgrounds(backgrounds) {
+function renderSystemBackgrounds(backgrounds, { force = false } = {}) {
     const sourceList = backgrounds || [];
     const containerEl = document.getElementById('bg_menu_content');
-    const token = ++systemRenderGeneration;
 
     if (sourceList.length === 0) {
-        if (containerEl) {
+        const emptySignature = buildSystemBackgroundsRenderSignature([], new Map());
+        if (!force && lastRenderedSystemSignature === emptySignature && (!containerEl || containerEl.childElementCount === 0)) {
+            syncGroupSelectionUi();
+            highlightSelectedBackground();
+            return;
+        }
+        systemRenderGeneration += 1;
+        if (containerEl && containerEl.childElementCount > 0) {
             containerEl.textContent = '';
         }
         const existingObserver = lazyLoadObservers.get(BG_TABS[BG_SOURCES.GLOBAL]);
         existingObserver?.disconnect();
+        lastRenderedSystemSignature = emptySignature;
         syncGroupSelectionUi();
+        highlightSelectedBackground();
         return;
     }
 
     const sortedList = sortBackgrounds(sourceList.map(bg => bg.filename), false);
     const metadataByFilename = new Map(sourceList.map(bg => [bg.filename, bg]));
+    const signature = buildSystemBackgroundsRenderSignature(sortedList, metadataByFilename);
+
+    if (
+        !force
+        && containerEl
+        && lastRenderedSystemSignature === signature
+        && containerEl.childElementCount === sortedList.length
+    ) {
+        syncGroupSelectionUi();
+        highlightSelectedBackground();
+        if (String($('#bg-filter').val() || '').trim()) {
+            onBackgroundFilterInput();
+        }
+        return;
+    }
+
+    const token = ++systemRenderGeneration;
+    lastRenderedSystemSignature = null;
     const observer = createScopedLazyLoadObserver(BG_TABS[BG_SOURCES.GLOBAL]);
 
     renderThumbnailsInFrames({
@@ -987,6 +1046,7 @@ function renderSystemBackgrounds(backgrounds) {
         getToken: () => systemRenderGeneration,
         observer,
         onDone: () => {
+            lastRenderedSystemSignature = signature;
             syncGroupSelectionUi();
             highlightSelectedBackground();
             if (String($('#bg-filter').val() || '').trim()) {
@@ -1143,7 +1203,7 @@ async function refreshBackgrounds() {
                 viewport: getBackgroundViewportInfo(),
             });
 
-            renderSystemBackgrounds(images);
+            renderSystemBackgrounds(getFilteredImages(), { force: true });
             highlightSelectedBackground();
         }
     })();
@@ -1231,6 +1291,33 @@ async function loadFolders() {
 }
 
 /**
+ * Resolves the filename used for a folder tile's cover thumbnail.
+ * @param {{id: string, name: string, thumbnailFile: string}} folder
+ * @returns {string}
+ */
+function resolveFolderCoverFile(folder) {
+    return folder.thumbnailFile || cachedSystemBackgrounds.find(img => {
+        const fids = imageFolderMap[img.filename];
+        return fids && fids.includes(folder.id);
+    })?.filename || '';
+}
+
+/**
+ * Builds a deterministic fingerprint for the current folder grid render inputs.
+ * @returns {string}
+ */
+function buildFolderGridRenderSignature() {
+    if (folderList.length === 0 && !activeFolderId) {
+        return 'empty';
+    }
+    return JSON.stringify({
+        animation: Boolean(background_settings.animation),
+        thumbnailConfig: THUMBNAIL_CONFIG,
+        folders: folderList.map(folder => [folder.id, folder.name, resolveFolderCoverFile(folder)]),
+    });
+}
+
+/**
  * Renders the folder grid inside #bg_folder_grid.
  */
 function renderFolderGrid() {
@@ -1238,11 +1325,24 @@ function renderFolderGrid() {
     if (!container) {
         return;
     }
-    container.textContent = '';
 
+    const signature = buildFolderGridRenderSignature();
     if (folderList.length === 0 && !activeFolderId) {
+        if (lastRenderedFolderSignature === signature && container.childElementCount === 0) {
+            return;
+        }
+        if (container.childElementCount > 0) {
+            container.textContent = '';
+        }
+        lastRenderedFolderSignature = signature;
         return;
     }
+
+    if (lastRenderedFolderSignature === signature && container.childElementCount === folderList.length) {
+        return;
+    }
+
+    container.textContent = '';
 
     const fragment = document.createDocumentFragment();
     for (const folder of folderList) {
@@ -1252,6 +1352,7 @@ function renderFolderGrid() {
         }
     }
     container.appendChild(fragment);
+    lastRenderedFolderSignature = signature;
 }
 
 /**
@@ -1281,10 +1382,7 @@ function createFolderTileElement(folder) {
  * @returns {Promise<string|null>}
  */
 async function getFolderCoverUrl(folder) {
-    const file = folder.thumbnailFile || cachedSystemBackgrounds.find(img => {
-        const fids = imageFolderMap[img.filename];
-        return fids && fids.includes(folder.id);
-    })?.filename;
+    const file = resolveFolderCoverFile(folder);
     if (!file) return null;
 
     if (isAnimatedBackgroundExtension(file) && !background_settings.animation) {
@@ -1354,17 +1452,34 @@ function syncGroupSelectionUi() {
     const showAddButton = isGlobalTab && isBackgroundSelectionMode && selectedCount > 0;
     const showRemoveFromCurrentFolderButton = isGlobalTab && Boolean(activeFolderId) && isBackgroundSelectionMode && selectedCount > 0;
 
-    $('#Backgrounds').toggleClass('bg-selection-mode', isBackgroundSelectionMode);
-    $('#bg_selection_mode_button').toggleClass('active', isBackgroundSelectionMode);
-    $('#bg_group_select_count').text(selectedCount > 0 ? ` (${selectedCount})` : '').toggle(selectedCount > 0);
+    const drawerEl = document.getElementById('Backgrounds');
+    if (drawerEl && drawerEl.classList.contains('bg-selection-mode') !== isBackgroundSelectionMode) {
+        drawerEl.classList.toggle('bg-selection-mode', isBackgroundSelectionMode);
+    }
+    const selectionModeBtn = document.getElementById('bg_selection_mode_button');
+    if (selectionModeBtn && selectionModeBtn.classList.contains('active') !== isBackgroundSelectionMode) {
+        selectionModeBtn.classList.toggle('active', isBackgroundSelectionMode);
+    }
+    const selectCountEl = document.getElementById('bg_group_select_count');
+    if (selectCountEl) {
+        const nextText = selectedCount > 0 ? ` (${selectedCount})` : '';
+        if (selectCountEl.textContent !== nextText) {
+            selectCountEl.textContent = nextText;
+        }
+        setElementVisible(selectCountEl, selectedCount > 0);
+    }
 
-    $('#bg_group_add_to_folder_button').toggle(showAddButton);
-    $('#bg_folder_remove_selected_button').toggle(showRemoveFromCurrentFolderButton);
+    setElementVisible(document.getElementById('bg_group_add_to_folder_button'), showAddButton);
+    setElementVisible(document.getElementById('bg_folder_remove_selected_button'), showRemoveFromCurrentFolderButton);
 
-    $('#bg_menu_content .bg_example').each(function () {
-        const bgFile = String($(this).attr('bgfile') || '');
-        $(this).toggleClass('folder-group-selected', selectedSystemBackgroundFiles.has(bgFile));
-    });
+    const thumbnails = document.querySelectorAll('#bg_menu_content .bg_example');
+    for (const el of thumbnails) {
+        const bgFile = String(el.getAttribute('bgfile') || '');
+        const shouldSelect = selectedSystemBackgroundFiles.has(bgFile);
+        if (el.classList.contains('folder-group-selected') !== shouldSelect) {
+            el.classList.toggle('folder-group-selected', shouldSelect);
+        }
+    }
 }
 
 /**
@@ -1408,7 +1523,7 @@ function clearBackgroundGroupSelection() {
  */
 function updateGroupFolderControlsVisibility() {
     const isGlobalTab = getActiveBackgroundTab() === BG_SOURCES.GLOBAL;
-    $('#bg_selection_mode_button').toggle(isGlobalTab);
+    setElementVisible(document.getElementById('bg_selection_mode_button'), isGlobalTab);
 
     if (!isGlobalTab && isBackgroundSelectionMode) {
         setBackgroundSelectionMode(false);
@@ -1778,6 +1893,9 @@ async function onSetFolderCover(bgFile) {
                     $(`.bg_folder_tile[data-folder-id="${folder.id}"] .bg_folder_tile_cover`)
                         .css('background-image', `url('${coverUrl}')`);
                 }
+                if (lastRenderedFolderSignature !== null) {
+                    lastRenderedFolderSignature = buildFolderGridRenderSignature();
+                }
             }
             toastr.success(t`Folder cover updated`);
         }
@@ -2053,16 +2171,14 @@ function setFittingClass(fitting) {
 }
 
 function highlightSelectedBackground() {
-    $('.bg_example.selected-background').removeClass('selected-background');
-
     // The "selected" highlight should always reflect the global background setting.
     const activeUrl = background_settings.url;
-
-    if (activeUrl) {
-        // Find the thumbnail whose data-url attribute matches the active URL
-        $('.bg_example').filter(function () {
-            return $(this).data('url') === activeUrl;
-        }).addClass('selected-background');
+    const thumbnails = document.querySelectorAll('.bg_example');
+    for (const el of thumbnails) {
+        const shouldSelect = Boolean(activeUrl) && $(el).data('url') === activeUrl;
+        if (el.classList.contains('selected-background') !== shouldSelect) {
+            el.classList.toggle('selected-background', shouldSelect);
+        }
     }
 }
 
