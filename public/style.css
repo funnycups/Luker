@@ -7585,6 +7585,11 @@ html[data-theme-luminance="light"] {
     --luker-logo-url: url('/img/logo-light.png');
 }
 
+:where(html[data-theme-luminance="light"] :not(pre)) > code:where(:not(.hljs)) {
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, var(--SmartThemeBlurTintColor));
+    color: var(--SmartThemeBodyColor);
+}
+
 html[data-theme-luminance="light"] .welcomePanel .welcomeHeaderLogo,
 html[data-theme-luminance="light"] .avatar img[src="img/logo.png"],
 html[data-theme-luminance="light"] .avatar img[src="/img/logo.png"] {
