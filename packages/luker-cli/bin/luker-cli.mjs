@@ -5,6 +5,13 @@ import process from 'node:process';
 import { hideBin } from 'yargs/helpers';
 import { runCli } from '../src/index.js';
 
+process.stdout.on('error', (err) => {
+    if (err?.code === 'EPIPE') {
+        process.exit(0);
+    }
+    throw err;
+});
+
 const ac = new AbortController();
 const onSignal = () => ac.abort();
 process.once('SIGINT', onSignal);

@@ -1176,6 +1176,12 @@ function isDirectCliEntrypoint() {
 }
 
 if (isDirectCliEntrypoint()) {
+    process.stdout.on('error', (err) => {
+        if (err?.code === 'EPIPE') {
+            process.exit(0);
+        }
+        throw err;
+    });
     const ac = new AbortController();
     const onSignal = () => ac.abort();
     process.once('SIGINT', onSignal);
