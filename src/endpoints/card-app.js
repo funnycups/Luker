@@ -90,6 +90,31 @@ function sendCardAppError(response, err, message) {
     return response.sendStatus(500);
 }
 
+/** @type {Map<string, Promise<void>>} The last queued git call of each CardApp directory */
+const gitQueues = new Map();
+
+/** @type {Set<string>} CardApp directories with a commit that is queued but not started */
+const waitingCommits = new Set();
+
+/**
+ * Runs the git calls that change a CardApp repository one after another.
+ * Overlapping calls fail because git locks the repository.
+ * @template T
+ * @param {string} charDir - The character's card-app directory
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ */
+function queueGitCall(charDir, task) {
+    const result = (gitQueues.get(charDir) ?? Promise.resolve()).then(task);
+    const tail = result.then(() => undefined, () => undefined).then(() => {
+        if (gitQueues.get(charDir) === tail) {
+            gitQueues.delete(charDir);
+        }
+    });
+    gitQueues.set(charDir, tail);
+    return result;
+}
+
 /**
  * Ensure a CardApp directory has a git repo initialized.
  * @param {string} charDir - The character's card-app directory
@@ -121,10 +146,16 @@ async function ensureGitRepo(charDir) {
  * @param {string} message - Commit message
  */
 async function autoCommit(charDir, message) {
+    // A commit stages the whole directory, so one that has not started yet includes this change.
+    if (waitingCommits.has(charDir)) return;
+    waitingCommits.add(charDir);
     try {
-        const gitDir = path.join(charDir, '.git');
-        if (!fs.existsSync(gitDir)) return;
-        await getGitClient().commitIfChanged(charDir, message);
+        await queueGitCall(charDir, async () => {
+            waitingCommits.delete(charDir);
+            const gitDir = path.join(charDir, '.git');
+            if (!fs.existsSync(gitDir)) return;
+            await getGitClient().commitIfChanged(charDir, message);
+        });
     } catch (err) {
         console.warn('[card-app] Auto-commit failed:', err.message);
     }
@@ -337,7 +368,7 @@ router.get('/:charId/history', async (request, response) => {
         }
 
         const charDir = path.join(request.user.directories.cardApps, charId);
-        await ensureGitRepo(charDir);
+        await queueGitCall(charDir, () => ensureGitRepo(charDir));
 
         const commits = await getGitClient().log(charDir, 50);
         return response.json({ commits });
@@ -370,7 +401,7 @@ router.post('/:charId/rollback', express.json(), async (request, response) => {
             return response.status(400).json({ error: 'No git repository found' });
         }
 
-        await getGitClient().resetHard(charDir, hash);
+        await queueGitCall(charDir, () => getGitClient().resetHard(charDir, hash));
         return response.json({ ok: true });
     } catch (err) {
         return sendCardAppError(response, err, 'Error rolling back');
