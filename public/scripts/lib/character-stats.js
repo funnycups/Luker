@@ -13,11 +13,35 @@ export const STATS_COUNTER_FIELDS = Object.freeze([
     'chat_size',
 ]);
 
+/** The `date_first_chat` that older versions stored for a character without chats: 9999-12-31T23:59:59.999Z. */
+export const LEGACY_NO_CHAT_TIMESTAMP = 253402300799999;
+
 /** Message types that extend the last message instead of adding one. */
 const CONTINUED_MESSAGE_TYPES = ['append', 'continue', 'appendFinal'];
 
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const num = value => (Number.isFinite(Number(value)) ? Number(value) : 0);
+
+/**
+ * Reads a stored `date_first_chat`.
+ *
+ * @param {unknown} value
+ * @returns {number} 0 when there is no chat yet
+ */
+function getFirstChatDate(value) {
+    const date = num(value);
+    return date > 0 && date < LEGACY_NO_CHAT_TIMESTAMP ? date : 0;
+}
+
+/**
+ * Finds the earliest of several `date_first_chat` values.
+ *
+ * @param {unknown[]} values
+ * @returns {number} 0 when there is no chat yet
+ */
+function getEarliestChatDate(values) {
+    return values.map(getFirstChatDate).filter(Boolean).reduce((earliest, date) => (earliest ? Math.min(earliest, date) : date), 0);
+}
 
 /**
  * Returns the `stats.json` key of a character: the name of its chat directory. A name that is
@@ -49,22 +73,26 @@ export function mergeCharacterStats(a, c) {
         merged.date_last_chat = Math.max(num(a.date_last_chat), num(c.date_last_chat));
     }
     if (Object.hasOwn(a, 'date_first_chat') || Object.hasOwn(c, 'date_first_chat')) {
-        const firsts = [num(a.date_first_chat), num(c.date_first_chat)].filter(value => value > 0);
-        merged.date_first_chat = firsts.length > 0 ? Math.min(...firsts) : 0;
+        merged.date_first_chat = getEarliestChatDate([a.date_first_chat, c.date_first_chat]);
     }
     return merged;
 }
 
 /**
- * Moves entries stored under an avatar file name to the character's key, merging duplicates.
+ * Moves entries stored under an avatar file name to the character's key, merging duplicates,
+ * and stores 0 as the first chat date of characters without chats. The document passed in is
+ * not changed.
  *
  * @param {unknown} stats A `stats.json` document; anything but an object counts as empty
  * @returns {object}
  */
 export function normalizeStats(stats) {
     const normalized = new Map();
-    for (const [name, value] of Object.entries(isObject(stats) ? stats : {})) {
+    for (const [name, stored] of Object.entries(isObject(stats) ? stats : {})) {
         const key = getCharacterStatsKey(name);
+        const value = isObject(stored) && Object.hasOwn(stored, 'date_first_chat')
+            ? { ...stored, date_first_chat: getFirstChatDate(stored.date_first_chat) }
+            : stored;
         const existing = normalized.get(key);
         if (isObject(existing)) {
             if (isObject(value)) normalized.set(key, mergeCharacterStats(existing, value));
@@ -78,11 +106,11 @@ export function normalizeStats(stats) {
 /**
  * Counts the words in a string. A word is a sequence of alphanumeric characters (including underscore).
  *
- * @param {string} str
+ * @param {unknown} str Nothing counts as empty text
  * @returns {number}
  */
 export function countWords(str) {
-    const match = str.match(/\b\w+\b/g);
+    const match = String(str ?? '').match(/\b\w+\b/g);
     return match ? match.length : 0;
 }
 
@@ -141,7 +169,7 @@ export function getMessageCounts(message, type, oldMessage) {
     return {
         total_gen_time: calculateGenTime(message.gen_started, message.gen_finished),
         [`${author}_msg_count`]: continued ? 0 : 1,
-        [`${author}_word_count`]: countWords(message.mes) - (continued ? oldMessage.split(' ').length : 0),
+        [`${author}_word_count`]: countWords(message.mes) - (continued ? countWords(oldMessage) : 0),
         total_swipe_count: type === 'swipe' ? 1 : 0,
     };
 }
@@ -158,7 +186,7 @@ export function addMessageCounts(entry, counts, now = Date.now()) {
         entry[field] = num(entry[field]) + num(value);
     }
     entry.date_last_chat = now;
-    entry.date_first_chat = num(entry.date_first_chat) > 0 ? Math.min(num(entry.date_first_chat), now) : now;
+    entry.date_first_chat = getEarliestChatDate([entry.date_first_chat, now]);
 }
 
 /**
@@ -180,10 +208,9 @@ export function calculateTotalStats(stats) {
     for (const field of Object.keys(totals)) {
         totals[field] = entries.reduce((sum, entry) => sum + num(entry[field]), 0);
     }
-    const firstChats = entries.map(entry => num(entry.date_first_chat)).filter(date => date > 0);
     return {
         ...totals,
         date_last_chat: entries.reduce((latest, entry) => Math.max(latest, num(entry.date_last_chat)), 0),
-        date_first_chat: firstChats.reduce((earliest, date) => Math.min(earliest, date), firstChats[0] ?? 0),
+        date_first_chat: getEarliestChatDate(entries.map(entry => entry.date_first_chat)),
     };
 }

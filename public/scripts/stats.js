@@ -61,8 +61,8 @@ function createStatBlock(statName, statValue) {
 function createHtml(statsType, stats) {
     // Get time string
     let timeStirng = humanizeGenTime(stats.total_gen_time);
-    let chatAge = 'Never';
-    if (stats.date_first_chat > 0 && stats.date_first_chat < Date.now()) {
+    let chatAge = t`Never`;
+    if (stats.date_first_chat > 0 && stats.date_first_chat <= Date.now()) {
         chatAge = `${moment
             .duration(stats.date_last_chat - stats.date_first_chat)
             .humanize()} ago`;
@@ -111,6 +111,7 @@ async function userStatsHandler() {
  */
 async function characterStatsHandler(characters, this_chid) {
     const character = characters[this_chid];
+    if (!character) return;
     const myStats = await queueStatsOperation(async () => {
         await getStats();
         const { entry, created } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
@@ -197,7 +198,7 @@ async function statMesProcess(line, type, characters, this_chid, oldMessage) {
     await queueStatsOperation(async () => {
         await getStats();
         const { entry } = ensureCharacterStats(charStats, character.avatar, getCharacterFirstMessage(character));
-        // A streamed reply has hardly any text when this function is called, so read it as late as possible.
+        // Read the message only now: it can change while this operation waits for earlier ones.
         addMessageCounts(entry, getMessageCounts(line, type, oldMessage));
         await updateStats();
     });

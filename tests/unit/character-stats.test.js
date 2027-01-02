@@ -6,10 +6,10 @@ import {
     ensureCharacterStats,
     getCharacterStatsKey,
     getMessageCounts,
+    LEGACY_NO_CHAT_TIMESTAMP,
+    mergeCharacterStats,
     normalizeStats,
 } from '../../public/scripts/lib/character-stats.js';
-
-const NO_CHAT = new Date('9999-12-31T23:59:59.999Z').getTime();
 
 describe('character statistics', () => {
     test.each([
@@ -39,6 +39,22 @@ describe('character statistics', () => {
         expect(normalizeStats(null)).toEqual({});
     });
 
+    test('the date that used to mean "no chat yet" becomes 0 wherever it is read', () => {
+        expect(LEGACY_NO_CHAT_TIMESTAMP).toBe(new Date('9999-12-31T23:59:59.999Z').getTime());
+        const legacy = Object.freeze({ user_msg_count: 0, date_first_chat: LEGACY_NO_CHAT_TIMESTAMP });
+        const empty = { user_msg_count: 0, date_first_chat: 0 };
+        const chatted = { user_msg_count: 1, date_first_chat: 1000 };
+
+        expect(normalizeStats({ Alice: legacy, Bob: chatted, Eve: { user_msg_count: 2 } })).toEqual({ Alice: empty, Bob: chatted, Eve: { user_msg_count: 2 } });
+        for (const [other, merged] of [[legacy, empty], [empty, empty], [chatted, chatted]]) {
+            expect(mergeCharacterStats(legacy, other)).toEqual(merged);
+            expect(mergeCharacterStats(other, legacy)).toEqual(merged);
+            expect(normalizeStats({ 'Alice.png': legacy, Alice: other })).toEqual({ Alice: merged });
+        }
+        expect(calculateTotalStats({ Alice: legacy, Bob: legacy }).date_first_chat).toBe(0);
+        expect(calculateTotalStats({ Alice: legacy, Bob: chatted, Eve: legacy }).date_first_chat).toBe(1000);
+    });
+
     test('a new entry is attached to the document and counts the first message', () => {
         const stats = { timestamp: 123 };
         const { entry, created } = ensureCharacterStats(stats, 'Alice.png', 'Hello there');
@@ -55,7 +71,7 @@ describe('character statistics', () => {
         }
     });
 
-    test.each([[0], [-1], [null], [undefined], [NO_CHAT]])('a first chat date of %s is unset until the first message', date => {
+    test.each([[0], [-1], [null], [undefined], [LEGACY_NO_CHAT_TIMESTAMP]])('a first chat date of %s is unset until the first message', date => {
         const entry = { user_msg_count: 0, date_first_chat: date };
         addMessageCounts(entry, getMessageCounts({ is_user: true, mes: 'Hello there' }, 'user', ''), 1000);
         // Counters missing from older entries start at zero.
@@ -69,7 +85,16 @@ describe('character statistics', () => {
         expect(getMessageCounts(reply, 'normal', '')).toEqual({ total_gen_time: 2000, non_user_msg_count: 1, non_user_word_count: 3, total_swipe_count: 0 });
         expect(getMessageCounts(reply, 'swipe', '')).toMatchObject({ non_user_msg_count: 1, total_swipe_count: 1 });
         for (const type of ['append', 'continue', 'appendFinal']) {
+            const addedWords = (oldMessage, mes) => getMessageCounts({ ...reply, mes }, type, oldMessage).non_user_word_count;
             expect(getMessageCounts(reply, type, 'one')).toMatchObject({ non_user_msg_count: 0, non_user_word_count: 2, total_swipe_count: 0 });
+            // Text before the continuation counts the same way as after it, even without any words.
+            expect(addedWords('', 'one two')).toBe(2);
+            expect(addedWords('one,  two...', 'one,  two... three')).toBe(1);
+            expect(addedWords('...', '... !?')).toBe(0);
+            expect(addedWords('你好', '你好，世界')).toBe(0);
+            expect(addedWords('你好', '你好 hello')).toBe(1);
+            expect(addedWords(undefined, 'one')).toBe(1);
+            expect(addedWords('', undefined)).toBe(0);
         }
     });
 

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, jest } from '@jest/globals';
 import storage from 'node-persist';
 import request from 'supertest';
 
+import { LEGACY_NO_CHAT_TIMESTAMP } from '../../public/scripts/lib/character-stats.js';
 import { testWithResources } from '../harness/jest.js';
 import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
@@ -349,6 +350,38 @@ describe('stats service lifecycle and bounded recreation', () => {
         const stats = await getStatsRepo().get(handle);
         expect(stats.timestamp).toEqual(expect.any(Number));
         expect(stats['timestamp.png'].user_msg_count).toBe(1);
+    });
+
+    testWithResources('stats in an older format are normalized when they are loaded or updated', async (scope) => {
+        const { handle, dirs, server } = await makeEndpointHarness({ scope, mode: 'fs', handle: 'legacy-user', mount: mountStats });
+        touchedHandles.add(handle);
+        const legacy = Object.freeze({
+            'Alice.png': { user_msg_count: 7, date_first_chat: LEGACY_NO_CHAT_TIMESTAMP },
+            Alice: { user_msg_count: 2, date_first_chat: 0 },
+            timestamp: 10,
+        });
+        const normalized = { Alice: { user_msg_count: 7, date_first_chat: 0 }, timestamp: 10 };
+        const served = async () => (await request(server).post('/api/stats/get').send({})).body;
+
+        await getStatsRepo().save(handle, legacy);
+        for (const load of [replaceStatsFromStorage, reloadStatsForHandle]) {
+            evictStatsForHandle(handle);
+            await load(handle);
+            expect(await served()).toEqual(normalized);
+        }
+
+        // An update normalizes a copy, and a reload merges it with the saved document.
+        updateCharStatsForHandle(handle, legacy);
+        expect(await served()).toEqual({ ...normalized, timestamp: expect.any(Number) });
+        expect(legacy.timestamp).toBe(10);
+        updateCharStatsForHandle(handle, { Alice: { user_msg_count: 3 }, 'Bob.png': { user_msg_count: 1 } });
+        await reloadStatsForHandle(handle);
+        await flushStatsForHandle({ handle, userRoot: dirs.root });
+        expect(await getStatsRepo().get(handle)).toEqual({
+            Alice: { user_msg_count: 7, date_first_chat: 0 },
+            Bob: { user_msg_count: 1 },
+            timestamp: expect.any(Number),
+        });
     });
 
     testWithResources('recreateStats bounds character hydration concurrency to 4 across 12 character PNGs', async (scope) => {
