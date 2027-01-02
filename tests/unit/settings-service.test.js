@@ -9,6 +9,7 @@ import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
 import { getDefaultPresetFile } from '../../src/content-seeding/index.js';
 import { getNamedDocRepo, getSettingsRepo, setReadOnly } from '../../src/storage/index.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
+import { getConfigEnvKeys } from '../../src/util.js';
 import { acquireWriter, getGateState, setDirtyListener } from '../../src/sync/in-progress-gate.js';
 import * as themesService from '../../src/themes/service.js';
 import { router as usersPrivateRouter } from '../../src/endpoints/users-private.js';
@@ -102,34 +103,38 @@ describe('settings domain service', () => {
         expect(JSON.parse(raw)).toEqual({ user_name: 'FreshUser' });
     });
 
-    testWithResources('a similarly named manual snapshot does not suppress the first automatic backup', async (scope) => {
+    testWithResources('automatic backups neither deduplicate against nor prune manually named snapshots', async (scope) => {
         const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
         const owner = ownerOf(h);
         const settings = { user_name: 'Alice' };
         const prefix = settingsEndpoint.getSettingsBackupFilePrefix(h.handle);
+        const manual = [`${prefix}manual.json`, `${prefix}manual_20000101-000000.json`];
+        const oldAutomatic = `${prefix}20000101-000000.json`;
         fs.mkdirSync(h.dirs.backups, { recursive: true });
-        fs.writeFileSync(path.join(h.dirs.backups, prefix + 'manual.json'), JSON.stringify(settings, null, 4));
+        for (const name of manual) {
+            fs.writeFileSync(path.join(h.dirs.backups, name), JSON.stringify(settings, null, 4));
+        }
+        fs.writeFileSync(path.join(h.dirs.backups, oldAutomatic), '{}');
 
-        await saveSettings(owner, settings);
-        await flushSettingsBackups(h.dirs.root);
+        const envKeys = getConfigEnvKeys('backups.common.numberOfBackups');
+        const savedEnv = envKeys.map(key => [key, process.env[key]]);
+        try {
+            for (const key of envKeys) delete process.env[key];
+            process.env.LUKER_BACKUPS_COMMON_NUMBEROFBACKUPS = '1';
 
-        expect(await listSettingsSnapshots(owner)).toHaveLength(2);
-    });
+            await saveSettings(owner, settings);
+            await flushSettingsBackups(h.dirs.root);
+        } finally {
+            for (const [key, value] of savedEnv) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+        }
 
-    testWithResources('automatic retention does not delete a separately named settings snapshot', async (scope) => {
-        const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
-        const owner = ownerOf(h);
-        const prefix = settingsEndpoint.getSettingsBackupFilePrefix(h.handle);
-        const manual = prefix + 'manual_20000101-000000.json';
-        fs.mkdirSync(h.dirs.backups, { recursive: true });
-        fs.writeFileSync(path.join(h.dirs.backups, manual), '{}');
-        jest.replaceProperty(process, 'env', { ...process.env, SILLYTAVERN_BACKUPS_COMMON_NUMBEROFBACKUPS: '1' });
-
-        await saveSettings(owner, { user_name: 'New' });
-        await flushSettingsBackups(h.dirs.root);
-
-        expect(await loadSettingsSnapshot(owner, manual)).toBe('{}');
-        expect(await listSettingsSnapshots(owner)).toHaveLength(2);
+        const names = (await listSettingsSnapshots(owner)).map(snapshot => snapshot.name).sort();
+        expect(names).toEqual([expect.stringMatching(new RegExp(`^${prefix}\\d{8}-\\d{6}\\.json$`)), ...manual].sort());
+        expect(names).not.toContain(oldAutomatic);
+        expect(await loadSettingsSnapshot(owner, manual[1])).toBe(JSON.stringify(settings, null, 4));
     });
 
     testWithResources('large autosave compares exact bytes across Unicode chunk boundaries', async (scope) => {

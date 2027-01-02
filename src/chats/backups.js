@@ -122,7 +122,7 @@ function writeChatBackupPayload(directory, name, data, backupPrefix = CHAT_BACKU
         if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
             return;
         }
-        removeOldBackups(directory, backupPrefix, maxTotalChatBackups);
+        removeOldBackups(directory, CHAT_BACKUPS_PREFIX, maxTotalChatBackups, '.jsonl', { matchSubkeys: true });
     } catch (err) {
         console.error(`Could not backup chat for ${name}`, err);
     }
