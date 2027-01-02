@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { createDeliveryServer } from '../src/ws-delivery.js';
 import { runLukerDispatch } from '../src/luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../src/luker-dispatch/text-pipeline.js';
+import { dispatchClaude } from '../src/luker-dispatch/providers/chat-completions/claude.js';
+import { dispatchMakerSuite } from '../src/luker-dispatch/providers/chat-completions/makersuite.js';
 import { dispatchOpenAICompatible } from '../src/luker-dispatch/providers/chat-completions/openai-compatible.js';
 import {
     applyPlainTextResultToResponseParts,
@@ -95,10 +97,14 @@ function startLukerApp(upstreamBaseUrl) {
                 enableCompatRewrite: true,
                 enablePlainTextTools: true,
             }),
-            select: () => async (ctx) => {
+            select: (body) => async (ctx) => {
                 ctx.body.reverse_proxy = `${upstreamBaseUrl}/v1`;
                 ctx.body.proxy_password = 'test-key';
-                return dispatchOpenAICompatible(ctx);
+                switch (body.chat_completion_source) {
+                    case 'claude': return dispatchClaude(ctx);
+                    case 'makersuite': return dispatchMakerSuite(ctx);
+                    default: return dispatchOpenAICompatible(ctx);
+                }
             },
         }));
 
@@ -483,6 +489,67 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(entry2.retryOf).toBe(entry1.id);
         expect(entry2.attempt).toBe(2);
         expect(entry2.originalError).toContain('not valid JSON');
+    });
+
+    test.each([
+        {
+            source: 'openai',
+            model: 'gpt-4o',
+            reply: text => ({ choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] }),
+            systemText: body => body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n'),
+        },
+        {
+            source: 'claude',
+            model: 'claude-sonnet-4-5',
+            reply: text => ({ type: 'message', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' }),
+            systemText: body => body.system.map(part => part.text).join('\n'),
+        },
+        {
+            source: 'makersuite',
+            model: 'gemini-2.5-pro',
+            reply: text => ({ candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }] }),
+            systemText: body => body.systemInstruction.parts.map(part => part.text).join('\n'),
+        },
+    ])('every format-correction retry for $source sends the same system prompt and the earlier failed turns', async ({ source, model, reply, systemText }) => {
+        upstream.reset();
+        const trigger = '<Function_RtySys_Start/>';
+        const call = args => `${trigger}\n<function_calls><function_call><tool>get_weather</tool><args_json><![CDATA[${args}]]></args_json></function_call></function_calls>`;
+        for (const args of ['{broken 1', '{broken 2', '{broken 3', '{"city":"Oslo"}']) {
+            upstream.enqueue((_req, res) => {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify(reply(call(args))));
+            });
+        }
+
+        const { meta } = await sendProxied(`pt-e2e-retry-system-${source}`, {
+            chat_completion_source: source,
+            model,
+            stream: false,
+            use_sysprompt: true,
+            messages: [
+                { role: 'system', content: 'You are Alice.' },
+                { role: 'user', content: 'Weather in Oslo?' },
+            ],
+            max_tokens: 128,
+            luker_plain_text_tools: {
+                mode: 'prompt_xml',
+                tools: SAMPLE_TOOLS,
+                toolChoice: 'auto',
+                triggerSignal: trigger,
+                retry: { enabled: true, maxAttempts: 4 },
+            },
+        });
+
+        expect(meta.plain_text_function_call).toMatchObject({ status: 'parsed', attempt: 4 });
+        const bodies = upstream.capturedRequests.map(captured => captured.body);
+        expect(bodies).toHaveLength(4);
+        const firstSystemText = systemText(bodies[0]);
+        expect(firstSystemText).toContain('You are Alice.');
+        expect(firstSystemText).toContain(trigger);
+        expect(bodies.slice(1).map(systemText)).toEqual([firstSystemText, firstSystemText, firstSystemText]);
+
+        const failedReplies = bodies.map(body => [...new Set(JSON.stringify(body).match(/broken \d/g))]);
+        expect(failedReplies).toEqual([[], ['broken 1'], ['broken 1', 'broken 2'], ['broken 1', 'broken 2', 'broken 3']]);
     });
 
     test('backend retry HTTP 500 error is never swallowed and never falls back to attempt 1 result', async () => {

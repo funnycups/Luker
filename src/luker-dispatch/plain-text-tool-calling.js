@@ -823,9 +823,11 @@ export async function runPlainTextFormatCorrectionRetries({
             ]
             : [{ role: 'user', content: retryPrompt }];
         const nextRawMessages = currentMessages.concat(appendedTurn);
+        // Claude and Gemini converters take the system prompt out of the array they receive.
+        const messagesCopy = cloneJsonSafe(nextRawMessages);
         const retryMessages = typeof postProcessMessages === 'function'
-            ? postProcessMessages(cloneJsonSafe(nextRawMessages))
-            : nextRawMessages;
+            ? postProcessMessages(messagesCopy)
+            : messagesCopy;
 
         const outcome = await executeSinglePlainTextRetry({
             originalRequest,
