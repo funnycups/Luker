@@ -397,19 +397,6 @@ describe('src/chats/transforms.js', () => {
 });
 
 describe('src/chats/importers.js', () => {
-    test.each([
-        [{ chatname: 'Hero' }, ['Hero', 'Alice']],
-        [{ chatname: null, chatopponent: 'Guide||$||meta' }, ['User', 'Guide']],
-        [{ chatname: '  ', chatopponent: '||$||meta' }, ['User', 'Alice']],
-    ])('Kobold Lite uses import names only for missing speakers in %j', (savedsettings, expected) => {
-        const [chat] = parseCharacterJsonImport('User', 'Alice', {
-            savedsettings,
-            prompt: '{{[INPUT]}} opening',
-            actions: ['{{[OUTPUT]}} response'],
-        });
-        expect(chat.body.map(message => message.name)).toEqual(expected);
-    });
-
     test('parseCharacterJsonImport handles Ooba, Agnai, CAI, KoboldLite, and Risu formats', () => {
         const ooba = parseCharacterJsonImport('User', 'Alice', {
             data_visible: [['hi user', 'hi char'], ['', 'follow up']],
@@ -445,7 +432,7 @@ describe('src/chats/importers.js', () => {
         ]);
         expect(cai[1].body[0].name).toBe('Alice');
 
-        const kobold = parseCharacterJsonImport('IgnoredU', 'IgnoredC', {
+        const kobold = parseCharacterJsonImport('User', 'Alice', {
             savedsettings: { chatname: 'Hero', chatopponent: 'Guide||$||meta' },
             prompt: '{{[INPUT]}} opening',
             actions: ['{{[OUTPUT]}} response'],
@@ -455,6 +442,18 @@ describe('src/chats/importers.js', () => {
             { name: 'Hero', is_user: true, mes: 'opening' },
             { name: 'Guide', is_user: false, mes: 'response' },
         ]);
+        for (const [savedsettings, expected] of [
+            [{ chatname: 'Hero' }, ['Hero', 'Alice']],
+            [{ chatname: null, chatopponent: 'Guide||$||meta' }, ['User', 'Guide']],
+            [{ chatname: '  ', chatopponent: '||$||meta' }, ['User', 'Alice']],
+        ]) {
+            const [fallbackChat] = parseCharacterJsonImport('User', 'Alice', {
+                savedsettings,
+                prompt: '{{[INPUT]}} opening',
+                actions: ['{{[OUTPUT]}} response'],
+            });
+            expect(fallbackChat.body.map(m => m.name)).toEqual(expected);
+        }
 
         const risu = parseCharacterJsonImport('User', 'Alice', {
             type: 'risuChat',
