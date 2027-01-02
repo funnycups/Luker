@@ -91,6 +91,7 @@ import { getRegexedString, regex_placement } from './extensions/regex/engine.js'
 import { findGroupMemberId, groups, is_group_generating, openGroupById, regenerateGroup, saveGroupChat, selected_group, getGroupMembers } from './group-chats.js';
 import { chat_completion_sources, isCustomConnectionTransition, oai_settings, promptManager, getAdditionalParameters, setAdditionalParameters } from './openai.js';
 import { CHAT_SOURCE_API_URL_FIELDS, CHAT_SOURCE_MODEL_CONTROL_IDS } from './lib/connection-field-registry.js';
+import { trimToTokenLimit } from './lib/trim-tokens.js';
 import { user_avatar } from './personas.js';
 import { addEphemeralStoppingString, chat_styles, context_presets, flushEphemeralStoppingStrings, playMessageSound, power_user } from './power-user.js';
 import { SERVER_INPUTS, textgen_types, textgenerationwebui_settings } from './textgen-settings.js';
@@ -4227,19 +4228,13 @@ async function trimTokensCallback(arg, value) {
     console.debug('Requesting tokenization for /trimtokens command', tokenizerName);
 
     try {
-        const textTokens = getTextTokens(tokenizerId, value);
-
-        if (!Array.isArray(textTokens) || !textTokens.length) {
-            console.warn('WARN: No tokens returned for /trimtokens command, falling back to estimation');
-            const percentage = limit / tokenCount;
-            const trimIndex = Math.floor(value.length * percentage);
-            const trimmedText = direction === 'start' ? value.substring(trimIndex) : value.substring(0, value.length - trimIndex);
-            return trimmedText;
-        }
-
-        const sliceTokens = direction === 'start' ? textTokens.slice(0, limit) : textTokens.slice(-limit);
-        const { text } = decodeTextTokens(tokenizerId, sliceTokens);
-        return text;
+        return trimToTokenLimit(value, {
+            limit,
+            tokenCount,
+            direction,
+            encode: text => getTextTokens(tokenizerId, text),
+            decode: tokens => decodeTextTokens(tokenizerId, tokens),
+        });
     } catch (error) {
         console.warn('WARN: Tokenization failed for /trimtokens command, returning original', error);
         return value;
