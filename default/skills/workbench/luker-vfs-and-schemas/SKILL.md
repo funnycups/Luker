@@ -12,7 +12,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 | Path | Mode | Backing Resource |
 |---|---|---|
 | `/env.json` | RO | Active session pointers (`characterAvatar`, `groupId`, `chatId`, `presetRef`), `main_api`, enabled extensions, storage engine, browser tab status |
-| `/character/catalog.json` | RO | Compact index of all characters (`avatar`, `name`, `tags`, `creator`, `character_version`) |
+| `/character/catalog.json` | RO | Compact index of all characters (`avatar`, `name`, `tags`, `creator`, `version`, `date_added`) |
 | `/character/current` | Symlink | Points to `/character/by-avatar/<avatar>` when a solo character is open |
 | `/character/by-avatar/<avatar\|new>/card.json` | RW | Full hydrated V2 character card (`name`, `description`, `data.*`, `data.extensions.*`); writing `new/card.json` or a nonexistent `<stem>.png/card.json` creates a character; `mv` renames atomically; `rm -r` deletes via Trash-backed Undo |
 | `/character/by-avatar/<avatar>/avatar.png` | RW (bin) | Character PNG avatar image; writing any supported image replaces the portrait while preserving embedded V2 card JSON |
