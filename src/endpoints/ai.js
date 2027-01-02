@@ -210,8 +210,9 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, attachments, callId, command, cwd } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, callId, command, cwd, spill } = req.body || {};
             const source = sourceFromRequest(req);
+            const resolvedSpill = typeof spill === 'boolean' ? spill : source !== 'cli';
             const result = await aiService.execBash(owner, {
                 sessionId,
                 turnId,
@@ -221,6 +222,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 callId,
                 command,
                 cwd,
+                spill: resolvedSpill,
                 signal,
             });
             res.json(result);

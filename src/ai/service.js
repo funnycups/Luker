@@ -940,9 +940,9 @@ export function createAiService({
         return result;
     }
 
-    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, callId, command, cwd = '/', signal = null, executionLimits = null } = {}) {
+    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, source = '', attachments = undefined, callId, command, cwd = '/', signal = null, executionLimits = null, spill = true } = {}) {
         return await withVfsSession(owner, { sessionId, turnId, tabId, source, attachments, signal }, async (vfs, scratchFs) => {
-            return await executeVfsBash({ vfs, scratchFs, command, cwd, callId, signal, executionLimits });
+            return await executeVfsBash({ vfs, scratchFs, command, cwd, callId, signal, executionLimits, spill });
         });
     }
 

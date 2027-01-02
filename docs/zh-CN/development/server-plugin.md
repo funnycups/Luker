@@ -386,7 +386,7 @@ export async function init(router, context) {
 - `context.ai`：
   - 冻结的服务端 AI 虚拟文件系统（`LukerVfs`）、轮次变更账本、三路 `diff3` 无损撤销与 WebSocket 浏览器页面桥接门面。所有方法首参均接收 `PluginUserOwner` 并遵守 `syncGate` 与 `isReadOnly()` 护栏：
     - 轮次生命周期与撤销：`beginTurn(owner, { sessionId?, turnId?, tabId?, source? })`、`listTurns(owner)`（返回轮次元数据、来源、撤销状态与轻量变更摘要）、`getTurnSummary(owner, { turnId })`、`finalizeTurn(owner, { sessionId?, turnId })`（合并本轮净变更、服务端持久化快照并返回行级差异）以及 `revertTurn(owner, { turnId, resourceIds?, tabId? })`（执行三路合并无损撤销、更新撤销状态并向浏览器广播实时刷新）。未传 `turnId` 的持久化虚拟文件系统写入会自动创建并提交单步轮次记录。
-    - 沙箱 VFS 命令与文件操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, signal? })` 在隔离的 `just-bash` 沙箱中面向挂载的 Luker 虚拟路径执行命令，`readFile`、`editFile`、`writeFile`、`statFile`、`listDir`、`moveFile`、`mkdir`、`removeFile`、`readBinary` 与 `writeBinary` 覆盖文本/二进制读写及目录原语，`deleteSession(owner, { sessionId })` 释放指定会话的临时 `/scratch` 工作区。
+    - 沙箱 VFS 命令与文件操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, spill?, signal? })` 在隔离的 `just-bash` 沙箱中面向挂载的 Luker 虚拟路径执行命令，`readFile`、`editFile`、`writeFile`、`statFile`、`listDir`、`moveFile`、`mkdir`、`removeFile`、`readBinary` 与 `writeBinary` 覆盖文本/二进制读写及目录原语，`deleteSession(owner, { sessionId })` 释放指定会话的临时 `/scratch` 工作区。
     - 浏览器实时页面桥接：`requestPageAction(owner, { sessionId?, tabId?, action, params?, signal? })` 将页面 RPC 动作（`app_snapshot`、`app_interact`、`app_capture`、`app_evaluate`、`prompt_simulate`、`regex_test` 等）转发至在线浏览器标签页；`getActivePageContext(owner, { tabId? }?)` 返回标签页当前激活的角色、群组、聊天与预设指针，无在线标签页时返回 `null`。
 
 ### TypeScript 与 JSDoc 类型声明

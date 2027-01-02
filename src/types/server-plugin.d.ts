@@ -2959,6 +2959,7 @@ export interface ServerPluginAiApi {
             callId?: string;
             command: string;
             cwd?: string;
+            spill?: boolean;
             signal?: AbortSignal | null;
         },
     ): Promise<{
