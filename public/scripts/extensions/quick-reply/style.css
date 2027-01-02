@@ -130,7 +130,7 @@
 }
 #qr--bar > .qr--buttons .qr--button:hover,
 #qr--popout > .qr--body > .qr--buttons .qr--button:hover {
-  background-color: #4d4d4d;
+  background-color: var(--luker-surface-hover, color-mix(in srgb, var(--SmartThemeBodyColor) 14%, transparent));
 }
 #qr--bar > .qr--buttons .qr--button .qr--hidden,
 #qr--popout > .qr--body > .qr--buttons .qr--button .qr--hidden {
@@ -630,7 +630,7 @@
   flex-wrap: wrap;
   flex-direction: row;
   column-gap: 1em;
-  color: var(--grey70);
+  color: var(--SmartThemeEmColor);
   font-size: smaller;
   align-items: baseline;
 }
@@ -877,7 +877,7 @@
   text-align: left;
   font-size: smaller;
   font-family: var(--monoFontFamily);
-  color: white;
+  color: var(--SmartThemeBodyColor);
   padding: 0.5em 0;
   overflow: auto;
   min-width: 100%;
@@ -896,7 +896,7 @@
   grid-column: 1 / 4;
   font-weight: bold;
   font-family: var(--mainFontFamily);
-  background-color: var(--black50a);
+  background-color: var(--luker-surface-hover, color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent));
   padding: 0.25em;
   margin-top: 0.5em;
 }

@@ -393,6 +393,10 @@ export function ensureDialogStyles(doc = globalThis.document) {
     return link;
 }
 
+export function resolveSurfaceTheme(host, explicitTheme = '') {
+    return resolveDialogSurface(host, explicitTheme).resolvedTheme;
+}
+
 function resolveDialogSurface(host, explicitTheme = '') {
     const doc = host?.ownerDocument || globalThis.document;
     const hasSurfaceAncestor = host instanceof Element && Boolean(host.closest(SURFACE_SELECTOR));
@@ -405,7 +409,12 @@ function resolveDialogSurface(host, explicitTheme = '') {
     if (explicitTheme === 'light' || explicitTheme === 'dark') {
         return { hasSurfaceAncestor: false, resolvedTheme: explicitTheme };
     }
-    const openSurface = doc?.querySelector?.('.wbench[data-theme], .olens[data-theme], .mlens[data-theme], .rpdock[data-theme]');
+    const openSurface = doc?.querySelector?.(
+        '.wbench[data-theme]:not([hidden]):not([data-state="closed"]), '
+        + '.olens[data-theme]:not([hidden]):not([data-state="closed"]), '
+        + '.mlens[data-theme]:not([hidden]):not([data-state="closed"]), '
+        + '.rpdock[data-theme]:not([hidden]):not([data-state="closed"])',
+    );
     const surfaceTheme = openSurface?.dataset?.theme;
     if (surfaceTheme === 'light' || surfaceTheme === 'dark') {
         return { hasSurfaceAncestor: false, resolvedTheme: surfaceTheme };

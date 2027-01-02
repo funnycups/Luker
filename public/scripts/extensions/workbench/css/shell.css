@@ -15,7 +15,7 @@
 /* Luker themes style bare elements (code = light text on dark, small = 70%
  * opacity, select options = dark list). Reset them so light mode reads. */
 .wbench code, .wbench kbd, .wbench small, .wbench mark, .wbench b, .wbench strong, .wbench em, .wbench q, .wbench a { color: inherit; opacity: 1; }
-.wbench code { border: 0; line-height: inherit; white-space: pre-wrap; }
+.wbench code { background: none; border: 0; line-height: inherit; white-space: pre-wrap; }
 .wbench select option { background: var(--wb-surface); color: var(--wb-text); }
 .wbench textarea { max-height: none; font-size: inherit; }
 .wbench select { margin-bottom: 0; }

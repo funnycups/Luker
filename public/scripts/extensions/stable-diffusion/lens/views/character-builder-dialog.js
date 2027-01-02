@@ -5,6 +5,7 @@ import { destroyLukerSelectsIn } from '../../../../lens-shared/select.js';
 import {
     button,
     formField,
+    resolveSurfaceTheme,
     sectionTitle,
     selectInput,
 } from '../../../../lens-shared/ui.js';
@@ -131,9 +132,13 @@ export async function openCharacterBuilderDialog({ app, initialProfile = null, o
 
     const previewCache = new Map();
 
+    const dialogTheme = resolveSurfaceTheme(null);
     const root = h('div', {
         class: 'lw-surface sdlens-builder-dialog',
-        dataset: { sdRole: 'character-builder-dialog' },
+        dataset: {
+            sdRole: 'character-builder-dialog',
+            ...(dialogTheme ? { theme: dialogTheme } : {}),
+        },
     });
     const headerEl = h('header', { class: 'sdlens-builder-header' });
     const bodyEl = h('div', { class: 'sdlens-builder-split' });

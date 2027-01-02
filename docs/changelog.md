@@ -25,6 +25,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added prebuilt native core packages for Android Termux on arm64, arm, and x64.
 
+### Themes
+
+- Adapted global controls, regex highlighting, hover states, and extension panels to light themes, and fixed theme resolution for standalone dialogs and the built-in preset viewer.
+
 </details>
 
 ## v2.11.0-rc.3 (2027-01-01)

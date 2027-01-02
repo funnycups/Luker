@@ -24,7 +24,7 @@
 .lw-att-btn:hover:not(:disabled) {
     color: var(--lw-text, var(--SmartThemeBodyColor, #ffffff));
     border-color: var(--lw-accent, #3fd0b4);
-    background: var(--lw-hover, rgba(255, 255, 255, 0.08));
+    background: var(--lw-hover, color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 10%, transparent));
 }
 
 .lw-att-btn:disabled {
@@ -183,7 +183,7 @@
     padding: 6px 10px;
     border: 1px solid var(--lw-border-strong, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2)));
     border-radius: var(--lw-r-sm, 6px);
-    background: var(--lw-surface-2, rgba(0, 0, 0, 0.22));
+    background: var(--lw-surface-2, color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 6%, var(--SmartThemeBlurTintColor, #1c1d22)));
     color: var(--lw-text, var(--SmartThemeBodyColor, #e5e7eb));
     text-decoration: none;
     transition: border-color var(--lw-dur, 160ms) var(--lw-ease, ease),
@@ -192,7 +192,7 @@
 
 .lw-att-msg-file:hover {
     border-color: var(--lw-accent, #3fd0b4);
-    background: var(--lw-hover, rgba(255, 255, 255, 0.08));
+    background: var(--lw-hover, color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 10%, transparent));
 }
 
 .lw-att-lightbox {

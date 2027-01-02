@@ -197,12 +197,20 @@ body.card-app-studio-active #sheld {
     background: color-mix(in oklab, var(--SmartThemeBodyColor) 8%, transparent);
     border: 1px solid color-mix(in oklab, var(--SmartThemeBodyColor) 12%, transparent);
     border-radius: 6px; padding: 8px 10px; margin: 6px 0; overflow-x: auto;
+    color: var(--SmartThemeBodyColor);
 }
 .card-app-studio-chat-msg code {
     background: color-mix(in oklab, var(--SmartThemeBodyColor) 10%, transparent);
+    color: var(--SmartThemeBodyColor);
+    border: 0;
     padding: 1px 4px; border-radius: 3px; font-size: 12px;
 }
-.card-app-studio-chat-msg pre code { background: none; padding: 0; }
+.card-app-studio-chat-msg pre code {
+    background: none;
+    color: inherit;
+    border: 0;
+    padding: 0;
+}
 /* Panel header gap for multiple buttons */
 .card-app-studio-panel-header { gap: 8px; }
 /* Smooth transitions */
@@ -415,6 +423,8 @@ body.card-app-studio-active #sheld { transition: margin 0.3s ease; }
 }
 .card-app-studio-diff-preview .diff-badge.add { background: color-mix(in oklab, #22c55e 22%, transparent); color: #86efac; }
 .card-app-studio-diff-preview .diff-badge.mod { background: color-mix(in oklab, #f59e0b 22%, transparent); color: #fcd34d; }
+html[data-theme-luminance="light"] .card-app-studio-diff-preview .diff-badge.add { color: #15803d; }
+html[data-theme-luminance="light"] .card-app-studio-diff-preview .diff-badge.mod { color: #b45309; }
 .card-app-studio-diff-preview .diff-table {
     width: 100%; border-collapse: collapse;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -434,6 +444,8 @@ body.card-app-studio-active #sheld { transition: margin 0.3s ease; }
 .card-app-studio-diff-preview .diff-row.diff-add .diff-marker { color: #4ade80; }
 .card-app-studio-diff-preview .diff-row.diff-del { background: color-mix(in oklab, #ef4444 12%, transparent); }
 .card-app-studio-diff-preview .diff-row.diff-del .diff-marker { color: #f87171; }
+html[data-theme-luminance="light"] .card-app-studio-diff-preview .diff-row.diff-add .diff-marker { color: #15803d; }
+html[data-theme-luminance="light"] .card-app-studio-diff-preview .diff-row.diff-del .diff-marker { color: #b91c1c; }
 .card-app-studio-diff-preview .diff-row.diff-eq { opacity: 0.55; }
 .card-app-studio-diff-preview .diff-row.diff-more td { text-align: center; padding: 6px; opacity: 0.6; font-style: italic; }
 .card-app-studio-approval-actions {
@@ -494,6 +506,10 @@ body.card-app-studio-active #sheld { transition: margin 0.3s ease; }
 .card-app-studio-btn.danger {
     color: #f87171;
     border-color: color-mix(in oklab, #ef4444 45%, transparent);
+}
+html[data-theme-luminance="light"] .card-app-studio-btn.danger {
+    color: #b91c1c;
+    border-color: color-mix(in oklab, #dc2626 45%, transparent);
 }
 .card-app-studio-sessions-list {
     flex: 1;

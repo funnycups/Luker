@@ -4,11 +4,22 @@
     --panel-bg: var(--SmartThemeBlurTintColor, rgba(20, 22, 30, 0.96));
     --panel-fg: var(--SmartThemeBodyColor, #e8e8ee);
     --panel-accent: var(--SmartThemeQuoteColor, #5aa3ff);
+    --panel-border: color-mix(in srgb, var(--panel-fg) 14%, transparent);
+    --panel-border-subtle: color-mix(in srgb, var(--panel-fg) 10%, transparent);
+    --panel-tint: color-mix(in srgb, var(--panel-fg) 7%, transparent);
+    --panel-tint-hover: color-mix(in srgb, var(--panel-fg) 13%, transparent);
+    --panel-handle: color-mix(in srgb, var(--panel-fg) 28%, transparent);
     --panel-danger: #e0506a;
     --panel-warn: #d6a14d;
     --panel-running: #4dd6a1;
     font-family: var(--mainFontFamily, system-ui, sans-serif);
     color: var(--panel-fg);
+}
+
+html[data-theme-luminance="light"] .luker-run-panel {
+    --panel-danger: #c63d2d;
+    --panel-warn: #b45309;
+    --panel-running: #15803d;
 }
 
 .luker-run-panel[data-state="closed"] {
@@ -53,7 +64,7 @@
     width: clamp(255px, calc((100vw - var(--sheldWidth)) / 2 - 1px), 420px);
     width: clamp(255px, calc((100dvw - var(--sheldWidth)) / 2 - 1px), 420px);
     height: 100dvh;
-    border-left: 1px solid rgba(255,255,255,0.08);
+    border-left: 1px solid var(--panel-border);
 }
 
 /* Drawer layout: bottom sheet over a backdrop. */
@@ -77,7 +88,7 @@
     max-height: 70dvh;
     border-top-left-radius: 18px;
     border-top-right-radius: 18px;
-    border-top: 1px solid rgba(255,255,255,0.08);
+    border-top: 1px solid var(--panel-border);
 }
 .luker-run-panel[data-layout="drawer"] .panel-shell::before {
     content: '';
@@ -85,13 +96,13 @@
     width: 40px;
     height: 4px;
     margin: 8px auto 4px;
-    background: rgba(255,255,255,0.25);
+    background: var(--panel-handle);
     border-radius: 4px;
 }
 
 .luker-run-panel .panel-header {
     padding: 10px 12px;
-    border-bottom: 1px solid rgba(255,255,255,0.06);
+    border-bottom: 1px solid var(--panel-border-subtle);
     flex-shrink: 0;
 }
 
@@ -105,7 +116,7 @@
 .luker-run-panel .mode-badge {
     padding: 2px 6px;
     border-radius: 4px;
-    background: rgba(255,255,255,0.08);
+    background: var(--panel-tint);
     text-transform: uppercase;
     font-size: 10px;
     letter-spacing: 0.5px;
@@ -126,8 +137,8 @@
     justify-content: flex-end;
 }
 .luker-run-panel .panel-actions button {
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.1);
+    background: var(--panel-tint);
+    border: 1px solid var(--panel-border);
     color: var(--panel-fg);
     border-radius: 4px;
     padding: 4px 8px;
@@ -135,7 +146,7 @@
     cursor: pointer;
 }
 .luker-run-panel .panel-actions button:hover {
-    background: rgba(255,255,255,0.12);
+    background: var(--panel-tint-hover);
 }
 
 .luker-run-panel .panel-summary {
@@ -160,7 +171,7 @@
 
 .luker-run-panel .round {
     margin-bottom: 8px;
-    border: 1px solid rgba(255,255,255,0.08);
+    border: 1px solid var(--panel-border);
     border-radius: 6px;
 }
 
@@ -197,7 +208,7 @@
 
 .luker-run-panel .section {
     margin: 4px 8px;
-    border-left: 2px solid rgba(255,255,255,0.06);
+    border-left: 2px solid var(--panel-border-subtle);
     padding-left: 6px;
 }
 
