@@ -4448,7 +4448,9 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
         // diff against a snapshot that already matches BE (no ops to send)
         // instead of producing a phantom duplicate via the BE content-dedup
         // path. See commit 6c99b32d0 (HAR analysis) for the race details.
-        const appended = await appendChatMessages([message]);
+        const appended = chat[chat_id] === message
+            ? await appendChatMessages([message], 0, { atIndex: chat_id })
+            : false;
         if (!appended) {
             await saveChatConditional();
         }

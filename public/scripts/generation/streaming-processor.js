@@ -678,7 +678,7 @@ export function createStreamingProcessorClass(host) {
             } else if (canUseIncrementalAppend) {
                 const appended = await host.appendChatMessages([chat[this.messageId]], 0, {
                     ...ackSaveOptions,
-                    streamingMessageIndex: this.messageId,
+                    atIndex: this.messageId,
                 });
                 if (!appended && !this.isStaleEpoch()) {
                     await host.saveChatConditional(ackSaveOptions);

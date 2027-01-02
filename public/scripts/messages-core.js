@@ -89,7 +89,13 @@ export function createMessagesApi({
             }
         }
 
-        const appended = await appendChatMessages(messageList);
+        const isContiguousTailAppend = indices.length === messageList.length
+            && indices[0] >= 0
+            && indices[0] + messageList.length === chat.length
+            && indices.every((idx, offset) => idx === indices[0] + offset && chat[idx] === messageList[offset]);
+        const appended = isContiguousTailAppend
+            ? await appendChatMessages(messageList, 0, { atIndex: indices[0] })
+            : false;
         if (!appended) {
             await saveChatConditional();
         }
