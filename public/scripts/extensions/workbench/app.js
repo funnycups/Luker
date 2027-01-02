@@ -634,6 +634,7 @@ export function mountWorkbench({
                         changes: res.changes,
                     },
                 });
+                await history.flush?.();
             }
             computeSuggestions();
             paintRail();
@@ -667,6 +668,7 @@ export function mountWorkbench({
                         changes: res.changes,
                     },
                 });
+                await history.flush?.();
             }
             computeSuggestions();
             paintRail();
