@@ -568,27 +568,13 @@ async function updateWithIsomorphic(extensionPath, { ensureStagedWorkPath, commi
     };
 }
 
-async function forceUpdateWithIsomorphic(extensionPath) {
-    const rawRemoteUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
-    if (!rawRemoteUrl) {
-        throw createGitUpdateConflictError('Cannot determine extension remote URL.');
-    }
-    const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
-
-    const currentBranch = String(await isomorphicGit.currentBranch({
-        fs,
-        dir: extensionPath,
-        fullname: false,
-    }).catch(() => '') || '').trim();
-
-    fs.rmSync(extensionPath, { recursive: true, force: true });
-
+async function forceUpdateWithIsomorphic(targetPath, { remoteUrl, currentBranch }) {
     let resolvedCloneUrl = '';
     let usedBranch = currentBranch;
     try {
         resolvedCloneUrl = await cloneWithIsomorphicRetry({
             url: remoteUrl,
-            extensionPath,
+            extensionPath: targetPath,
             branch: usedBranch || undefined,
         });
     } catch (error) {
@@ -598,14 +584,14 @@ async function forceUpdateWithIsomorphic(extensionPath) {
         usedBranch = '';
         resolvedCloneUrl = await cloneWithIsomorphicRetry({
             url: remoteUrl,
-            extensionPath,
+            extensionPath: targetPath,
             branch: undefined,
         });
     }
 
     const currentCommitHash = await isomorphicGit.resolveRef({
         fs,
-        dir: extensionPath,
+        dir: targetPath,
         ref: 'HEAD',
     }).catch(() => '');
 
@@ -1035,8 +1021,24 @@ router.post('/update', async (request, response, next) => {
         };
 
         if (forceUpdate) {
-            const targetPath = await ensureStagedWorkPath();
-            const result = await forceUpdateWithIsomorphic(targetPath);
+            const { rawRemoteUrl, currentBranch } = await accessLive(async () => {
+                const originUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
+                const branch = String(await isomorphicGit.currentBranch({
+                    fs,
+                    dir: extensionPath,
+                    fullname: false,
+                }).catch(() => '') || '').trim();
+                fingerprint = await fingerprintDirectory(extensionPath);
+                return { rawRemoteUrl: originUrl, currentBranch: branch };
+            }, { dirty: false });
+            if (!rawRemoteUrl) {
+                throw createGitUpdateConflictError('Cannot determine extension remote URL.');
+            }
+            const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
+            stagedWorkPath = await makeStagingPath(extensionPath, 'extension');
+            await fs.promises.rmdir(stagedWorkPath);
+            workPath = stagedWorkPath;
+            const result = await forceUpdateWithIsomorphic(workPath, { remoteUrl, currentBranch });
             await commit({ dirty: true });
             const shortCommitHash = result.currentCommitHash ? result.currentCommitHash.slice(0, 7) : '';
             console.info(`Extension has been force-updated with isomorphic-git at ${extensionPath}`);
