@@ -118,8 +118,11 @@ async function runSlashViaSendButton(page, pipeline, { expectsReply = false, tim
         await replyPromise;
     } else {
         await page.locator('#send_but').click();
-        // Wait for the send button to come back (slash chain finished).
-        await page.waitForTimeout(400);
+        await expect(textarea).toHaveValue('', { timeout: timeoutMs });
+        await page.waitForFunction(() => {
+            const formSheld = document.getElementById('form_sheld');
+            return Boolean(formSheld) && !formSheld.classList.contains('isExecutingCommandsFromChatInput');
+        }, undefined, { timeout: timeoutMs });
     }
 }
 

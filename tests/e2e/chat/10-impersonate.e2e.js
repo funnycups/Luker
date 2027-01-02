@@ -250,10 +250,10 @@ test.describe('#10 — Tool-Based Impersonate & Multi-Draft Picker', () => {
         });
         await page.locator('#send_textarea').fill('/impersonate Ask about the storm lantern oil.');
         await page.locator('#send_but').click();
-        await page.waitForFunction(() => {
-            const ta = document.querySelector('#send_textarea');
-            return ta && ta.value.includes('storm lantern');
-        }, { timeout: 60_000 });
+        await expect(page.locator('#send_textarea')).toHaveValue(
+            'How much oil is left in the storm lantern before midnight?',
+            { timeout: 60_000 },
+        );
         await expect(page.locator('#chat .mes')).toHaveCount(countAfterSend);
 
         const slashChatReq = mock.requests.slice(requestsBeforeSlash).find(r => /chat\/completions/.test(r.url));
