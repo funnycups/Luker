@@ -33,6 +33,8 @@ export function createSdGenerationTracker({
 }) {
     /** @type {WeakMap<AbortController, () => void>} */
     const controllerActivityLeases = new WeakMap();
+    /** @type {WeakMap<HTMLElement, AbortController>} */
+    const buttonAbortControllers = new WeakMap();
     /** @type {Array<() => void>} */
     const untrackedActivityLeases = [];
 
@@ -448,6 +450,20 @@ export function createSdGenerationTracker({
         return result;
     }
 
+    /**
+     * Gets the abort controller for the next or the running generation of a message button.
+     * @param {HTMLElement} button Message button
+     * @returns {AbortController} Abort controller that is not aborted yet
+     */
+    function getButtonAbortController(button) {
+        let controller = buttonAbortControllers.get(button);
+        if (!controller || controller.signal.aborted) {
+            controller = new AbortController();
+            buttonAbortControllers.set(button, controller);
+        }
+        return controller;
+    }
+
     return {
         syncGenerationTrackingState,
         acquireGenerationActivityLease,
@@ -460,5 +476,6 @@ export function createSdGenerationTracker({
         generateBridgeImage,
         generateServiceImage,
         generateMediaSwipe,
+        getButtonAbortController,
     };
 }
