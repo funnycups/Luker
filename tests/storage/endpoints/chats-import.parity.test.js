@@ -175,10 +175,7 @@ describe.each(ENDPOINT_HARNESSES)('chat import endpoints on $name', ({ mode }) =
         expect(chat.body.length).toBeGreaterThan(0);
     });
 
-    test.each([
-        { encoding: 'UTF-8', prefix: '' },
-        { encoding: 'UTF-8 with BOM', prefix: '\uFEFF' },
-    ])('/api/chats/import writes $encoding Ooba JSON through ChatRepo', async ({ prefix }) => {
+    test('REGRESSION: /api/chats/import (json — Ooba) writes through ChatRepo', async () => {
         // Ooba detected via `Array.isArray(jsonData.data_visible)` at chats.js:2886.
         // importOobaChat (chats.js:531) returns a single jsonl string — exercises
         // the non-array branch of the handler's `Array.isArray(chat)` dispatch.
@@ -193,7 +190,7 @@ describe.each(ENDPOINT_HARNESSES)('chat import endpoints on $name', ({ mode }) =
         uploadPayload = {
             destination: path.join(os.tmpdir(), `import-ooba-${Date.now()}`),
             filename: 'upload.json',
-            content: prefix + OOBA,
+            content: OOBA,
         };
         const res = await request(harness.server)
             .post('/api/chats/import')

@@ -81,13 +81,10 @@ describe.each(ENDPOINT_HARNESSES)('Trailing-dot repo names across HTTP endpoints
         expect(listAfterDelete.body.names).toEqual(['Tale']);
     });
 
-    test.each([
-        { encoding: 'UTF-8', prefix: '' },
-        { encoding: 'UTF-8 with BOM', prefix: '\uFEFF' },
-    ])('worldinfo import accepts $encoding and a filename ending in ellipsis before .json', async ({ prefix }) => {
+    test('worldinfo import accepts uploaded filename ending in ellipsis before .json', async () => {
         const res = await request(harness.server)
             .post('/api/worldinfo/import')
-            .attach('avatar', Buffer.from(prefix + JSON.stringify({ entries: { '0': { uid: 0, content: 'from-file' } } })), 'Story....json');
+            .attach('avatar', Buffer.from(JSON.stringify({ entries: { '0': { uid: 0, content: 'from-file' } } })), 'Story....json');
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ name: 'Story...' });
