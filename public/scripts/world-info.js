@@ -10695,16 +10695,38 @@ function convertNovelLorebook(inputObj) {
 export function convertCharacterBook(characterBook) {
     const result = { entries: {} };
 
-    // Card entry ids are optional and not necessarily unique. An entry without
-    // its own id gets a free one that no other entry of the card uses.
-    const cardIds = new Set(characterBook.entries.map(entry => String(entry.id)));
+    const parseValidUid = (id) => {
+        if (typeof id === 'number') {
+            return Number.isSafeInteger(id) && id >= 0 ? id : null;
+        }
+        if (typeof id === 'string') {
+            const trimmed = id.trim();
+            if (/^\d+$/.test(trimmed)) {
+                const parsed = Number(trimmed);
+                return Number.isSafeInteger(parsed) ? parsed : null;
+            }
+        }
+        return null;
+    };
+
+    // Card entry ids are optional and not necessarily unique. Reserve every
+    // valid id declared on the card so missing or duplicate entries get free
+    // non-negative integer uids without colliding with later entries.
+    const parsedIds = characterBook.entries.map(entry => parseValidUid(entry.id));
+    const reservedUids = new Set(parsedIds.filter(id => id !== null));
+    const assignedUids = new Set();
+    let nextFreeUid = 0;
 
     characterBook.entries.forEach((entry, index) => {
-        let entryUid = entry.id;
-        if (entryUid === undefined || entryUid === null || entryUid in result.entries) {
-            entryUid = index;
-            while (cardIds.has(String(entryUid)) || entryUid in result.entries) entryUid++;
+        let entryUid = parsedIds[index];
+        if (entryUid === null || assignedUids.has(entryUid)) {
+            while (reservedUids.has(nextFreeUid)) {
+                nextFreeUid++;
+            }
+            entryUid = nextFreeUid++;
+            reservedUids.add(entryUid);
         }
+        assignedUids.add(entryUid);
 
         result.entries[entryUid] = {
             ...newWorldInfoEntryTemplate,
