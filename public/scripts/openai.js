@@ -8442,8 +8442,16 @@ async function onLogitBiasPresetImportFileChange(e) {
     }
 
     const name = file.name.replace(/\.[^/.]+$/, '');
-    const importedFile = await parseJsonFile(file);
-    e.target.value = '';
+    let importedFile;
+    try {
+        importedFile = await parseJsonFile(file);
+    } catch (error) {
+        console.error('Failed to parse logit bias preset file:', error);
+        toastr.error(t`Invalid JSON format`);
+        return;
+    } finally {
+        e.target.value = '';
+    }
 
     if (name in oai_settings.bias_presets) {
         toastr.error(t`Preset name should be unique.`);
