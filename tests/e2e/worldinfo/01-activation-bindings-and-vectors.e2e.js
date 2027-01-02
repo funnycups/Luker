@@ -134,6 +134,14 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
             vectorized: true,
             order: 140,
         },
+        {
+            key: ['almanac'],
+            keysecondary: [],
+            comment: 'sticky-by-command',
+            content: 'STICKY_LORE: The almanac of Bryn lists every wreck since the great surge, with the names of the drowned.',
+            sticky: 10,
+            order: 150,
+        },
     ];
 
     let scope;
@@ -191,7 +199,7 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
 
         await openBookInEditorViaSelect(page, 'activation-strategies-book');
         const editorEntryCount = page.locator('#world_popup_entries_list .world_entry');
-        await expect(editorEntryCount, 'expected the editor to render all 5 strategy entries on open').toHaveCount(5);
+        await expect(editorEntryCount, 'expected the editor to render all strategy entries on open').toHaveCount(STRATEGY_ENTRIES.length);
 
         const bodyA = await sendAndCaptureBody(page, mock, 'I came up the cliff path before the wind shifted.');
         expect(bodyA, 'constant entry should always appear').toContain('CONSTANT_LORE');
@@ -241,6 +249,24 @@ test.describe.serial('#25 — Activation strategies all inject correctly', () =>
 
         const body = await sendAndCaptureBody(page, mock, 'The kelp on the south reef looked thinner today than last week.');
         expect(body, 'vectorized entry should still inject via keyword path when its primary key is matched').toContain('VECTOR_LORE');
+    });
+
+    test('/wi-set-timed-effect switches an entry on and off for the next message', async ({ page }) => {
+        const runCommand = async (command, expectedToast) => {
+            await page.locator('#send_textarea').fill(command);
+            await page.locator('#send_but').click();
+            await expect(page.locator('#toast-container').getByText(expectedToast)).toBeVisible();
+        };
+
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Ash Strategies');
+        // Spaces around a book name are accepted, but the effect belongs to the real name
+        await runCommand('/wi-set-timed-effect file="activation-strategies-book " uid=5 effect=sticky on', 'is now active');
+        await runCommand('/wi-get-timed-effect file="activation-strategies-book " effect=sticky 5 | /echo Sticky: {{pipe}}', 'Sticky: true');
+        expect(await sendAndCaptureBody(page, mock, 'The wind has turned.')).toContain('STICKY_LORE');
+
+        await runCommand('/wi-set-timed-effect file=activation-strategies-book uid=5 effect=sticky off', 'is now inactive');
+        expect(await sendAndCaptureBody(page, mock, 'The rain has stopped.')).not.toContain('STICKY_LORE');
     });
 });
 

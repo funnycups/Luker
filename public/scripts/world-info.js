@@ -1578,6 +1578,19 @@ function registerWorldInfoSlashCommands() {
     }
 
     /**
+     * Finds an entry and prepares it like a generation scan does. The scan looks up timed effects by the hash of the prepared entry.
+     * @param {string} file Name of the book as passed to the command
+     * @param {string|number} uid UID of the entry
+     * @returns {Promise<WIScanEntry|undefined>} The prepared entry, if it exists
+     */
+    async function findPreparedEntry(file, uid) {
+        const name = resolveWorldInfoName(file);
+        // The stored entries as the scan reads them. loadWorldInfo fills in missing fields, which changes the hash.
+        const books = await worldInfoPersistence.loadWorldInfoBatch([name], { clone: false });
+        return prepareWorldInfoEntriesFromBook(books.get(name), name).find(x => String(x.uid) === String(uid));
+    }
+
+    /**
      * Gets the name of the persona-bound lorebook.
      * @param {import('./slash-commands/SlashCommand.js').NamedArguments} args Named arguments
      * @param {string} _unnamedArg not used
@@ -1984,8 +1997,7 @@ function registerWorldInfoSlashCommands() {
             return '';
         }
 
-        /** @type {WIScanEntry} */
-        const entry = structuredClone(entries.find(x => String(x.uid) === String(uid)));
+        const entry = await findPreparedEntry(file, uid);
 
         if (!entry) {
             toastr.warning(t`Valid UID is required`);
@@ -1993,7 +2005,6 @@ function registerWorldInfoSlashCommands() {
             return '';
         }
 
-        entry.world = file; // Required by the timed effects manager
         const chat = getScanningChat();
         const timedEffects = new WorldInfoTimedEffects(chat, [entry]);
 
@@ -2033,8 +2044,7 @@ function registerWorldInfoSlashCommands() {
             return '';
         }
 
-        /** @type {WIScanEntry} */
-        const entry = structuredClone(entries.find(x => String(x.uid) === String(uid)));
+        const entry = await findPreparedEntry(file, uid);
 
         if (!entry) {
             toastr.warning(t`Valid UID is required`);
@@ -2042,7 +2052,6 @@ function registerWorldInfoSlashCommands() {
             return '';
         }
 
-        entry.world = file; // Required by the timed effects manager
         const chat = getScanningChat();
         const timedEffects = new WorldInfoTimedEffects(chat, [entry]);
 
