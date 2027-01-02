@@ -90,6 +90,7 @@ export const MOBILE_EXCLUDED_EXTERNAL_PACKAGES = Object.freeze([
  * (`android`), and pruned completely on `--jitless` targets (`ios`, `harmony`).
  */
 export const WASM_RUNTIME_EXTERNAL_PACKAGES = Object.freeze([
+    'just-bash',
     'sillytavern-transformers',
     'onnxruntime-web',
     'quickjs-wasi',
@@ -392,9 +393,13 @@ function createMobileServerBundlePlugin(repoRoot, target, acorn) {
     return {
         name: 'luker-mobile-server-bundle',
         setup(build) {
-            // Resolve `just-bash` to its prebuilt single-file CJS bundle so esbuild
-            // does not emit ~200 tiny per-command ESM chunk files.
-            if (fs.existsSync(justBashCjs)) {
+            // On jitless targets (`ios`, `harmony`), CPython WASM is unavailable
+            // and `just-bash` is bundled in; resolve to its prebuilt single-file
+            // CJS bundle so esbuild does not emit ~200 tiny per-command ESM chunk
+            // files. On JIT-capable targets (`android`), `just-bash` stays
+            // external so its ESM bundle can spawn `chunks/worker.js` and load
+            // `vendor/cpython-emscripten/`.
+            if (jitless && fs.existsSync(justBashCjs)) {
                 build.onResolve({ filter: /^just-bash$/ }, () => ({
                     path: justBashCjs,
                 }));

@@ -568,7 +568,10 @@ describe('stage-mobile-runtime', () => {
             expect(shouldPruneNodeModulesEntry('@funnycups/luker-native-linux-x64-gnu/index.cjs', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('foo/addon.node', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@esbuild/darwin-arm64/bin/esbuild', false, { target })).toBe(true);
-            expect(shouldPruneNodeModulesEntry('just-bash/vendor/cpython-emscripten/python.wasm', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('just-bash/dist/bin/just-bash.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('just-bash/dist/bundle/browser.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('run/dist/index.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('sql.js/dist/sql-wasm.wasm', false, { target })).toBe(true);
 
             // `webpack` and `@rollup/wasm-node` keep only package.json + LICENSE for version reads
             expect(shouldPruneNodeModulesEntry('webpack/package.json', false, { target })).toBe(false);
@@ -588,7 +591,9 @@ describe('stage-mobile-runtime', () => {
             expect(shouldPruneNodeModulesEntry('@agnai/web-tokenizers/lib/index.js', false, { target })).toBe(false);
         }
 
-        // Android keeps JIT/WASM packages (minus browser-only bundles)
+        // Android keeps JIT/WASM packages (minus browser-only bundles) including just-bash CPython WASM
+        expect(shouldPruneNodeModulesEntry('just-bash/vendor/cpython-emscripten/python.wasm', false, { target: 'android' })).toBe(false);
+        expect(shouldPruneNodeModulesEntry('just-bash/dist/bundle/chunks/worker.js', false, { target: 'android' })).toBe(false);
         expect(shouldPruneNodeModulesEntry('sillytavern-transformers/src/transformers.js', false, { target: 'android' })).toBe(false);
         expect(shouldPruneNodeModulesEntry('sillytavern-transformers/dist/ort-wasm.wasm', false, { target: 'android' })).toBe(false);
         expect(shouldPruneNodeModulesEntry('sillytavern-transformers/dist/transformers.min.js', false, { target: 'android' })).toBe(true);
@@ -597,6 +602,7 @@ describe('stage-mobile-runtime', () => {
 
         // Jitless targets (`ios`, `harmony`) prune WASM-only packages completely
         for (const target of ['ios', 'harmony']) {
+            expect(shouldPruneNodeModulesEntry('just-bash/vendor/cpython-emscripten/python.wasm', false, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('sillytavern-transformers', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('onnxruntime-web', true, { target })).toBe(true);
             expect(shouldPruneNodeModulesEntry('@jimp/wasm-webp', true, { target })).toBe(true);

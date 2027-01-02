@@ -225,6 +225,10 @@ const MOBILE_PRUNED_PACKAGES = new Set([
     '@esbuild',
     'node-gyp',
     'typescript',
+    'run',
+    'sql.js',
+    '@mongodb-js/zstd',
+    'node-liblzma',
 ]);
 
 const MOBILE_PACKAGE_JSON_ONLY_PACKAGES = new Set([
@@ -374,9 +378,16 @@ function shouldPruneMobileTargetEntry(segments, isDirectory, target) {
         }
     }
 
-    // Luker disables `just-bash` Python execution and never launches its CLI bin.
+    // Luker never launches the `just-bash` CLI bin or browser bundle, and only
+    // ships the CPython Emscripten WASM bundle on JIT-capable mobile targets.
     if (pkgKey === 'just-bash' && inner.length > 0) {
-        if (inner[0] === 'vendor' || (inner[0] === 'dist' && inner[1] === 'bin')) {
+        if (inner[0] === 'dist' && inner[1] === 'bin') {
+            return true;
+        }
+        if (inner[0] === 'vendor' && isJitlessTarget(target)) {
+            return true;
+        }
+        if (inner[0] === 'dist' && inner[1] === 'bundle' && !isDirectory && inner[2] === 'browser.js') {
             return true;
         }
     }
