@@ -864,20 +864,12 @@ router.post('/install', async (request, response, next) => {
             return response.status(409).send(`Directory already exists at ${extensionPath}`);
         }
 
-        // Per-user extensions are synced data: clone into a staging
-        // sibling without a write-gate slot, then swap the finished
-        // checkout into place under the gate. Global extensions are not synced.
-        const synced = !global;
-        let clonePath = extensionPath;
-        if (synced) {
-            stagedClonePath = await makeStagingPath(extensionPath, 'extension');
-            await fs.promises.rmdir(stagedClonePath);
-            clonePath = stagedClonePath;
-        } else {
-            if (fs.existsSync(extensionPath)) {
-                await fs.promises.rm(extensionPath, { recursive: true, force: true });
-            }
-        }
+        // Clone into a staging sibling without a write-gate slot, then swap the
+        // finished checkout into place, so that a failed clone keeps the version
+        // that is already installed.
+        stagedClonePath = await makeStagingPath(extensionPath, 'extension');
+        await fs.promises.rmdir(stagedClonePath);
+        const clonePath = stagedClonePath;
 
         const cloneOptions = { depth: 1 };
         if (branch) {
@@ -922,7 +914,10 @@ router.post('/install', async (request, response, next) => {
             throw manifestError;
         }
 
-        if (synced) {
+        // Only per-user extensions are synced data that needs the write gate.
+        if (global) {
+            await swapDirectoryInto(clonePath, extensionPath);
+        } else {
             const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
             await runGatedWrite(syncOwner, () => swapDirectoryInto(clonePath, extensionPath));
         }
@@ -996,21 +991,24 @@ router.post('/update', async (request, response, next) => {
             return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
         }
 
-        // Per-user extensions are synced data. Staging is created lazily only when
-        // an update or cache compaction actually mutates disk, then swapped back
-        // under the gate only if the live directory did not change meanwhile.
-        const synced = !global;
+        // Staging is created lazily only when an update or cache compaction
+        // actually mutates disk, then swapped back only if the live directory did
+        // not change meanwhile. A regular update of a global extension stays in
+        // place, because its folder may be a link or a mounted volume. Only
+        // per-user extensions are synced data that needs the write gate.
+        const updateInPlace = global && !forceUpdate;
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
+        const accessLive = global ? (task) => task() : (task, options) => runGatedWrite(syncOwner, task, options);
         let fingerprint = null;
         let workPath = extensionPath;
         const ensureStagedWorkPath = async () => {
-            if (!synced || stagedWorkPath) {
+            if (updateInPlace || stagedWorkPath) {
                 return workPath;
             }
             stagedWorkPath = await makeStagingPath(extensionPath, 'extension');
             await fs.promises.rmdir(stagedWorkPath);
             workPath = stagedWorkPath;
-            fingerprint = await runGatedWrite(syncOwner, async () => {
+            fingerprint = await accessLive(async () => {
                 await fs.promises.cp(extensionPath, workPath, { recursive: true, verbatimSymlinks: true });
                 return fingerprintDirectory(extensionPath);
             }, { dirty: false });
@@ -1020,8 +1018,8 @@ router.post('/update', async (request, response, next) => {
             if (hasSymbolicLinks(workPath)) {
                 throw new Error(`Symbolic links are not permitted in extension at ${extensionPath}`);
             }
-            if (!synced || !stagedWorkPath) return;
-            await runGatedWrite(syncOwner, async () => {
+            if (!stagedWorkPath) return;
+            await accessLive(async () => {
                 if (await fingerprintDirectory(extensionPath) !== fingerprint) {
                     const changed = new Error('The extension directory changed during the update.');
                     changed.code = 'EXTENSION_CHANGED_DURING_UPDATE';

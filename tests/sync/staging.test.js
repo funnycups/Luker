@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,6 +94,37 @@ describe('sync staging helpers', () => {
         await swapDirectoryInto(staged, target);
         expect(fs.readdirSync(target)).toEqual(['new.js']);
         expect(fs.readdirSync(path.join(root, 'extensions'))).toEqual(['ext']);
+    });
+
+    test('a replaced directory that cannot be deleted fails neither its own swap nor later ones', async () => {
+        const parent = path.join(root, 'extensions');
+        const target = path.join(parent, 'ext');
+        // Left behind by an earlier swap of another extension
+        const parked = `${STAGING_PREFIX}replaced-0123456789abcdef`;
+        fs.mkdirSync(path.join(parent, 'other'), { recursive: true });
+        fs.mkdirSync(path.join(parent, parked));
+        fs.writeFileSync(path.join(parent, `${STAGING_PREFIX}swap-0123456789abcdef.json`), JSON.stringify({ target: 'other', parked }));
+        const rm = fs.promises.rm;
+        const rmSpy = jest.spyOn(fs.promises, 'rm').mockImplementation(async (abs, options) => {
+            if (path.basename(String(abs)).startsWith(`${STAGING_PREFIX}replaced-`)) {
+                throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+            }
+            return rm(abs, options);
+        });
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            for (const version of ['first', 'second']) {
+                const staged = await makeStagingPath(target, 'extension');
+                fs.writeFileSync(path.join(staged, 'index.js'), version);
+                await swapDirectoryInto(staged, target);
+                expect(fs.readFileSync(path.join(target, 'index.js'), 'utf8')).toBe(version);
+            }
+        } finally {
+            warnSpy.mockRestore();
+            rmSpy.mockRestore();
+        }
+        // A journal that stays would bring the old copy back after the extension is deleted.
+        expect(fs.readdirSync(parent).filter(name => name.endsWith('.json'))).toEqual([]);
     });
 
     test('swapDirectoryInto creates a missing target', async () => {
